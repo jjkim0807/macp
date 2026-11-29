@@ -237,15 +237,16 @@ class RuleOrderKo(_Lang):
         self.assertEqual(triage.RULES, (
             "merged_blocked", "orphan_redelivery", "workflow_scope", "nonff_push",
             "remote_no_pr", "human_misroute", "reaped_off", "ui_merge_hold",
-            "device_unverified", "review_pr", "rescope_pending", "timeout_park", "decision",
-            "blocked", "result_no_pr", "fallback"))
+            "device_unverified", "vault_conflict_retry", "review_pr", "rescope_pending",
+            "timeout_park", "decision", "blocked", "result_no_pr", "fallback"))
 
 
 class MergeConditionKo(_Lang):
     def test_verify_fail_means_no_merge(self):
         t = triage.diagnose(dict(CASES["review_pr"], verdict="FAIL"))
         self.assertEqual(_ids(t), ["instruct", "resume", "cancel"])
-        self.assertIn("머지 버튼을 두지 않았어요", t["advice"])
+        self.assertIn("FAIL", t["reason"])
+        self.assertEqual(t["advice"], i18n.t("triage.review_pr.advice_verify_unknown"))
 
     def test_unknown_verdict_means_no_merge(self):
         t = triage.diagnose(dict(CASES["review_pr"], verdict=None))
@@ -265,7 +266,8 @@ class MergeConditionKo(_Lang):
     def test_review_pr_without_any_pr_url(self):
         t = triage.diagnose(dict(CASES["review_pr"], pr_url=None))
         self.assertEqual(_ids(t), ["instruct", "resume", "cancel"])
-        self.assertIn("PR 주소", t["advice"])
+        self.assertIn("PR 주소", t["reason"])
+        self.assertIn("[재개]", t["advice"])
 
     def test_ui_hold_without_a_mergeable_pr(self):
         t = triage.diagnose(dict(CASES["ui_merge_hold"], verdict="FAIL"))
@@ -316,7 +318,10 @@ class PostFiltersKo(_Lang):
         self.assertEqual([a["label"] for a in t["actions"]], ["머지", "지시 추가", "취소"])
         self.assertEqual(list(t), ["rule", "reason", "evidence", "advice", "actions"])
         for a in t["actions"]:
-            self.assertEqual(sorted(a), ["id", "label"])
+            self.assertEqual(sorted(a), ["hint", "id", "label"])
+            self.assertEqual(a["hint"], i18n.t(f"triage.hint.{a['id']}"))
+            # the hint names its own button, so a line under the row reads alone
+            self.assertTrue(a["hint"].startswith(f"[{a['label']}] = "), a["hint"])
 
 
 class NotATargetKo(_Lang):
@@ -525,7 +530,8 @@ class GatherKo(_TmpVault):
             "agent_is_human", "human_pattern", "last_note", "last_alert_kind", "blocked_on",
             "timeout_streak", "refail_count", "history_types", "merged_park",
             "resume_reserved", "run", "verdict", "verify_blocked_on", "pr_url", "merged",
-            "recommendation", "rebase_conflict", "result_text", "log_tail", "decision_request"})
+            "recommendation", "rebase_conflict", "result_text", "log_tail", "decision_request",
+            "failed_check", "repo", "park_reason", "conflict_files", "retry_count"})
         self.assertIsNone(f["decision_request"])
 
     def test_cache_rereads_a_changed_file(self):
@@ -963,6 +969,187 @@ class RunDecisionCardEn(RunDecisionCardKo):
         self.assertEqual(t["rule"], "decision")
         for text in (t["reason"], t["advice"], *(a["label"] for a in t["actions"])):
             self.assertFalse(_HANGUL.search(text), text)
+
+
+# --- a review PR without [머지] names one cause (2026-11-28 compute-cost card) ------
+# The user read 「검증이 통과하지 않았거나 충돌이 있어 머지 버튼을 두지 않았어요」 on
+# compute-cost-review-20261128 and could not tell what to decide. The cause was a
+# conflict from the vault push stall: nothing for a person to decide.
+
+VPR = triage.vault_pr_rebuild
+VAULT_PR = "https://github.com/example/vault/pull/441"
+VAULT_SLUG = "compute-cost-review-20261128"
+VAULT_TASK_MD = ("---\ntags:\n  - todo\nstatus: open\nworker_mode: delegate\n"
+                 "auto_merge: true\n---\n\n# 비용 점검\n")
+VERIFY_FAILED = """---
+stage: verify
+overall_status: fail
+---
+
+## Checks Run
+
+| # | Command | Tree (sha) | Exit | Decisive output |
+|---|---------|------------|------|-----------------|
+| 1 | `uvx ruff check .` | worker/x (abc1234) | 0 | All checks passed |
+| 2 | `uv run pytest -q tests/a.py \\| tail` | worker/x (abc1234) | 1 | 2 failed: test_total |
+
+## Acceptance Criteria
+
+| # | Criterion | Check | Status | Evidence |
+|---|-----------|-------|--------|----------|
+| 1 | "총합이 맞다" | #2 | FAIL | test_total red |
+"""
+VERIFY_AC_ONLY = """## Acceptance Criteria
+
+| # | Criterion | Check | Status | Evidence |
+|---|-----------|-------|--------|----------|
+| 1 | "a" | #1 | PASS | ok |
+| 2 | "README 갱신" | diff | FAIL | README.md unchanged |
+"""
+
+
+def _vault_park_row(files: list[str], *, note: str | None = None, alert="review-pr",
+                    history=("ACCEPT", "PROGRESS", "RESULT")) -> dict:
+    reason = VPR.CONFLICT_NOTE_PREFIX + ", ".join(files)
+    return {"task_id": VAULT_SLUG, "agent_id": "worker-default", "state": "awaiting_human",
+            "kind": "ai-local", "created_ts": "2026-11-28T11:57:52+09:00",
+            "last_note": note if note is not None else VPR.park_note(VAULT_PR, reason),
+            "last_alert_kind": alert, "blocked_on": "", "decision": {},
+            "history": [{"ts": "2026-11-28T12:07:58+09:00", "type": t, "from": "worker-default"}
+                        for t in history],
+            "payload": {"worker_mode": "delegate", "auto_merge": True,
+                        "task_path": f"Todo/items/{VAULT_SLUG}.md"}}
+
+
+ENGINE_ONLY = ["Worker/assignments/q.json", "Memory/index.md",
+               "Todo/items/compute-cost-review-20261205.md"]
+WITH_OWN_WORK = ["Worker/agents/orchestrator/queue.json", "Notes/compute-cost/2026-11-28.md"]
+
+
+class ReviewBlockedVaultKo(_TmpVault):
+    def install_row(self, row: dict, md: str = VAULT_TASK_MD) -> dict:
+        self.write_row(VAULT_SLUG, row)
+        (self.root / "Todo/items" / f"{VAULT_SLUG}.md").write_text(md, encoding="utf-8")
+        rd = self.root / "Worker/runs" / "20261128T115759-compute-cost-review-20261128"
+        rd.mkdir(exist_ok=True)
+        (rd / "delegate.md").write_text("# delegate\n\n보고서 작성 완료\n", encoding="utf-8")
+        return self.gather(VAULT_SLUG)
+
+    def test_the_1128_card_names_the_conflict_not_verify_or_conflict(self):
+        f = self.install_row(_vault_park_row(WITH_OWN_WORK))
+        # delegate.md has no pr_url line: the PR comes from the park note
+        self.assertEqual(f["pr_url"], VAULT_PR)
+        self.assertEqual(f["conflict_files"], WITH_OWN_WORK)
+        t = triage.diagnose(f)
+        self.assertCard(t, "review_pr", ["instruct", "resume", "cancel"],
+                        reason_has=["충돌", "2개"],
+                        advice_has=["2개", "Worker/agents/orchestrator/queue.json", "?"])
+        self.assertNotIn("거나", t["advice"] + t["reason"])
+        self.assertNotIn("검증", t["advice"] + t["reason"])
+        self.assertIn(i18n.t("triage.ev.pr", pr=VAULT_PR), t["evidence"])
+        self.assertTrue(any(e.startswith("충돌 파일 2개") for e in t["evidence"]), t["evidence"])
+
+    def test_engine_and_other_task_files_only_wait_for_the_engine(self):
+        t = triage.diagnose(self.install_row(_vault_park_row(ENGINE_ONLY)))
+        self.assertCard(t, "vault_conflict_retry", ["cancel"],
+                        reason_has=["사람이 정할 것은 없어요"], advice_has=["15분", "24번"])
+        self.assertIn(i18n.t("triage.ev.vault_retry", n=0, max=VPR.RETRY_MAX), t["evidence"])
+        # the orchestrator's own stamp keeps the same card
+        t2 = triage.diagnose(self.install_row(_vault_park_row(
+            ENGINE_ONLY, alert="vault-conflict-retry")))
+        self.assertEqual(t2["rule"], "vault_conflict_retry")
+
+    def test_retries_used_up_hand_it_to_a_person(self):
+        hist = ("ACCEPT", "RESULT") + (VPR.RETRY_HISTORY_TYPE,) * VPR.RETRY_MAX
+        f = self.install_row(_vault_park_row(ENGINE_ONLY, alert="review-pr", history=hist))
+        self.assertEqual(f["retry_count"], VPR.RETRY_MAX)
+        t = triage.diagnose(f)
+        self.assertEqual(t["rule"], "review_pr")
+        self.assertIn(i18n.t("triage.ev.vault_retry_done", n=VPR.RETRY_MAX), t["evidence"])
+        self.assertIn("어느 쪽에 맞출까요", t["advice"])
+
+    def test_a_clipped_file_list_is_not_retried_blind(self):
+        long = [f"Worker/agents/orchestrator/inbox/{i:026d}.json" for i in range(6)]
+        row = _vault_park_row(long)
+        self.assertFalse(row["last_note"].endswith(")"))            # the 200-char clip hit
+        f = self.install_row(row)
+        self.assertEqual(triage.diagnose(f)["rule"], "review_pr")
+        self.assertTrue(f["conflict_files"])
+        self.assertTrue(all(p in long for p in f["conflict_files"]))   # no cut-off name
+
+    def test_an_external_repo_task_is_never_auto_retried(self):
+        md = VAULT_TASK_MD.replace("auto_merge: true", 'auto_merge: true\nrepo: "https://github.com/o/r.git"')
+        self.assertEqual(triage.diagnose(self.install_row(_vault_park_row(ENGINE_ONLY), md))["rule"],
+                         "review_pr")
+
+    def test_a_refused_merge_names_its_reason(self):
+        note = VPR.park_note(VAULT_PR, "gh pr merge of worker/x failed: no permission")
+        t = triage.diagnose(self.install_row(_vault_park_row([], note=note)))
+        self.assertCard(t, "review_pr", ["instruct", "resume", "cancel"],
+                        reason_has=["거부"], advice_has=["no permission", "[재개]"])
+
+
+class ReviewBlockedCausesKo(_Lang):
+    def card(self, **kw):
+        return triage.diagnose(dict(CASES["review_pr"], **kw))
+
+    def test_verify_failure_names_the_check_and_its_output(self):
+        check = triage.failed_check(VERIFY_FAILED)
+        self.assertEqual(check, "`uv run pytest -q tests/a.py \\| tail` → 2 failed: test_total")
+        t = self.card(verdict="FAIL", failed_check=check)
+        self.assertIn("FAIL", t["reason"])
+        self.assertIn("2 failed: test_total", t["advice"])
+        self.assertIn("어떻게 고칠까요", t["advice"])
+
+    def test_failed_check_falls_back_to_the_failed_criterion(self):
+        self.assertEqual(triage.failed_check(VERIFY_AC_ONLY), '"README 갱신" → README.md unchanged')
+        self.assertIsNone(triage.failed_check("overall_status: fail\n"))
+        self.assertIsNone(triage.failed_check(""))
+
+    def test_conflict_without_a_file_list(self):
+        t = self.card(rebase_conflict=True)
+        self.assertEqual(t["advice"], i18n.t("triage.review_pr.advice_conflict_nofiles"))
+        t = self.card(verdict=None, park_reason="Pull request is not mergeable: CONFLICTING")
+        self.assertEqual(t["advice"], i18n.t("triage.review_pr.advice_conflict_nofiles"))
+
+    def test_no_verdict_and_no_reason(self):
+        t = self.card(verdict=None)
+        self.assertEqual(t["advice"], i18n.t("triage.review_pr.advice_noverify"))
+
+    def test_no_pr(self):
+        t = self.card(pr_url=None)
+        self.assertEqual(t["reason"], i18n.t("triage.review_pr.reason_nopr"))
+
+    def test_no_either_or_sentence_in_any_language(self):
+        for lang, word in (("ko", "거나"), ("en", " or ")):
+            with mock.patch.dict(os.environ, {"MACP_LANGUAGE": lang}):
+                keys = [k for k in i18n.MESSAGES[lang]
+                        if k.startswith(("triage.review_pr.", "triage.vault_conflict_retry."))]
+                self.assertGreater(len(keys), 10)
+                for k in keys:
+                    self.assertNotIn(word, i18n.MESSAGES[lang][k], (lang, k))
+                self.assertNotIn("triage.review_pr.advice_blocked", i18n.MESSAGES[lang])
+
+    def test_every_button_says_what_it_does(self):
+        for f in (*CASES.values(), dict(CASES["review_pr"], verdict="FAIL")):
+            for a in triage.diagnose(f)["actions"]:
+                self.assertEqual(a["hint"], i18n.t(f"triage.hint.{a['id']}"))
+        self.assertIn("push된 브랜치", i18n.t("triage.hint.resume"))
+
+
+class ReviewBlockedEn(ReviewBlockedCausesKo):
+    LANG = "en"
+
+    def test_verify_failure_names_the_check_and_its_output(self):
+        t = self.card(verdict="FAIL", failed_check="`pytest` → 2 failed")
+        self.assertIn("2 failed", t["advice"])
+        self.assertIsNone(_HANGUL.search(t["advice"] + t["reason"]))
+
+    def test_every_button_says_what_it_does(self):
+        for f in (*CASES.values(), dict(CASES["review_pr"], verdict="FAIL")):
+            for a in triage.diagnose(f)["actions"]:
+                self.assertIsNone(_HANGUL.search(a["hint"]), a["hint"])
+                self.assertTrue(a["hint"].startswith(f"[{a['label']}] = "), a["hint"])
 
 
 if __name__ == "__main__":

@@ -18,9 +18,9 @@ cards" restates it for the Android app):
   the key too. Additive only: a client that ignores the key renders as before,
   and a row whose diagnosis failed simply has no `triage` key.
 * Shape: `{"rule": str, "reason": str, "evidence": [str], "advice": str,
-  "actions": [{"id": str, "label": str}]}`. `rule` is a stable id from RULES
+  "actions": [{"id": str, "label": str, "hint": str}]}`. `rule` is a stable id from RULES
   that tests and clients may key on (never shown). `reason`, `evidence`,
-  `advice` and every `label` are sentences in the UI language. `actions` may
+  `advice`, every `label` and every `hint` are sentences in the UI language. `actions` may
   be empty, and `evidence` has at most six lines.
 * Action ids are a CLOSED set, ACTIONS = merge | resume | cancel | instruct |
   answer. No id exists for deploying, submitting, publishing or deleting, and
@@ -122,7 +122,17 @@ quick | discover. `alert` is the ledger's `last_alert_kind`.
 | 7 | reaped_off        | last history entry reaped-stale, never accepted, md worker_mode not DISPATCHABLE | cancel         |
 | 8 | ui_merge_hold     | alert ui-merge-hold (an abolished hold)               | can_merge: merge, cancel / else resume, cancel |
 | 9 | device_unverified | blocked_on (ledger or verify.md) names a device/emulator check | can_merge: merge, instruct, cancel / else instruct, resume, cancel |
+| 9b| vault_conflict_retry | vault_retry_pending: a vault PR parked on a conflict in engine state / other tasks' md only, retries left | cancel (the engine retries by itself) |
 | 10| review_pr         | alert review-pr, or a known unmerged PR on a parked row | can_merge: merge, instruct, cancel / else instruct, resume, cancel |
+
+review_pr without [머지] names exactly one cause (_review_blocked_why), in this
+order: no PR -> conflict with its file count and first file -> conflict with no
+file list -> verify not PASS, quoting the failed check (failed_check) -> the
+refused merge's reason -> no verdict at all. Each has its own reason_/advice_
+i18n key; no sentence says "A or B".
+
+Every action carries `hint`: one line saying what that button does
+(i18n `triage.hint.<id>`), shown under the buttons.
 | 11| rescope_pending   | alert rescope-pending                                 | cancel                                    |
 | 12| timeout_park      | alert timeout-park or timeout_streak >= 2             | instruct, resume, cancel                  |
 | 13| decision          | a decision_request, a blocker, _decision_target       | cancel (the decision card answers)        |
@@ -165,6 +175,13 @@ facts (gather() builds them, diagnose() reads them; tests pass dicts):
 | pr_url, merged, recommendation, rebase_conflict | | result artifact (stages.parse_report_*) |
 | result_text, log_tail | str      | result artifact (<= 40k chars) / run.log tail (4k)      |
 | decision_request   | dict or None| ledger `decision`, else verify.md / result ```decision block (stages.normalize_decision shape) |
+| failed_check       | str or None | failed_check(verify.md, else the result artifact)       |
+| repo               | str         | task md `repo`, else ledger payload ("" = a vault task) |
+| park_reason, conflict_files | str, list[str] | vault_pr_rebuild.parse_park_note(last_note) |
+| retry_count        | int         | ledger history entries of type vault-conflict-retry     |
+
+pr_url falls back to the park note's PR when the result artifact has none (a
+vault delegate's delegate.md carries no `pr_url:` line).
 
 Human text comes from i18n.t() at call time (`triage.*` keys), so the language
 follows paths.ui_language() even in the long-lived dashboard; data values
@@ -185,7 +202,7 @@ from types import SimpleNamespace
 from .. import i18n
 from .. import not_before as _nb
 from ..session_log import parse_frontmatter
-from . import assignment, resume, stages
+from . import assignment, resume, stages, vault_pr_rebuild
 from .dashboard import _merged_park     # the predicate only — shared with trace, never copied
 from .statuses import is_closed
 
@@ -212,6 +229,7 @@ _RESULT_NO_PR = "result-no-pr"            # orchestrator.ALERT_RESULT_NO_PR
 _FAILURE_SUSPECTED = "failure-suspected"  # orchestrator.ALERT_FAILURE_SUSPECTED
 _TIMEOUT_PARK = "timeout-park"            # orchestrator.ALERT_TIMEOUT_PARK
 _RESCOPE_PENDING = "rescope-pending"      # orchestrator.ALERT_RESCOPE_PENDING
+_VAULT_CONFLICT_RETRY = vault_pr_rebuild.RETRY_HISTORY_TYPE   # orchestrator.ALERT_VAULT_CONFLICT_RETRY
 _REAPED = "reaped-stale"                  # orchestrator.reap_stale history type
 _RAN = ("ACCEPT", "PROGRESS")             # message.ACCEPT / message.PROGRESS
 
@@ -422,12 +440,65 @@ def _r_device_unverified(f: dict) -> dict | None:
                 advice_key="triage.device_unverified.advice_nopr")
 
 
+def vault_retry_pending(f: dict) -> bool:
+    """The orchestrator will retry this park's rebuild and merge by itself
+    (orchestrator.reconcile_vault_conflicts reads the same predicate): a vault
+    task's PR parked on a conflict whose files are all engine state or other
+    tasks' md, with retries left."""
+    return (f.get("state") == "awaiting_human"
+            and f.get("last_alert_kind") in (_REVIEW_PR, _VAULT_CONFLICT_RETRY)
+            and _int(f.get("retry_count")) < vault_pr_rebuild.RETRY_MAX
+            and vault_pr_rebuild.retry_eligible(f.get("last_note"), f.get("slug") or "",
+                                                f.get("repo")))
+
+
+def _conflict_line(f: dict) -> str | None:
+    files = f.get("conflict_files") or []
+    if not files:
+        return None
+    return _ev("conflict_files", n=len(files), files=_clip(", ".join(files[:3])))
+
+
+def _r_vault_conflict_retry(f: dict) -> dict | None:
+    if not vault_retry_pending(f):
+        return None
+    n = _int(f.get("retry_count"))
+    return _hit("vault_conflict_retry", ("cancel",),
+                [_conflict_line(f), _ev("vault_retry", n=n, max=vault_pr_rebuild.RETRY_MAX),
+                 _pr_line(f)],
+                n=n, max=vault_pr_rebuild.RETRY_MAX,
+                minutes=vault_pr_rebuild.RETRY_SPACING_S // 60)
+
+
+def _review_blocked_why(f: dict) -> tuple[str, dict]:
+    """(the advice/reason suffix, its format args) for a PR that has no [머지]:
+    the one cause the card names — no PR, a conflict, a failed check, a refused
+    merge — never an "A or B" sentence."""
+    if not pr_ref(f.get("pr_url")):
+        return "nopr", {}
+    files = f.get("conflict_files") or []
+    if files:
+        return "conflict", {"n": len(files), "first": files[0]}
+    refusal = _clip(f.get("park_reason"), 100)
+    if f.get("rebase_conflict") or vault_pr_rebuild.looks_like_conflict(refusal):
+        return "conflict_nofiles", {}
+    verdict = f.get("verdict")
+    if verdict is not None and verdict != "PASS":
+        check = f.get("failed_check")
+        if check:
+            return "verify", {"verdict": verdict, "check": check}
+        return "verify_unknown", {"verdict": verdict}
+    if refusal:
+        return "refused", {"reason": refusal}
+    return "noverify", {}
+
+
 def _r_review_pr(f: dict) -> dict | None:
-    if not (f.get("last_alert_kind") == _REVIEW_PR
+    if not (f.get("last_alert_kind") in (_REVIEW_PR, _VAULT_CONFLICT_RETRY)
             or (f.get("pr_url") and f.get("merged") is not True
                 and f.get("state") == "awaiting_human")):
         return None
-    ev = [_pr_line(f), _verify_line(f)]
+    ev = [_pr_line(f), _verify_line(f), _conflict_line(f)]
     if f.get("auto_merge") is False:
         ev.append(_ev("auto_merge_off"))
     if f.get("recommendation") == "review":
@@ -436,9 +507,12 @@ def _r_review_pr(f: dict) -> dict | None:
         ev.append(_ev("rebase_conflict"))
     if _can_merge(f):
         return _hit("review_pr", ("merge", "instruct", "cancel"), ev)
-    why = "advice_blocked" if pr_ref(f.get("pr_url")) else "advice_nopr"
+    why, fmt = _review_blocked_why(f)
+    if _int(f.get("retry_count")) and why == "conflict":
+        ev.append(_ev("vault_retry_done", n=_int(f.get("retry_count"))))
     return _hit("review_pr", ("instruct", "resume", "cancel"), ev,
-                advice_key=f"triage.review_pr.{why}")
+                reason_key=f"triage.review_pr.reason_{why}",
+                advice_key=f"triage.review_pr.advice_{why}", **fmt)
 
 
 def _r_rescope_pending(f: dict) -> dict | None:
@@ -503,7 +577,8 @@ def _r_fallback(f: dict) -> dict:
 
 _RULE_FUNCS = (_r_merged_blocked, _r_orphan_redelivery, _r_workflow_scope, _r_nonff_push,
                _r_remote_no_pr, _r_human_misroute, _r_reaped_off, _r_ui_merge_hold,
-               _r_device_unverified, _r_review_pr, _r_rescope_pending, _r_timeout_park,
+               _r_device_unverified, _r_vault_conflict_retry, _r_review_pr,
+               _r_rescope_pending, _r_timeout_park,
                _r_decision, _r_blocked, _r_result_no_pr, _r_fallback)
 RULES = tuple(fn.__name__[len("_r_"):] for fn in _RULE_FUNCS)
 
@@ -551,7 +626,8 @@ def _post_filter(f: dict, hit: dict) -> dict:
             "reason": hit["reason"],
             "evidence": hit["evidence"][:room] + post,
             "advice": advice,
-            "actions": [{"id": a, "label": i18n.t(f"triage.action.{a}")} for a in actions]}
+            "actions": [{"id": a, "label": i18n.t(f"triage.action.{a}"),
+                         "hint": i18n.t(f"triage.hint.{a}")} for a in actions]}
 
 
 def diagnose(f) -> dict | None:
@@ -678,10 +754,63 @@ def _run_is_current(run_name: str, created_ts) -> bool:
     return started >= created - _RUN_SLACK
 
 
+_CHECK_MAX = 120     # chars of the failed check quoted in the advice
+
+
+def _table_rows(text: str, heading: str) -> list[list[str]]:
+    """The data rows (cells, outer pipes dropped) of the first markdown table
+    under `## <heading>`, up to the next `## ` heading. Header and separator
+    rows are skipped."""
+    rows: list[list[str]] = []
+    inside = header_seen = False
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if s.startswith("## "):
+            if inside:
+                break
+            inside = s[3:].strip().lower().startswith(heading.lower())
+            continue
+        if not inside or not s.startswith("|"):
+            continue
+        cells = s.strip("|").split("|")      # raw: failed_check re-joins a split command
+        if not header_seen:
+            header_seen = True
+            continue
+        if all(set(c) <= set("-: ") for c in cells):
+            continue
+        rows.append(cells)
+    return rows
+
+
+def _cell(c: str) -> str:
+    return c.strip()
+
+
+def failed_check(verify_text: str) -> str | None:
+    """`<command> → <decisive output>` of the first check verify.md's "Checks
+    Run" table records with a non-zero exit, else `<criterion> → <evidence>` of
+    the first FAIL row of its "Acceptance Criteria" table, else None.
+
+    Cells are read from the right (exit, output / status, evidence), so a `|`
+    inside a command cell does not shift them."""
+    for cells in _table_rows(verify_text, "Checks Run"):
+        if len(cells) < 5:
+            continue
+        code = (cells[-2].split() or [""])[0].strip("`")
+        if re.fullmatch(r"-?\d+", code) and code != "0":
+            cmd = "|".join(cells[1:-3]).strip()
+            return _clip(f"{cmd} → {_cell(cells[-1])}", _CHECK_MAX)
+    for cells in _table_rows(verify_text, "Acceptance Criteria"):
+        if len(cells) >= 5 and cells[-2].strip("* ").upper() == "FAIL":
+            return _clip(f"{_cell(cells[1])} → {_cell(cells[-1])}", _CHECK_MAX)
+    return None
+
+
 def _run_facts(slug: str, runs_dir, latest_run, created_ts) -> dict:
     out = {"run": "", "verdict": None, "verify_blocked_on": None, "pr_url": None,
            "merged": None, "recommendation": None, "rebase_conflict": False,
-           "result_text": "", "log_tail": "", "decision_request": None}
+           "result_text": "", "log_tail": "", "decision_request": None,
+           "failed_check": None}
     if latest_run is None:
         runs = stages.runs_for(slug, Path(runs_dir))
         latest_run = runs[-1].name if runs else ""
@@ -709,6 +838,7 @@ def _run_facts(slug: str, runs_dir, latest_run, created_ts) -> dict:
         # the stage's ```decision block: verify.md first (a park), then the result
         "decision_request": (stages.parse_decision_request(verify or "")
                              or stages.parse_decision_request(result)),
+        "failed_check": failed_check(judged or ""),
     })
     return out
 
@@ -790,6 +920,16 @@ def gather(slug: str, *, assign_dir, items_dir, runs_dir, vault_root, registry=N
         "resume_reserved": resume.record_path(vault_root, slug).is_file(),
     }
     facts.update(_run_facts(slug, runs_dir, latest_run, row.get("created_ts")))
+    # A vault delegate's park: the runner's note names the PR (delegate.md has no
+    # `pr_url:` line) and why the merge did not land (vault_pr_rebuild.park_note).
+    park = vault_pr_rebuild.parse_park_note(facts["last_note"]) or {}
+    facts["repo"] = md_text("repo") or str(payload.get("repo") or "")
+    facts["park_reason"] = park.get("reason") or ""
+    facts["conflict_files"] = list(park.get("conflict_files") or [])
+    if not facts.get("pr_url") and pr_ref(park.get("target")):
+        facts["pr_url"] = park["target"]
+    facts["retry_count"] = sum(1 for t in facts["history_types"]
+                               if t == vault_pr_rebuild.RETRY_HISTORY_TYPE)
     # The ledger copy wins: it is the request THIS park carried, and the only one
     # there is when the run dir lives on a remote runner.
     ledger_request = stages.normalize_decision(row.get("decision"))

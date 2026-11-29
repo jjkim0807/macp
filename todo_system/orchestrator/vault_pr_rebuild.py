@@ -36,6 +36,7 @@ repo's PR never reaches it (the runner gates on `repo_url`). Never raises.
 """
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import subprocess
@@ -77,6 +78,36 @@ _PUSH_TIMEOUT_S = 120
 MERGE_ATTEMPTS = 3
 MERGE_RETRY_DELAY_S = 10.0
 
+# The runner's park note for a vault delegate PR it could not merge
+# (runner.StagedExecutor's `finally`), which becomes the ledger row's last_note,
+# clipped to 200 chars: f"{PARK_NOTE_PREFIX}{pr_url or branch} ({reason})".
+# `reason` is CONFLICT_NOTE_PREFIX + the conflicting files when the rebuild
+# stopped on a conflict in the run's own commits. triage.py and the
+# orchestrator's retry pass read the note back with parse_park_note().
+PARK_NOTE_PREFIX = "delegate PR 미머지 — 검토 대기: "
+CONFLICT_NOTE_PREFIX = "실작업 커밋 충돌 — 재배치 포기: "
+PARK_NOTE_MAX = 200
+
+# Paths the engine and its daemons write in the vault by themselves (the
+# producers of ENGINE_COMMIT_PREFIXES): the live queue, the ledger, mailboxes,
+# run state, the memory index, episodes, playbooks, session journals. A conflict
+# on one of these says the branch and main hold the same daemon state under
+# other shas, not that two pieces of work disagree. fnmatch: `*` spans `/`.
+ENGINE_OWNED_GLOBS: tuple[str, ...] = (
+    "Worker/*",
+    "Memory/index.md",
+    "Memory/episodes/*",
+    "Memory/playbooks/*",
+    "Memory/sessions/*",
+)
+_TASK_MD_RE = re.compile(r"Todo/items/(.+)\.md")
+
+# The orchestrator retries such a conflict on its own (reconcile_vault_conflicts):
+# at most once per RETRY_SPACING_S, at most RETRY_MAX times, then a person is told.
+RETRY_HISTORY_TYPE = "vault-conflict-retry"
+RETRY_SPACING_S = 15 * 60
+RETRY_MAX = 24
+
 
 def is_engine_commit(subject: str) -> bool:
     """True when `subject` is one the engine's own daemons write."""
@@ -87,6 +118,59 @@ def is_engine_commit(subject: str) -> bool:
 def looks_like_conflict(note: str | None) -> bool:
     """True when a `merge_pr` failure note reads as a merge conflict."""
     return bool(_CONFLICT_RE.search(note or ""))
+
+
+def park_note(target: str, reason: str) -> str:
+    """The ledger note of a vault delegate PR left unmerged (see PARK_NOTE_PREFIX)."""
+    return f"{PARK_NOTE_PREFIX}{target} ({reason})"[:PARK_NOTE_MAX]
+
+
+def parse_park_note(note: str | None) -> dict | None:
+    """Read park_note() back: `{"target", "reason", "complete", "conflict_files"}`,
+    or None when `note` is not one.
+
+    `complete` is False when the 200-char clip cut the note (no closing
+    parenthesis); the file name the clip cut through is then dropped, so
+    `conflict_files` holds only whole names — but not necessarily all of them."""
+    s = (note or "").strip()
+    if not s.startswith(PARK_NOTE_PREFIX):
+        return None
+    target, _, reason = s[len(PARK_NOTE_PREFIX):].partition(" (")
+    complete = reason.endswith(")")
+    if complete:
+        reason = reason[:-1]
+    files: list[str] = []
+    if reason.startswith(CONFLICT_NOTE_PREFIX):
+        files = [p.strip() for p in reason[len(CONFLICT_NOTE_PREFIX):].split(", ") if p.strip()]
+        if not complete:
+            files = files[:-1]
+    return {"target": target.strip(), "reason": reason.strip(), "complete": complete,
+            "conflict_files": files}
+
+
+def not_the_runs_own(path: str, slug: str) -> bool:
+    """True when a conflicting `path` is engine-written state (ENGINE_OWNED_GLOBS)
+    or another task's md — a file no person has to reconcile for `slug`."""
+    p = (path or "").strip()
+    if any(fnmatch.fnmatchcase(p, g) for g in ENGINE_OWNED_GLOBS):
+        return True
+    m = _TASK_MD_RE.fullmatch(p)
+    return bool(m) and m.group(1) != slug
+
+
+def retry_eligible(note: str | None, slug: str, repo) -> bool:
+    """A vault task's park (no `repo`) whose note names a COMPLETE list of
+    conflicting files, every one of them not the run's own (not_the_runs_own).
+
+    Such a conflict is the vault sync's, not a choice for a person: the same
+    rebuild usually goes through once main catches up (a healed push stall,
+    Decisions/2026-11-20-human-gate-irreversible-only)."""
+    if repo:
+        return False
+    parsed = parse_park_note(note)
+    if not parsed or not parsed["complete"] or not parsed["conflict_files"]:
+        return False
+    return all(not_the_runs_own(p, slug) for p in parsed["conflict_files"])
 
 
 def _git(repo_dir: Path, *args: str, env: dict | None = None, stdin: str | None = None,
@@ -226,13 +310,20 @@ def rebuild_and_merge(repo_dir: Path, branch: str, *, repo: str | None = None,
                       progress: Callable[[str], None] | None = None,
                       sleep: Callable[[float], None] = time.sleep,
                       attempts: int = MERGE_ATTEMPTS,
-                      delay_s: float = MERGE_RETRY_DELAY_S) -> dict:
+                      delay_s: float = MERGE_RETRY_DELAY_S,
+                      remote_tip: bool = False) -> dict:
     """Rebuild `branch` without engine commits, push it (FF) and merge again.
 
     `repo_dir` is the vault task's worktree (where `branch` is checked out).
     Returns `{"merged": bool, "rebuilt": bool, "conflict_files": [path],
     "note": str}`. `merged` is True only on a merge that returned success.
-    Never raises; every failure lands in `note`."""
+    Never raises; every failure lands in `note`.
+
+    `remote_tip=True` is the orchestrator's later retry, run in the LIVE vault
+    (on the default branch, the run's worktree long gone): the tip is
+    `origin/<branch>` as fetched now (an earlier rebuild may have pushed past the
+    local ref), and no local branch or checkout is touched — the post-push
+    `merge --ff-only` would otherwise fast-forward the live default branch."""
     out: dict = {"merged": False, "rebuilt": False, "conflict_files": [], "note": ""}
 
     def say(text: str) -> None:
@@ -256,11 +347,19 @@ def rebuild_and_merge(repo_dir: Path, branch: str, *, repo: str | None = None,
             out["note"] = f"fetch origin {default} failed: {_err(fr)}"
             return out
         base_ref = f"origin/{default}"
-        old_tip = _out(_git(repo_dir, "rev-parse", "--verify", f"{branch}^{{commit}}"))
-        rb = rebuild_onto_base(repo_dir, branch, base_ref)
+        tip_ref = branch
+        if remote_tip:
+            tip_ref = f"origin/{branch}"
+            fb = _git(repo_dir, "fetch", "origin",
+                      f"refs/heads/{branch}:refs/remotes/{tip_ref}", timeout=_PUSH_TIMEOUT_S)
+            if fb.returncode != 0:
+                out["note"] = f"fetch origin {branch} failed: {_err(fb)}"
+                return out
+        old_tip = _out(_git(repo_dir, "rev-parse", "--verify", f"{tip_ref}^{{commit}}"))
+        rb = rebuild_onto_base(repo_dir, tip_ref, base_ref)
         if not rb["ok"]:
             out["conflict_files"] = rb["conflict_files"]
-            out["note"] = (("실작업 커밋 충돌 — 재배치 포기: " + ", ".join(rb["conflict_files"]))
+            out["note"] = ((CONFLICT_NOTE_PREFIX + ", ".join(rb["conflict_files"]))
                            if rb["conflict_files"] else f"재배치 실패: {rb['note']}")
             say(out["note"])
             return out
@@ -283,8 +382,9 @@ def rebuild_and_merge(repo_dir: Path, branch: str, *, repo: str | None = None,
         out["rebuilt"] = True
         say(f"pushed {graft[:9]} to {branch} (fast-forward)")
         # Keep the local branch (checked out in this worktree) on the pushed tip;
-        # best-effort — the push is what matters.
-        _git(repo_dir, "merge", "--ff-only", "-q", graft)
+        # best-effort — the push is what matters. Never in the live vault.
+        if not remote_tip:
+            _git(repo_dir, "merge", "--ff-only", "-q", graft)
         last = ""
         for i in range(max(1, attempts)):
             if i:

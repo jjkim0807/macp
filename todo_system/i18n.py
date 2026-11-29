@@ -74,6 +74,8 @@ MESSAGES: dict[str, dict[str, str]] = {
             "⛔ 파이프라인이 선행 조건 미충족으로 멈췄어요 — "
             "조건을 갖추거나 이 태스크를 접을지 판단해주세요"),
         "alert.review_pr": "✅ 파이프라인 완료 · PR 열림(미머지) — 리뷰 후 머지해주세요",
+        "alert.vault_conflict_human": (
+            "⚠️ 볼트 PR 충돌이 자동 재시도로 풀리지 않았어요 — 대시보드 카드에서 푸는 방향을 정해 주세요"),
         "alert.review_result_no_pr": (
             "✅ 정상 완료 · 머지할 PR 없음(0-commit) — 결과 확인 후 태스크를 닫아주세요"),
         "alert.review_failure": "❌ PR 없음 · 머지할 것이 없어요 — 실패 원인 확인이 필요합니다",
@@ -174,6 +176,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "triage.action.cancel": "취소",
         "triage.action.instruct": "지시 추가",
         "triage.action.answer": "답하기",
+        # one line under the buttons: what each one does (triage._post_filter)
+        "triage.hint.merge": "[머지] = PR을 squash 머지해요 — 다음 틱에 태스크가 닫혀요",
+        "triage.hint.resume": "[재개] = 이미 push된 브랜치에서 파이프라인을 처음부터 다시 돌려요",
+        "triage.hint.instruct": "[지시 추가] = 적은 한 줄을 태스크 md에 남기고 그 지시대로 다시 돌려요",
+        "triage.hint.cancel": "[취소] = 태스크를 cancelled로 닫아요 — PR과 브랜치는 그대로 남아요",
+        "triage.hint.answer": "[답하기] = 고른 답을 태스크 md에 기록해요",
         "triage.merged_blocked.reason": "PR은 이미 머지됐고 사람이 할 단계만 남았어요",
         "triage.merged_blocked.advice": (
             "남은 단계를 마친 뒤 태스크 md를 status: done으로 닫으면 다음 틱에 자동 종결돼요 "
@@ -217,12 +225,37 @@ MESSAGES: dict[str, dict[str, str]] = {
             "[지시 추가]로 '기기 확인은 확인 못 함으로 기록하고 진행'을 적고 재개하세요"),
         "triage.review_pr.reason": "PR이 열려 있고 머지만 남았어요",
         "triage.review_pr.advice": "검토하고 [머지]하세요",
-        "triage.review_pr.advice_blocked": (
-            "검증이 통과하지 않았거나 충돌이 있어 머지 버튼을 두지 않았어요 — [지시 추가]로 "
-            "고칠 방향을 적고 재개하세요"),
+        # review_pr without [머지]: one cause per key (triage._review_blocked_why)
+        "triage.review_pr.reason_nopr": "머지할 PR 주소를 찾지 못했어요",
         "triage.review_pr.advice_nopr": (
-            "PR 주소를 찾지 못해 머지 버튼을 두지 않았어요 — 상세에서 PR을 확인하거나 [재개]로 "
+            "PR이 있는지 확인해 주실래요? — 상세에서 PR을 찾았으면 직접 머지하고, 없으면 [재개]로 "
             "다시 돌리세요"),
+        "triage.review_pr.reason_conflict": "PR이 main과 충돌해 머지되지 않았어요 (충돌 파일 {n}개)",
+        "triage.review_pr.advice_conflict": (
+            "충돌 파일 {n}개(첫 파일 {first})를 어느 쪽에 맞출까요? — [지시 추가]에 푸는 방향"
+            "(예: 'main 쪽을 따르라')을 적으면 그대로 다시 돌려요"),
+        "triage.review_pr.reason_conflict_nofiles": "PR이 main과 충돌해 머지되지 않았어요",
+        "triage.review_pr.advice_conflict_nofiles": (
+            "충돌을 어느 쪽에 맞출까요? — 충돌 파일 목록은 기록되지 않아 상세의 PR에서 봐야 해요. "
+            "[지시 추가]에 푸는 방향을 적으면 그대로 다시 돌려요"),
+        "triage.review_pr.reason_verify": "검증이 {verdict}로 끝나 머지하지 않았어요",
+        "triage.review_pr.advice_verify": (
+            "실패한 검사 {check} — 어떻게 고칠까요? [지시 추가]에 방향을 적으면 그대로 다시 돌려요"),
+        "triage.review_pr.reason_verify_unknown": "검증이 {verdict}로 끝나 머지하지 않았어요",
+        "triage.review_pr.advice_verify_unknown": (
+            "verify.md 표에 실패한 검사가 적혀 있지 않아요 — 상세에서 최신 실행의 verify.md를 보고 "
+            "[지시 추가]에 고칠 방향을 적어 주세요"),
+        "triage.review_pr.reason_refused": "머지 요청이 거부돼 PR이 열려 있어요",
+        "triage.review_pr.advice_refused": (
+            "거부 이유: {reason} — 이 원인을 없앴나요? 없앴으면 [재개], 방향을 바꾸려면 [지시 추가]"),
+        "triage.review_pr.reason_noverify": "검증 판정이 없어 머지하지 않았어요",
+        "triage.review_pr.advice_noverify": (
+            "다시 돌려 검증받을까요? — [재개]하면 검증 단계까지 다시 해요"),
+        "triage.vault_conflict_retry.reason": (
+            "볼트 동기화 커밋 때문에 생긴 충돌이에요 — 사람이 정할 것은 없어요"),
+        "triage.vault_conflict_retry.advice": (
+            "엔진이 {minutes}분마다 재배치·머지를 다시 시도해요 — 기다리면 돼요. {max}번 안에 "
+            "안 풀리면 다시 알려 드려요"),
         "triage.rescope_pending.reason": "한 스테이지를 넘는 일이라 분할 계획이 준비됐어요",
         "triage.rescope_pending.advice": "다음 틱에 자동으로 나눠져요 — 기다리면 돼요",
         "triage.timeout_park.reason": (
@@ -256,6 +289,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "triage.ev.auto_merge_off": "auto_merge: false — 사람 머지를 기다리는 설정",
         "triage.ev.review_hold": "Report가 사람 검토를 권했어요(review)",
         "triage.ev.rebase_conflict": "동시 실행 PR과 리베이스 충돌",
+        "triage.ev.conflict_files": "충돌 파일 {n}개: {files}",
+        "triage.ev.vault_retry": "자동 재시도 {n}/{max}회",
+        "triage.ev.vault_retry_done": "자동 재시도 {n}회 뒤에도 충돌",
         "triage.ev.timeouts": "연속 시간 초과 {n}회",
         "triage.ev.refail": "재실패 {n}회",
         "triage.ev.alert": "마지막 알림: {kind}",
@@ -484,6 +520,9 @@ MESSAGES: dict[str, dict[str, str]] = {
             "⛔ Pipeline stopped on an unmet precondition — "
             "meet it or decide whether to drop this task"),
         "alert.review_pr": "✅ Pipeline done · PR open (not merged) — review and merge it",
+        "alert.vault_conflict_human": (
+            "⚠️ Automatic retries did not clear a vault PR conflict — decide how to resolve it "
+            "on the dashboard card"),
         "alert.review_result_no_pr": (
             "✅ Finished cleanly · no PR to merge (0 commits) — check the result and close the task"),
         "alert.review_failure": "❌ No PR · nothing to merge — the failure cause needs a look",
@@ -589,6 +628,14 @@ MESSAGES: dict[str, dict[str, str]] = {
         "triage.action.cancel": "Cancel",
         "triage.action.instruct": "Add instruction",
         "triage.action.answer": "Answer",
+        "triage.hint.merge": "[Merge] = squash-merges the PR — the task closes on the next tick",
+        "triage.hint.resume": (
+            "[Resume] = runs the pipeline again from the start, on the branch already pushed"),
+        "triage.hint.instruct": (
+            "[Add instruction] = writes your line into the task md and runs it again with it"),
+        "triage.hint.cancel": (
+            "[Cancel] = closes the task as cancelled — the PR and the branch stay as they are"),
+        "triage.hint.answer": "[Answer] = records the chosen answer in the task md",
         "triage.merged_blocked.reason": "The PR is already merged; only a human step is left",
         "triage.merged_blocked.advice": (
             "Finish that step, then close the task md with status: done and the next tick "
@@ -642,12 +689,37 @@ MESSAGES: dict[str, dict[str, str]] = {
             "then it resumes"),
         "triage.review_pr.reason": "The PR is open and only the merge is left",
         "triage.review_pr.advice": "Review it and [Merge]",
-        "triage.review_pr.advice_blocked": (
-            "No merge button: verification did not pass or there is a conflict — [Add "
-            "instruction] with how to fix it, then it resumes"),
+        "triage.review_pr.reason_nopr": "The PR to merge could not be found",
         "triage.review_pr.advice_nopr": (
-            "No merge button: the PR address was not found — check the PR in the detail view "
-            "or [Resume] to run it again"),
+            "Is there a PR? — if the detail view shows one, merge it by hand; if not, [Resume] "
+            "to run it again"),
+        "triage.review_pr.reason_conflict": "The PR conflicts with main ({n} conflicting files)",
+        "triage.review_pr.advice_conflict": (
+            "Which side should the {n} conflicting files (first: {first}) follow? — [Add "
+            "instruction] with how to resolve them (e.g. 'take main's side') and it runs again"),
+        "triage.review_pr.reason_conflict_nofiles": "The PR conflicts with main",
+        "triage.review_pr.advice_conflict_nofiles": (
+            "Which side should the conflict follow? — the conflicting files were not recorded, "
+            "see the PR in the detail view. [Add instruction] with how to resolve it"),
+        "triage.review_pr.reason_verify": "Verification ended {verdict}, so it was not merged",
+        "triage.review_pr.advice_verify": (
+            "Failed check {check} — how should it be fixed? [Add instruction] and it runs again"),
+        "triage.review_pr.reason_verify_unknown": "Verification ended {verdict}, so it was not merged",
+        "triage.review_pr.advice_verify_unknown": (
+            "verify.md's table names no failed check — read the latest run's verify.md in the "
+            "detail view and [Add instruction] with how to fix it"),
+        "triage.review_pr.reason_refused": "The merge was refused, so the PR is still open",
+        "triage.review_pr.advice_refused": (
+            "Refused because: {reason} — is that cause gone? Then [Resume]; to change course, "
+            "[Add instruction]"),
+        "triage.review_pr.reason_noverify": "There is no verification verdict, so it was not merged",
+        "triage.review_pr.advice_noverify": (
+            "Run it again to get it verified? — [Resume] runs the verify stage again too"),
+        "triage.vault_conflict_retry.reason": (
+            "The conflict comes from the vault's sync commits — nothing for a person to decide"),
+        "triage.vault_conflict_retry.advice": (
+            "The engine retries the rebuild and merge every {minutes} minutes — just wait. You "
+            "hear again if {max} tries do not clear it"),
         "triage.rescope_pending.reason": "Too big for one stage, so a split plan is ready",
         "triage.rescope_pending.advice": "The next tick splits it automatically — just wait",
         "triage.timeout_park.reason": (
@@ -687,6 +759,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "triage.ev.auto_merge_off": "auto_merge: false — set to wait for a human merge",
         "triage.ev.review_hold": "Report recommended a human review (review)",
         "triage.ev.rebase_conflict": "rebase conflict with a concurrent PR",
+        "triage.ev.conflict_files": "{n} conflicting files: {files}",
+        "triage.ev.vault_retry": "automatic retry {n}/{max}",
+        "triage.ev.vault_retry_done": "still conflicting after {n} automatic retries",
         "triage.ev.timeouts": "{n} stage timeouts in a row",
         "triage.ev.refail": "failed again {n} times",
         "triage.ev.alert": "last alert: {kind}",
