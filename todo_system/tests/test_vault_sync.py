@@ -469,6 +469,290 @@ class SyncVaultStateTest(unittest.TestCase):
         self.assertEqual(_git(self.repo, "diff", "--cached", "--quiet").returncode, 0)
 
 
+class SyncVaultPushStallTest(unittest.TestCase):
+    """The 2026-11-28 outage, end to end through `sync_vault_state()`.
+
+    For ~35 hours the HQ vault pushed nothing: a residual change to the tracked
+    `uv.lock` made every `rebase origin/main` die with "cannot rebase: You have
+    unstaged changes" (~1000 times), then an interrupted autostash rebase left
+    `.git/rebase-merge` behind and every later tick died with "already a
+    rebase-merge directory" (149 times). Each failure was a print in a log
+    nobody reads. Here a bare remote plays GitHub, `vault` is the HQ checkout
+    (worker.ROOT) and `desk` is the desktop runner pushing its mailbox commits.
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.remote = self.tmp / "remote.git"
+        _git(self.tmp, "init", "-q", "--bare", "-b", "main", str(self.remote))
+        self.vault = self._clone("vault")
+        for rel, text in (("seed", "x\n"),
+                          ("pyproject.toml", "[project]\nname = 'vault'\n"),
+                          ("uv.lock", "macp = 46bb55b\n"),
+                          ("Notes/human.md", "a note\n"),
+                          ("Worker/assignments/t.json", '{"state": "queued"}\n')):
+            self._write(self.vault, rel, text)
+        _git(self.vault, "add", "-A")
+        _git(self.vault, "commit", "-qm", "seed")
+        _git(self.vault, "push", "-q", "origin", "main")
+        self.desk = self._clone("desk")
+        self._orig_root = worker.ROOT
+        worker.ROOT = self.vault
+        self.addCleanup(setattr, worker, "ROOT", self._orig_root)
+        self.pages: list[str] = []
+        patcher = mock.patch.object(worker, "kakao_notify",
+                                    side_effect=lambda m, *a, **k: self.pages.append(m))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    # --- fixture helpers ----------------------------------------------------
+
+    def _clone(self, name):
+        path = self.tmp / name
+        _git(self.tmp, "clone", "-q", str(self.remote), str(path))
+        _git(path, "config", "user.email", "t@t")
+        _git(path, "config", "user.name", "t")
+        _git(path, "checkout", "-q", "-B", "main")
+        return path
+
+    @staticmethod
+    def _write(repo, rel, text):
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+    def _desk_pushes(self, rel, text, msg="chore(mailbox): desk result"):
+        _git(self.desk, "pull", "-q", "--no-rebase", "origin", "main")
+        self._write(self.desk, rel, text)
+        _git(self.desk, "add", "-A")
+        _git(self.desk, "commit", "-qm", msg)
+        self.assertEqual(_git(self.desk, "push", "-q", "origin", "main").returncode, 0)
+
+    def _sync(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            n = worker.sync_vault_state()
+        return n, buf.getvalue()
+
+    def _remote_main(self):
+        return _git(self.remote, "rev-parse", "main").stdout.strip()
+
+    def _head(self):
+        return _git(self.vault, "rev-parse", "HEAD").stdout.strip()
+
+    def _remote_files(self):
+        return _git(self.remote, "ls-tree", "-r", "--name-only", "main").stdout
+
+    def _disk(self, rel):
+        return (self.vault / rel).read_text(encoding="utf-8")
+
+    def _git_dir(self):
+        return Path(_git(self.vault, "rev-parse", "--absolute-git-dir").stdout.strip())
+
+    def _stall_state(self):
+        return self._git_dir() / "macp" / "vault-push-stall.json"
+
+    def _age_the_stall(self, seconds):
+        """Move the recorded first failure `seconds` into the past — the same
+        state 30 minutes of failing ticks would have left on disk."""
+        p = self._stall_state()
+        state = json.loads(p.read_text(encoding="utf-8"))
+        state["first_fail_ts"] -= seconds
+        p.write_text(json.dumps(state), encoding="utf-8")
+
+    # --- residual tracked changes ------------------------------------------
+
+    def test_residual_tracked_changes_no_longer_block_the_push(self):
+        # The incident's first half: generated `uv.lock` pin + a person's
+        # unrelated edit, both uncommitted, while the remote moves ahead.
+        self._desk_pushes("Worker/agents/orchestrator/inbox/r.json", '{"id": "r"}\n')
+        self._write(self.vault, "uv.lock", "macp = 1a39546\n")       # `uv run` bumped it
+        self._write(self.vault, "Notes/human.md", "a note, being edited\n")
+        self._write(self.vault, "Worker/assignments/new.json", "{}\n")
+
+        n, out = self._sync()
+
+        self.assertEqual(n, 1)
+        self.assertEqual(self._remote_main(), self._head(), out)
+        files = self._remote_files()
+        self.assertIn("Worker/assignments/new.json", files)
+        self.assertIn("Worker/agents/orchestrator/inbox/r.json", files)
+        # the generated file went back to HEAD's bytes (the pin step re-bumps it)
+        self.assertEqual(self._disk("uv.lock"), "macp = 46bb55b\n")
+        self.assertIn("uv.lock", out)
+        # the person's edit is untouched on disk and was never committed
+        self.assertEqual(self._disk("Notes/human.md"), "a note, being edited\n")
+        self.assertEqual(_git(self.vault, "show", "HEAD:Notes/human.md").stdout, "a note\n")
+        self.assertFalse(self._stall_state().exists())
+        self.assertEqual(self.pages, [])
+
+    def test_only_generated_dirt_reverts_and_keeps_the_rebase(self):
+        self._desk_pushes("Worker/agents/orchestrator/inbox/r.json", '{"id": "r"}\n')
+        self._write(self.vault, "uv.lock", "macp = 1a39546\n")
+        self._write(self.vault, "Worker/assignments/new.json", "{}\n")
+
+        n, out = self._sync()
+
+        self.assertEqual(n, 1)
+        self.assertEqual(self._remote_main(), self._head(), out)
+        merges = _git(self.vault, "log", "--merges", "--format=%H").stdout.strip()
+        self.assertEqual(merges, "", "a clean tree still rebases (linear history)")
+
+    def test_uv_lock_changed_with_pyproject_is_a_persons_change_and_kept(self):
+        self._desk_pushes("Worker/agents/orchestrator/inbox/r.json", '{"id": "r"}\n')
+        self._write(self.vault, "pyproject.toml", "[project]\nname = 'vault'\n# dep\n")
+        self._write(self.vault, "uv.lock", "macp = 46bb55b\ndep = 1\n")
+        self._write(self.vault, "Worker/assignments/new.json", "{}\n")
+
+        n, out = self._sync()
+
+        self.assertEqual(self._remote_main(), self._head(), out)
+        self.assertEqual(self._disk("uv.lock"), "macp = 46bb55b\ndep = 1\n")
+        self.assertEqual(self._disk("pyproject.toml"),
+                         "[project]\nname = 'vault'\n# dep\n")
+
+    # --- stale rebase state -------------------------------------------------
+
+    def _interrupted_autostash_rebase(self, *, conflict):
+        """Leave `.git/rebase-merge` (with an autostash) behind while HEAD is back
+        on `main` — what restore_main's checkout does to a rebase that stopped.
+        `conflict=True` stops it on a real content conflict (leaves REBASE_HEAD
+        too); otherwise an `--exec false` stops it with nothing conflicting."""
+        if conflict:
+            self._desk_pushes("Worker/assignments/t.json", '{"state": "done"}\n')
+            self._write(self.vault, "Worker/assignments/t.json", '{"state": "dispatched"}\n')
+        else:
+            self._desk_pushes("Worker/agents/orchestrator/inbox/r.json", '{"id": "r"}\n')
+            self._write(self.vault, "Worker/assignments/mine.json", "{}\n")
+        _git(self.vault, "add", "-A")
+        _git(self.vault, "commit", "-qm", "local ledger change")
+        self._write(self.vault, "Notes/human.md", "stashed by the rebase\n")
+        _git(self.vault, "fetch", "-q", "origin", "main")
+        argv = ["rebase", "--autostash", "origin/main"]
+        if not conflict:
+            argv[1:1] = ["--exec", "false"]
+        self.assertNotEqual(_git(self.vault, *argv).returncode, 0)
+        _git(self.vault, "checkout", "-q", "-f", "main")
+        rm = self._git_dir() / "rebase-merge"
+        self.assertTrue((rm / "autostash").is_file(), "fixture left no autostash")
+        self.assertEqual(_git(self.vault, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip(),
+                         "main")
+        autostash = (rm / "autostash").read_text(encoding="utf-8").strip()
+        orig_head = (rm / "orig-head").read_text(encoding="utf-8").strip()
+        # the daemon keeps committing after the rebase died — --abort would
+        # reset HEAD to orig-head and drop this commit
+        self._write(self.vault, "Worker/assignments/later.json", "{}\n")
+        _git(self.vault, "add", "-A")
+        _git(self.vault, "commit", "-qm", "chore: sync vault state (1 files)")
+        later = self._head()
+        self.assertNotEqual(later, orig_head)
+        self.assertNotEqual(
+            _git(self.vault, "rebase", "origin/main").returncode, 0,
+            "fixture: a plain rebase must fail on the stale directory")
+        return autostash, later
+
+    def _rescue_refs(self):
+        out = _git(self.vault, "for-each-ref", "--format=%(refname) %(objectname)",
+                   "refs/macp/rescue/").stdout.split("\n")
+        return [line.split() for line in out if line.strip()]
+
+    def test_stale_rebase_dir_is_quit_not_aborted_and_head_is_unchanged(self):
+        autostash, later = self._interrupted_autostash_rebase(conflict=True)
+        gitdir = self._git_dir()
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=self.vault,
+                                  capture_output=True, text=True)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ok = worker._clear_stale_rebase(git, gitdir)
+
+        self.assertTrue(ok, buf.getvalue())
+        self.assertEqual(self._head(), later, "HEAD moved — that is --abort, not --quit")
+        self.assertFalse((gitdir / "rebase-merge").exists())
+        # a REBASE_HEAD left with no rebase behind it would defer every tick
+        self.assertNotEqual(
+            _git(self.vault, "rev-parse", "--verify", "--quiet", "REBASE_HEAD").returncode, 0)
+        refs = self._rescue_refs()
+        self.assertEqual(len(refs), 1, refs)
+        self.assertTrue(refs[0][0].startswith("refs/macp/rescue/"))
+        self.assertEqual(refs[0][1], autostash)
+        self.assertEqual(_git(self.vault, "show", f"{refs[0][0]}:Notes/human.md").stdout,
+                         "stashed by the rebase\n")
+        self.assertIn("rebase --quit", buf.getvalue())
+
+    def test_a_stale_rebase_dir_no_longer_stalls_the_push(self):
+        autostash, _later = self._interrupted_autostash_rebase(conflict=False)
+        self._write(self.vault, "Worker/assignments/new.json", "{}\n")
+
+        n, out = self._sync()
+
+        self.assertEqual(n, 1)
+        self.assertEqual(self._remote_main(), self._head(), out)
+        # every commit made after the rebase died reached the remote (rebased,
+        # so by content, not id) — the ones --abort would have dropped
+        files = self._remote_files()
+        for rel in ("Worker/assignments/mine.json", "Worker/assignments/later.json",
+                    "Worker/assignments/new.json",
+                    "Worker/agents/orchestrator/inbox/r.json"):
+            self.assertIn(rel, files)
+        self.assertFalse((self._git_dir() / "rebase-merge").exists())
+        self.assertEqual([r[1] for r in self._rescue_refs()], [autostash])
+
+    # --- real conflict → alert ----------------------------------------------
+
+    def test_a_real_conflict_alerts_once_after_30_minutes_and_loses_nothing(self):
+        self._desk_pushes("Worker/assignments/t.json", '{"state": "done"}\n')
+        self._write(self.vault, "Worker/assignments/t.json", '{"state": "dispatched"}\n')
+        remote_before = self._remote_main()
+
+        n, out = self._sync()                       # tick 1: fails, too early to page
+        self.assertEqual(n, 1)
+        self.assertEqual(self._remote_main(), remote_before)
+        self.assertEqual(self.pages, [])
+        self.assertIn("Worker/assignments/t.json", out)
+        local = self._head()
+        # nothing half-done is left behind and the local side is intact
+        for ref in ("MERGE_HEAD", "REBASE_HEAD"):
+            self.assertNotEqual(
+                _git(self.vault, "rev-parse", "--verify", "--quiet", ref).returncode, 0, ref)
+        self.assertFalse((self._git_dir() / "rebase-merge").exists())
+        self.assertEqual(_git(self.vault, "status", "--porcelain",
+                              "--untracked-files=no").stdout, "")
+        self.assertEqual(self._disk("Worker/assignments/t.json"), '{"state": "dispatched"}\n')
+
+        self._age_the_stall(31 * 60)
+        n, out = self._sync()                       # tick 2: nothing new, still retried
+        self.assertEqual(n, 0)
+        self.assertEqual(len(self.pages), 1, out)
+        page = self.pages[0]
+        self.assertIn("볼트 push", page)
+        self.assertIn("Worker/assignments/t.json", page)    # the cause, one line
+        self.assertIn("로컬 앞섬 1", page)
+        self.assertIn("원격 앞섬 1", page)
+        self.assertEqual(self._head(), local)
+
+        n, out = self._sync()                       # tick 3: inside the 6h window
+        self.assertEqual(len(self.pages), 1, "must not page every tick")
+
+        # a person resolves it; the next tick pushes and clears the streak
+        _git(self.vault, "merge", "-q", "-X", "ours", "--no-edit", "origin/main")
+        n, out = self._sync()
+        self.assertEqual(self._remote_main(), self._head(), out)
+        self.assertFalse(self._stall_state().exists())
+        self.assertIn("recovered", out)
+
+    def test_a_short_blip_does_not_page(self):
+        self._desk_pushes("Worker/assignments/t.json", '{"state": "done"}\n')
+        self._write(self.vault, "Worker/assignments/t.json", '{"state": "dispatched"}\n')
+        self._sync()
+        self._age_the_stall(10 * 60)
+        self._sync()
+        self.assertEqual(self.pages, [])
+
+
 class RawZEntriesTest(unittest.TestCase):
     """The `--raw -z` parser behind the stale-revert guard — pure, no git."""
 
@@ -531,9 +815,11 @@ class SyncVaultRePushTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _fake(self, push_results, pull_rc=0, head="main", staged="Worker/a.json",
-              diff_rc=0, in_progress=()):
+              diff_rc=0, in_progress=(), merge_tree_rc=0):
         """`in_progress` names the merge/rebase refs that EXIST in this fake repo
-        (e.g. ("MERGE_HEAD",)); by default none do, which is the steady state."""
+        (e.g. ("MERGE_HEAD",)); by default none do, which is the steady state.
+        `merge_tree_rc` answers the conflict probe the merge fallback runs after
+        a failed rebase: 0 clean, 1 conflicts."""
         pushes = list(push_results)
         calls = []
 
@@ -559,6 +845,9 @@ class SyncVaultRePushTest(unittest.TestCase):
             if sub == "rebase" and argv[2:3] != ["--abort"]:
                 return subprocess.CompletedProcess(
                     argv, pull_rc, "", "conflict" if pull_rc else "")
+            if sub == "merge-tree":
+                return subprocess.CompletedProcess(
+                    argv, merge_tree_rc, "tree\nWorker/a.json\n" if merge_tree_rc else "tree\n", "")
             return subprocess.CompletedProcess(argv, 0, "", "")
 
         return run, calls
@@ -586,13 +875,27 @@ class SyncVaultRePushTest(unittest.TestCase):
         self.assertIn("push still rejected", out)
         self.assertEqual(len(self._pushes(calls)), 2)
 
-    def test_a_failed_rebase_skips_the_second_push_and_says_so(self):
-        run, calls = self._fake(push_results=[1], pull_rc=1)
+    def test_a_failed_rebase_and_a_conflicting_merge_skip_the_second_push(self):
+        run, calls = self._fake(push_results=[1], pull_rc=1, merge_tree_rc=1)
         n, out = self._sync(run)
         self.assertEqual(n, 1)
         self.assertEqual(len(self._pushes(calls)), 1)    # 2nd push skipped
         self.assertIn("rebase before re-push failed", out)
+        self.assertIn("conflicts with local main on Worker/a.json", out)
         self.assertIn(["rebase", "--abort"], calls)       # no half-done rebase left
+        self.assertNotIn("merge", [c[0] for c in calls])  # a conflict starts no merge
+
+    def test_a_failed_rebase_falls_back_to_one_merge(self):
+        # Replaying hundreds of commits one by one stops on the first conflict;
+        # a single merge of origin/main is one round (the 2026-11-28 hand fix).
+        run, calls = self._fake(push_results=[1, 0], pull_rc=1)
+        n, out = self._sync(run)
+        self.assertEqual(n, 1)
+        self.assertEqual(len(self._pushes(calls)), 2)
+        merges = [c for c in calls if c[0] == "merge"]
+        self.assertEqual(len(merges), 1)
+        self.assertIn("--no-autostash", merges[0])
+        self.assertEqual(merges[0][-1], "origin/main")
 
     def test_re_push_rebases_onto_the_tracking_ref_not_fetch_head(self):
         run, calls = self._fake(push_results=[1, 0])

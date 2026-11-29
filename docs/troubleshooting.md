@@ -76,6 +76,30 @@ usual cause. Name the exact local command in `acceptance_criteria`.
 - Never edit `Worker/assignments/*.json` by hand. The orchestrator owns the ledger, and
   a hand edit races the next tick.
 
+## The vault stopped pushing ("macp 볼트 push 정지")
+
+Each maintenance tick commits the vault state and pushes `main`. When the push is
+rejected because another host pushed first, `sync_vault_state` repairs the common
+causes itself:
+
+- A stale `.git/rebase-merge` or `.git/rebase-apply` while HEAD is on `main` is
+  cleared with `git rebase --quit`, never `--abort`. `--abort` would reset HEAD to
+  where the rebase began and drop every commit made since. The rebase's autostash
+  commit is kept at `refs/macp/rescue/<utc timestamp>`
+  (`git for-each-ref refs/macp/rescue/`).
+- A leftover change to `uv.lock` is put back to HEAD's version, unless
+  `pyproject.toml` changed too. The pin step bumps it again properly.
+- With a clean tree it rebases onto `origin/main` as before. If a person's
+  uncommitted change is in the tree, or the rebase fails, it runs one
+  `git merge origin/main` instead. That change is never stashed or discarded.
+
+What it does not do is resolve a real conflict. It names the files and stops before
+merging. Once pushes have failed for 30 minutes, one alert goes out with the cause
+and the ahead/behind counts, then at most one every 6 hours. To resolve it, merge
+`origin/main` into the vault's `main` by hand, keeping the local side for
+generated state and ledger files, and the next tick pushes. The failure streak is
+kept in `.git/macp/vault-push-stall.json`.
+
 ## A vault task's PR conflicts on files the run never touched
 
 A vault task works inside the vault repository, so while `worker/<slug>` is checked
