@@ -173,6 +173,9 @@ DEFAULT_LEASE = "Worker/orchestrator.lock"
 # git-tracked assignment JSON — treat them as wire format.
 ALERT_BLOCKED = "blocked"                       # blocked — precondition unmet
 ALERT_REVIEW_PR = "review-pr"                   # PR open, awaiting review/merge
+# A vault PR parked on a conflict in engine state / other tasks' md only: no
+# alert, the engine retries it (reconcile_vault_conflicts). = the history type.
+ALERT_VAULT_CONFLICT_RETRY = "vault-conflict-retry"
 ALERT_RESULT_NO_PR = "result-no-pr"             # completed normally, 0-commit
 ALERT_FAILURE_SUSPECTED = "failure-suspected"   # suspected failure, needs investigation
 ALERT_QUARANTINE = "quarantine"                 # quarantined after repeated failures
@@ -1915,6 +1918,14 @@ class Orchestrator:
             decision = getattr(a, "decision", None)
             question = str(decision.get("question") or "") if isinstance(decision, dict) else ""
             tail = i18n.t("alert.reason", reason=question or blocker)
+        elif pr and self._vault_conflict_retryable(a):
+            # The conflict is the vault sync's (engine state / other tasks' md), not
+            # a choice for a person: no alert, reconcile_vault_conflicts retries it
+            # and tells a person only if that does not clear it.
+            a.last_alert_kind = ALERT_VAULT_CONFLICT_RETRY
+            print(f"[orchestrator] {a.task_id}: vault PR conflict on engine/other-task "
+                  "files only — alert suppressed, the engine retries the rebuild")
+            return
         elif pr:
             a.last_alert_kind = ALERT_REVIEW_PR
             headline = i18n.t("alert.review_pr")
@@ -2565,6 +2576,117 @@ class Orchestrator:
         print(f"[orchestrator] reroute: {a.task_id} {old_agent} → {target.id} "
               f"({reason}); refail unchanged")
         return True
+
+    @staticmethod
+    def _vault_conflict_retryable(a: Assignment) -> bool:
+        """vault_pr_rebuild.retry_eligible on this row's park note and repo, with
+        retries left. Never raises."""
+        try:
+            from . import vault_pr_rebuild as vpr
+            tries = sum(1 for h in a.history if h.get("type") == vpr.RETRY_HISTORY_TYPE)
+            return (tries < vpr.RETRY_MAX
+                    and vpr.retry_eligible(a.last_note, a.task_id, (a.payload or {}).get("repo")))
+        except Exception:       # noqa: BLE001
+            return False
+
+    @staticmethod
+    def _gh_repo_arg(checkout: Path) -> str | None:
+        """`origin`'s URL for `gh --repo` (runner.StagedExecutor._origin_repo_arg's
+        rule), so `gh pr merge --delete-branch` acts on the server only and never
+        touches the live checkout. None for a path remote or no origin."""
+        try:
+            r = stages._git(checkout, "remote", "get-url", "origin")
+            url = (r.stdout or "").strip() if getattr(r, "returncode", 1) == 0 else ""
+        except Exception:       # noqa: BLE001
+            return None
+        return url if ("://" in url or url.startswith("git@")) else None
+
+    def reconcile_vault_conflicts(self, now: float | None = None, *,
+                                  rebuild=None) -> list[str]:
+        """Retry the rebuild + merge of vault PRs parked on a sync-only conflict.
+
+        A vault delegate PR whose rebuild stopped on a conflict in files that are
+        all engine state or other tasks' md (vault_pr_rebuild.retry_eligible) is
+        parked without an alert (_notify_review stamps ALERT_VAULT_CONFLICT_RETRY).
+        Nothing there is a person's to decide (Decisions/2026-11-20-human-gate-
+        irreversible-only): it is the vault push stall's doing (2026-11-28
+        compute-cost-review-20261128), and the same rebuild goes through once main
+        catches up. So every tick this sweeps those rows and, at most once per
+        RETRY_SPACING_S and RETRY_MAX times in all, runs rebuild_and_merge again
+        in the live vault with `remote_tip=True` (object database, the remote
+        branch and the PR only — the live checkout and its branch never move).
+
+        * merged -> the note says so; reconcile_merged (later this tick) closes it.
+        * still conflicting on engine/other-task files with retries left -> wait.
+        * the conflict now names the run's own files, or the retries ran out ->
+          ALERT_REVIEW_PR and one alert: the triage card asks the person which
+          side the files should follow.
+
+        Rows parked as ALERT_REVIEW_PR before this sweep existed are adopted when
+        their note qualifies. Fail-open: never raises into tick(); one bad row
+        skips only itself."""
+        done: list[str] = []
+        try:
+            from . import tasks, vault_pr_rebuild as vpr
+            vault_root = Path(self.ledger.root).parent.parent
+            t_now = time.time() if now is None else now
+            for a in self.ledger.all():
+                try:
+                    if (a.state != AWAITING_HUMAN or a.kind.startswith("human")
+                            or a.last_alert_kind not in (ALERT_REVIEW_PR,
+                                                         ALERT_VAULT_CONFLICT_RETRY)
+                            or not self._vault_conflict_retryable(a)):
+                        continue
+                    if tasks.is_closed(tasks.task_status(a.task_id)):
+                        continue
+                    tries = [h for h in a.history if h.get("type") == vpr.RETRY_HISTORY_TYPE]
+                    since = _parse_ts(tries[-1].get("ts") if tries else a.updated_ts)
+                    if t_now - since < vpr.RETRY_SPACING_S:
+                        if a.last_alert_kind != ALERT_VAULT_CONFLICT_RETRY:
+                            # adopt a pre-sweep review-pr park quietly
+                            a.last_alert_kind = ALERT_VAULT_CONFLICT_RETRY
+                            self.ledger.save(a)
+                        continue
+                    if not (vault_root / ".git").exists():
+                        continue
+                    parsed = vpr.parse_park_note(a.last_note) or {}
+                    branch = (a.payload or {}).get("branch") or f"worker/{a.task_id}"
+                    fn = rebuild or vpr.rebuild_and_merge
+                    rb = fn(vault_root, branch, repo=self._gh_repo_arg(vault_root),
+                            remote_tip=True) or {}
+                    note = str(rb.get("note") or "")
+                    a.history.append({"ts": m.now_iso(), "type": vpr.RETRY_HISTORY_TYPE,
+                                      "from": "orchestrator", "note": note[:200]})
+                    target = parsed.get("target") or branch
+                    if rb.get("merged"):
+                        a.last_alert_kind = ALERT_VAULT_CONFLICT_RETRY
+                        a.last_note = f"재배치 재시도로 머지됨 — {target}: {note}"[:200]
+                        done.append(a.task_id)
+                        print(f"[orchestrator] reconcile_vault_conflicts: {a.task_id} "
+                              f"merged on retry {len(tries) + 1}")
+                    else:
+                        if rb.get("conflict_files"):
+                            a.last_note = vpr.park_note(target, note)
+                        if self._vault_conflict_retryable(a):
+                            a.last_alert_kind = ALERT_VAULT_CONFLICT_RETRY
+                        else:
+                            a.last_alert_kind = ALERT_REVIEW_PR
+                            text = human.compose_alert(
+                                i18n.t("alert.vault_conflict_human"),
+                                [f"📋 {self._task_title(a.task_id)}"])
+                            self._notify_routed(
+                                text, target if target.startswith("https://") else None,
+                                event_key=f"review:{ALERT_REVIEW_PR}:{a.task_id}",
+                                cooldown_s=REVIEW_RENOTIFY_COOLDOWN_S)
+                            print(f"[orchestrator] reconcile_vault_conflicts: {a.task_id} "
+                                  f"handed to a person after {len(tries) + 1} retries")
+                    self.ledger.save(a)
+                except Exception as e:      # noqa: BLE001 - one row skips only itself
+                    print(f"[orchestrator] reconcile_vault_conflicts: {a.task_id} skipped "
+                          f"({type(e).__name__}: {e})")
+        except Exception as e:              # noqa: BLE001 - never raises into tick()
+            print(f"[orchestrator] reconcile_vault_conflicts skipped (fail-open): {e}")
+        return done
 
     def reconcile_merged(self) -> list[Assignment]:
         """#5: auto-close tasks whose PR already merged but whose todo stayed open.
@@ -3567,6 +3689,9 @@ class Orchestrator:
         # hand-split parent once its children are all done and tidies the parked
         # ledger row; fail-open, never raises into the tick.
         split_parents = self.reconcile_split_parents()
+        # BEFORE reconcile_merged: a vault PR this retry merges is closed below in
+        # the same tick. Fail-open, gh/git only for rows parked on a sync conflict.
+        vault_retried = self.reconcile_vault_conflicts(now)
         reconciled = self.reconcile_merged()   # #5: close merged-but-open PR tasks
         closed = self.reconcile_closed(now)     # ledger done but todo open -> close
         parents = self.reconcile_parents()     # children all done -> tell a human
@@ -3581,6 +3706,7 @@ class Orchestrator:
         return {"rerouted": rerouted, "returned": returned,
                 "reaped": reaped, "dispatched": dispatched, "updated": updated,
                 "reconciled": reconciled, "closed": closed,
+                "vault_retried": vault_retried,
                 "resumed": resumed,
                 "rescoped": rescoped,
                 "split_parents": split_parents,

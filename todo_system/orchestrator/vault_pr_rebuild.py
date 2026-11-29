@@ -290,13 +290,31 @@ def rebuild_onto_base(repo_dir: Path, branch: str, base_ref: str) -> dict:
     return out
 
 
+GRAFT_SUBJECT_PREFIX = "chore(worker): rebuild "
+
+
+def _rebuild_source(repo_dir: Path, tip: str) -> str | None:
+    """The rebuilt parent of `tip` when `tip` is an earlier _graft() whose merge
+    never landed, else None. A graft has two parents, which rebuild_onto_base
+    refuses to replay; its second parent is the run's own commits on an older
+    base — exactly what a retry has to replay onto the current one."""
+    if not tip:
+        return None
+    r = _git(repo_dir, "log", "-1", "--format=%P%x00%s", tip)
+    parents, _, subject = (r.stdout or "").strip().partition("\x00")
+    ps = parents.split()
+    if r.returncode == 0 and len(ps) == 2 and subject.startswith(GRAFT_SUBJECT_PREFIX):
+        return ps[1]
+    return None
+
+
 def _graft(repo_dir: Path, branch: str, old_tip: str, rebuilt: str, base_ref: str) -> str:
     """A commit with the rebuilt tree whose parents are [old_tip, rebuilt], so
     publishing it on `branch` is a fast-forward. "" on failure."""
     tree = _tree(repo_dir, rebuilt)
     if not tree:
         return ""
-    msg = (f"chore(worker): rebuild {branch} onto {base_ref} without engine commits\n\n"
+    msg = (f"{GRAFT_SUBJECT_PREFIX}{branch} onto {base_ref} without engine commits\n\n"
            "The branch carried the vault daemons' own commits (sync / planner / "
            "watermark), which main holds under other shas, so the PR conflicted.\n"
            f"Tree = {base_ref} + this run's commits only (second parent).\n")
@@ -356,7 +374,8 @@ def rebuild_and_merge(repo_dir: Path, branch: str, *, repo: str | None = None,
                 out["note"] = f"fetch origin {branch} failed: {_err(fb)}"
                 return out
         old_tip = _out(_git(repo_dir, "rev-parse", "--verify", f"{tip_ref}^{{commit}}"))
-        rb = rebuild_onto_base(repo_dir, tip_ref, base_ref)
+        rb = rebuild_onto_base(repo_dir, _rebuild_source(repo_dir, old_tip) or tip_ref,
+                               base_ref)
         if not rb["ok"]:
             out["conflict_files"] = rb["conflict_files"]
             out["note"] = ((CONFLICT_NOTE_PREFIX + ", ".join(rb["conflict_files"]))
