@@ -237,6 +237,56 @@ class StatusCarriesTriage(_TriageVault):
         self.assertEqual(parked[0]["triage"]["rule"], "orphan_redelivery")
 
 
+class StatusNamesTheCause(_TriageVault):
+    """The 2026-11-28 compute-cost card, end to end: a vault delegate PR parked on
+    a conflict reaches /api/status with the one cause named, and a conflict that
+    is only the vault sync's reaches it as a wait, not a question."""
+
+    OWN = "cost-review-own"
+    SYNC = "cost-review-sync"
+    PR = "https://github.com/example/vault/pull/441"
+
+    def setUp(self):
+        super().setUp()
+        from todo_system.orchestrator import vault_pr_rebuild as vpr
+        self.vpr = vpr
+        for slug, files in ((self.OWN, ["Worker/assignments/q.json", "Notes/cost.md"]),
+                            (self.SYNC, ["Worker/assignments/q.json", "Memory/index.md"])):
+            note = vpr.park_note(self.PR, vpr.CONFLICT_NOTE_PREFIX + ", ".join(files))
+            self._row(slug, last_note=note, last_alert_kind="review-pr",
+                      payload={"worker_mode": "delegate", "auto_merge": True})
+            self._md(slug, "---\nstatus: open\nworker_mode: delegate\nauto_merge: true\n---\n\n# x\n")
+            rd = self.root / "Worker/runs" / f"20261128T115759-{slug}"
+            rd.mkdir()
+            (rd / "delegate.md").write_text("# delegate\n", encoding="utf-8")
+
+    def test_api_status_carries_the_named_cause_and_the_button_hints(self):
+        from todo_system import i18n
+        attn = {r["task"]: r for r in self.status()["attention"]}
+        own = attn[self.OWN]["triage"]
+        self.assertEqual(own["rule"], "review_pr")
+        self.assertEqual(own["reason"], i18n.t("triage.review_pr.reason_conflict", n=2))
+        self.assertEqual(own["advice"], i18n.t("triage.review_pr.advice_conflict", n=2,
+                                               first="Worker/assignments/q.json"))
+        self.assertNotIn("거나", own["advice"])
+        self.assertIn(i18n.t("triage.ev.pr", pr=self.PR), own["evidence"])
+        self.assertEqual([(a["id"], a["hint"]) for a in own["actions"]],
+                         [(a, i18n.t(f"triage.hint.{a}")) for a in ("instruct", "resume", "cancel")])
+        sync = attn[self.SYNC]["triage"]
+        self.assertEqual(sync["rule"], "vault_conflict_retry")
+        self.assertEqual([a["id"] for a in sync["actions"]], ["cancel"])
+        self.assertEqual(sync["reason"], i18n.t("triage.vault_conflict_retry.reason"))
+        self.assertEqual(sync["actions"][0]["hint"], i18n.t("triage.hint.cancel"))
+
+    def test_the_web_card_renders_the_hints(self):
+        code, body = self.request(self.serve(), "GET", "/",
+                                  headers={"Authorization": f"Bearer {TOKEN}"})
+        self.assertEqual(code, 200)
+        page = body.decode("utf-8")
+        self.assertIn('class="note thint"', page)
+        self.assertIn("a.hint", page)
+
+
 # --- POST /api/action ---------------------------------------------------------------
 
 _HANGUL_RE = re.compile("[가-힣]")

@@ -116,9 +116,12 @@ or a diagnosis that failed), render the row exactly as before.
                "검증: PASS (20261120T154935-demo)",
                "auto_merge: false — 사람 머지를 기다리는 설정"],
   "advice": "검토하고 [머지]하세요",
-  "actions": [{"id": "merge", "label": "머지"},
-              {"id": "instruct", "label": "지시 추가"},
-              {"id": "cancel", "label": "취소"}]
+  "actions": [{"id": "merge", "label": "머지",
+               "hint": "[머지] = PR을 squash 머지해요 — 다음 틱에 태스크가 닫혀요"},
+              {"id": "instruct", "label": "지시 추가",
+               "hint": "[지시 추가] = 적은 한 줄을 태스크 md에 남기고 그 지시대로 다시 돌려요"},
+              {"id": "cancel", "label": "취소",
+               "hint": "[취소] = 태스크를 cancelled로 닫아요 — PR과 브랜치는 그대로 남아요"}]
 }
 ```
 
@@ -128,18 +131,36 @@ or a diagnosis that failed), render the row exactly as before.
 | `reason` | string | One sentence in bold: why the task stopped. |
 | `evidence` | string[] (0–6) | Muted lines, in order: what the server saw (note, PR, verdict, agent, …). |
 | `advice` | string | One sentence: the recommended next step. It may name a manual step no button can do. |
-| `actions` | {id, label}[] (0–3) | One button per entry, in order, with `label` as its text. The list may be empty. |
+| `actions` | {id, label, hint}[] (0–3) | One button per entry, in order, with `label` as its text. The list may be empty. |
+| `actions[].hint` | string | One muted line per button, under the buttons, in the same order: what that button does (`[재개] = …`). An older server sends no `hint`; then show nothing. |
 
 Every sentence is already in the server's UI language. A client never
-translates, rewords or completes it.
+translates, rewords or completes it. The web card and the app show the same
+`reason`, `evidence`, `advice`, `label` and `hint` strings, so both say the
+same thing about the same row.
 
 `rule` is one of `merged_blocked`, `orphan_redelivery`, `workflow_scope`,
 `nonff_push`, `remote_no_pr`, `human_misroute`, `reaped_off`, `ui_merge_hold`,
-`device_unverified`, `review_pr`, `rescope_pending`, `timeout_park`, `decision`,
-`blocked`, `result_no_pr` or `fallback`. The list can grow, so handle an unknown
-value like any other. `decision` is a park that asked a question: the row's
-decision card carries it (see [A parked run's question](#6-a-parked-runs-question)),
-so this card offers only [취소].
+`device_unverified`, `vault_conflict_retry`, `review_pr`, `rescope_pending`,
+`timeout_park`, `decision`, `blocked`, `result_no_pr` or `fallback`. The list
+can grow, so handle an unknown value like any other. `decision` is a park that
+asked a question: the row's decision card carries it (see
+[A parked run's question](#6-a-parked-runs-question)), so this card offers only
+[취소].
+
+A `review_pr` card without [머지] names one cause, never "A or B": no PR, a
+conflict with main (how many files and the first one), a failed verify check
+(the command and its output), or a refused merge (its reason). The advice asks
+the one question a person has to answer, e.g. 「충돌 파일 2개(첫 파일 …)를 어느 쪽에
+맞출까요?」.
+
+`vault_conflict_retry` is a vault task's PR that conflicts only in files the
+engine writes (`Worker/**`, `Memory/index.md`, episodes, playbooks, session
+journals) or in other tasks' md. Nothing there is a person's to decide: the
+engine retries the rebuild and merge every 15 minutes, up to 24 times, sends no
+alert meanwhile, and offers only [취소]. If the retries do not clear it, or the
+conflict turns out to be in the run's own files, the row becomes a `review_pr`
+card again and one alert goes out.
 
 ### 2. `POST /api/action`
 

@@ -2154,6 +2154,7 @@ border-radius:8px;cursor:pointer;font-size:12px;padding:3px 9px;margin-left:8px;
 .treason{font-size:13px;font-weight:600;overflow-wrap:anywhere}
 .tadv{font-size:13px;margin-top:3px;overflow-wrap:anywhere}
 .tacts{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.thint{font-size:12px;margin-top:2px}
 .tbtn{background:color-mix(in srgb,var(--card),var(--bd));border:1px solid var(--bd);color:var(--blu);
 border-radius:8px;cursor:pointer;font-size:12px;padding:3px 9px;white-space:nowrap}
 .tbtn:hover{border-color:var(--blu)}.tbtn:disabled{opacity:.5;cursor:wait}
@@ -2388,9 +2389,11 @@ function triBlock(slug,t){
   const st=ts(slug),s=esca(slug),dis=st.busy?' disabled':'';
   const ev=(t.evidence||[]).map(e=>`<div class="note">${esc(e)}</div>`).join('');
   const btns=(t.actions||[]).map(a=>`<button class="tbtn" data-act="${esca(a.id)}" data-slug="${s}"${dis}>${esc(a.label)}</button>`).join('');
+  // one line per button, under the row: what that button does (the server's sentence)
+  const hints=(t.actions||[]).filter(a=>a.hint).map(a=>`<div class="note thint">${esc(a.hint)}</div>`).join('');
   const box=st.open?`<div class="tin"><input class="tri-in" data-slug="${s}" maxlength="500" placeholder="@@dash.js.tri_placeholder@@" value="${esca(st.draft)}"><button class="tbtn" data-act="instruct-send" data-slug="${s}"${dis}>@@dash.js.tri_send@@</button></div>`:'';
   const msg=(st.busy&&!st.ans)?'<div class="tmsg">@@dash.js.tri_sending@@</div>':(st.msg?`<div class="tmsg ${st.ok?'ok':'err'}">${esc(st.msg)}</div>`:'');
-  return `<div class="tri"><div class="treason">${esc(t.reason)}</div>${ev}${t.advice?`<div class="tadv">${esc(t.advice)}</div>`:''}${btns?`<div class="tacts">${btns}</div>`:''}${box}${msg}</div>`;
+  return `<div class="tri"><div class="treason">${esc(t.reason)}</div>${ev}${t.advice?`<div class="tadv">${esc(t.advice)}</div>`:''}${btns?`<div class="tacts">${btns}</div>`:''}${hints}${box}${msg}</div>`;
 }
 // The result also lands on the status card for 15 s: a cancel or merge removes the row.
 let triToastTimer=null;

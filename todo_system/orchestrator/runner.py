@@ -2136,10 +2136,8 @@ class StagedExecutor(ClaudeCodeExecutor):
                             # block may not return/raise. `execute` flips the
                             # outcome's review_required (built as False upstream).
                             sink["review_required"] = True
-                            sink["review_note"] = (
-                                f"delegate PR 미머지 — 검토 대기: "
-                                f"{pub.get('pr_url') or branch} "
-                                f"({park_reason})")[:200]
+                            sink["review_note"] = vault_pr_rebuild.park_note(
+                                pub.get("pr_url") or branch, park_reason)
                 except Exception as e:      # noqa: BLE001 — courtesy step, fail open
                     progress(f"publish: skipped ({type(e).__name__})")
             # The runner no longer moves the live vault's HEAD, so on a healthy run
