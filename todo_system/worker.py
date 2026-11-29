@@ -2090,6 +2090,236 @@ def _stale_revert_refusals(git, window: int) -> list[tuple[str, str]] | None:
         return None
 
 
+# --- push-stall self-heal (2026-11-28) ---------------------------------------
+# For ~35 hours the HQ vault pushed nothing. A residual change to the tracked
+# `uv.lock` (an interactive `uv run` had bumped the macp pin) made every
+# `rebase origin/main` die with "cannot rebase: You have unstaged changes"
+# (~1000 ticks). Then an interrupted autostash rebase left `.git/rebase-merge`
+# behind and every later tick died with "already a rebase-merge directory"
+# (149 ticks). Each failure was a print in logs/macp-maintenance.out.log and
+# nothing paged. The helpers below do the hand recovery from that day:
+# `rebase --quit`, put generated files back, one `merge origin/main`, push.
+# When that cannot work, they page.
+
+# Tracked files a generator rewrites: path -> companion file. A residual change
+# to the path is put back to HEAD before integrating origin, but only while its
+# companion is clean. `uv.lock` changing together with `pyproject.toml` is a
+# person's dependency change and is kept. The pin itself is re-bumped by
+# bump_vault_pin, which skips while uv.lock is dirty anyway. Memory/index.md,
+# the other generated file in that outage, is under VAULT_SYNC_PATHS and is
+# committed by the same tick, so it never reaches this point dirty.
+VAULT_GENERATED_FILES = {"uv.lock": "pyproject.toml"}
+# Page once the push has failed this long without a success in between...
+VAULT_PUSH_STALL_ALERT_AFTER_S = 30 * 60
+# ...and at most once per this window while it keeps failing.
+VAULT_PUSH_STALL_COOLDOWN_S = 6 * 3600
+
+
+def _git_detail(proc: subprocess.CompletedProcess, limit: int = 300) -> str:
+    """git's own words on one line: stderr (or stdout) whitespace-collapsed."""
+    text = " ".join((proc.stderr or proc.stdout or "").split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _vault_git_dir(git) -> Path | None:
+    """The checkout's absolute git dir, or None when git cannot say."""
+    out = git("rev-parse", "--absolute-git-dir")
+    path = Path((out.stdout or "").strip()) if out.returncode == 0 else None
+    return path if path is not None and path.is_absolute() and path.is_dir() else None
+
+
+def _ahead_of_origin(git) -> bool:
+    """True when local main has commits origin/main (tracking ref) lacks."""
+    out = git("rev-list", "--count", "origin/main..HEAD")
+    try:
+        return out.returncode == 0 and int((out.stdout or "").strip()) > 0
+    except ValueError:
+        return False
+
+
+def _clear_stale_rebase(git, gitdir: Path) -> bool:
+    """Quit a rebase that is no longer running. Returns False if it stays.
+
+    The caller has proven HEAD is attached to main and holds the vault git
+    lock, so a rebase-merge / rebase-apply directory is left over from a
+    rebase that was stopped and walked away from. Its autostash commit is
+    pinned at ``refs/macp/rescue/<utc ts>`` before anything else: `--quit`
+    also files it in the stash list, but the mailbox runs `git stash clear`,
+    so the stash list alone could lose it.
+
+    `git rebase --quit`, never `--abort`. `--abort` resets HEAD to orig-head,
+    the commit the rebase started from, and drops every commit the daemons
+    made since. `--quit` removes the state directory and leaves HEAD, index
+    and working tree alone. HEAD is compared before and after. A REBASE_HEAD
+    that `--quit` leaves behind is deleted too: with no rebase it points at
+    nothing in progress, and the in-progress guard would defer every tick on
+    it. Nothing is touched when the autostash cannot be pinned.
+    """
+    dirs = [d for d in ("rebase-merge", "rebase-apply") if (gitdir / d).is_dir()]
+    if not dirs:
+        return True
+    before = git("rev-parse", "HEAD").stdout.strip()
+    for name in dirs:
+        stash_file = gitdir / name / "autostash"
+        try:
+            autostash = stash_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            autostash = ""
+        if not autostash:
+            continue
+        ref = "refs/macp/rescue/" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        pinned = git("update-ref", ref, autostash)
+        if pinned.returncode != 0:
+            print(f"vault-sync: stale {name} found but its autostash {autostash[:12]} "
+                  f"could not be pinned — leaving it for a person: {_git_detail(pinned)}")
+            return False
+        print(f"vault-sync: autostash {autostash[:12]} of the stale {name} kept at {ref}")
+    quit_ = git("rebase", "--quit")
+    after = git("rev-parse", "HEAD").stdout.strip()
+    if quit_.returncode != 0 or any((gitdir / d).exists() for d in dirs):
+        print(f"vault-sync: stale {'/'.join(dirs)} could not be cleared "
+              f"(git rebase --quit): {_git_detail(quit_)}")
+        return False
+    if after != before:   # cannot happen with --quit; loud if it ever does
+        print(f"vault-sync: HEAD moved {before[:12]} → {after[:12]} while clearing "
+              "a stale rebase — stopping; check the reflog")
+        return False
+    if git("rev-parse", "--verify", "--quiet", "REBASE_HEAD").returncode == 0:
+        git("update-ref", "-d", "REBASE_HEAD")
+    print(f"vault-sync: cleared a stale {'/'.join(dirs)} with git rebase --quit "
+          f"(HEAD unchanged at {after[:12]})")
+    return True
+
+
+def _restore_generated_files(git) -> None:
+    """Put residual changes to VAULT_GENERATED_FILES back to HEAD's bytes."""
+    for path, companion in VAULT_GENERATED_FILES.items():
+        if git("diff", "--quiet", "--", path).returncode != 1:
+            continue                      # clean, or git could not tell: leave it
+        if git("diff", "--quiet", "HEAD", "--", companion).returncode != 0:
+            print(f"vault-sync: {path} and {companion} both changed — a person's "
+                  f"dependency change, left as is")
+            continue
+        restored = git("checkout", "HEAD", "--", path)
+        if restored.returncode == 0:
+            print(f"vault-sync: put generated {path} back to HEAD (its residual "
+                  "change blocked integrating origin/main)")
+
+
+def _integrate_origin_main(git) -> tuple[bool, str]:
+    """Bring origin/main into local main so the push can land.
+
+    Returns (ok, reason). A failure leaves no merge or rebase half-done and no
+    change a person wrote lost. Steps:
+      1. fetch, then rebase onto the remote-tracking ref, not `pull --rebase`.
+         pull rebases onto FETCH_HEAD, which every concurrent fetch on this
+         checkout rewrites ("Cannot rebase onto multiple branches", ~26 times
+         2026-10-04/05).
+      2. generated files go back to HEAD first (_restore_generated_files).
+      3. a tracked-clean tree rebases, as before, for linear history.
+      4. a tree with a person's uncommitted change, or a rebase that failed,
+         takes ONE `merge origin/main` instead. git refuses a merge that would
+         touch a dirty file and changes nothing, so the change survives either
+         way. `merge-tree` checks for conflicts first, so a real conflict never
+         starts a merge and needs no `merge --abort`. `--no-autostash` because
+         an autostash is what 2026-11-17's lost working tree came from.
+    """
+    fetched = git("fetch", "origin", "main")
+    if fetched.returncode != 0:
+        return False, f"fetch origin main failed — {_git_detail(fetched)}"
+    _restore_generated_files(git)
+    if git("diff", "--quiet").returncode == 0:
+        rebased = git("rebase", "origin/main")
+        if rebased.returncode == 0:
+            return True, ""
+        git("rebase", "--abort")   # never leave a half-done rebase behind
+        print(f"vault-sync: rebase before re-push failed — {_git_detail(rebased)}"
+              " — trying one merge instead")
+    probe = git("merge-tree", "--write-tree", "--name-only", "--no-messages",
+                "HEAD", "origin/main")
+    if probe.returncode == 1:
+        files = list(dict.fromkeys(
+            line for line in (probe.stdout or "").splitlines()[1:] if line.strip()))
+        shown = ", ".join(files[:3]) + (f" 외 {len(files) - 3}건" if len(files) > 3 else "")
+        reason = f"origin/main conflicts with local main on {shown or '(unnamed paths)'}"
+        print(f"vault-sync: {reason} — not merging; a person resolves it")
+        return False, reason
+    if probe.returncode != 0:
+        reason = f"merge-tree could not check origin/main — {_git_detail(probe)}"
+        print(f"vault-sync: {reason}")
+        return False, reason
+    merged = git("merge", "--no-edit", "--no-autostash",
+                 "-m", "chore: sync vault state (merge origin/main)", "origin/main")
+    if merged.returncode != 0:
+        if git("rev-parse", "--verify", "--quiet", "MERGE_HEAD").returncode == 0:
+            git("merge", "--abort")
+        reason = f"merge origin/main refused — {_git_detail(merged)}"
+        print(f"vault-sync: {reason}")
+        return False, reason
+    return True, ""
+
+
+def _compose_vault_push_stall(stalled_min: int, reason: str, ahead: str, behind: str) -> str:
+    return compose_alert(
+        f"🤖⚠️ macp 볼트 push 정지: {stalled_min}분째 원격에 못 올림 "
+        f"(로컬 앞섬 {ahead} · 원격 앞섬 {behind}) — 볼트 체크아웃 수동 확인 필요",
+        tail=f"원인: {reason}")
+
+
+def _note_push_outcome(git, gitdir: Path | None, *, ok: bool, reason: str = "",
+                       now: float | None = None) -> str | None:
+    """Track the push-failure streak and page when it has lasted too long.
+
+    State is ``<git dir>/macp/vault-push-stall.json``. It is inside the git
+    dir, so it can never be committed and it belongs to this checkout only.
+    A success deletes it and prints one recovery line, but only if a streak
+    existed. A normal tick writes nothing. A failure keeps the streak's first
+    timestamp. Once that is VAULT_PUSH_STALL_ALERT_AFTER_S old, it pages
+    through kakao_notify (the Slack/Kakao path every worker alert uses) with
+    the cause and the ahead/behind counts, at most once per
+    VAULT_PUSH_STALL_COOLDOWN_S. Returns the message sent, or None. Never raises.
+    """
+    if gitdir is None:
+        return None
+    path = gitdir / "macp" / "vault-push-stall.json"
+    now = time.time() if now is None else now
+    try:
+        if ok:
+            if path.exists():
+                try:
+                    first = float(json.loads(path.read_text(encoding="utf-8"))["first_fail_ts"])
+                    print(f"vault-sync: push recovered after {int((now - first) // 60)}m "
+                          "of failures")
+                except (OSError, ValueError, KeyError, TypeError):
+                    print("vault-sync: push recovered")
+                path.unlink(missing_ok=True)
+            return None
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+            first = float(state.get("first_fail_ts") or now)
+            notified = float(state.get("notified_ts") or 0.0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            first, notified = now, 0.0
+        msg = None
+        if now - first >= VAULT_PUSH_STALL_ALERT_AFTER_S and \
+                now - notified >= VAULT_PUSH_STALL_COOLDOWN_S:
+            counts = git("rev-list", "--left-right", "--count", "origin/main...HEAD")
+            parts = (counts.stdout or "").split() if counts.returncode == 0 else []
+            behind, ahead = (parts if len(parts) == 2 else ["?", "?"])
+            msg = _compose_vault_push_stall(int((now - first) // 60), reason or "unknown",
+                                            ahead, behind)
+            kakao_notify(msg)
+            notified = now
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"first_fail_ts": first, "notified_ts": notified,
+                                    "last_reason": reason}, ensure_ascii=False),
+                        encoding="utf-8")
+        return msg
+    except Exception as exc:  # noqa: BLE001 - the alert must never break the tick
+        print(f"vault-sync: push-stall bookkeeping failed — {exc}")
+        return None
+
+
 def sync_vault_state(paths: tuple[str, ...] = VAULT_SYNC_PATHS, _run=None) -> int:
     """Commit + push the tracked vault state. Returns the number of files synced.
 
@@ -2101,10 +2331,10 @@ def sync_vault_state(paths: tuple[str, ...] = VAULT_SYNC_PATHS, _run=None) -> in
     why nobody noticed.
 
     Best-effort and non-fatal: several hosts push this repo, so a rejected push
-    is rebased once and retried. That retry's result is now checked and logged in
-    full — an unchecked re-push (or a failed rebase before it) used to leave main
-    silently behind origin with nothing in the log — but anything still failing
-    just leaves the commit local for the next tick. Nothing here may raise into
+    integrates origin/main once (_integrate_origin_main) and is retried. Every
+    step is checked and logged. Anything still failing leaves the commit local,
+    and the next tick retries even with nothing new to commit. A failure streak
+    older than 30 minutes pages (_note_push_outcome). Nothing here may raise into
     maintenance. `_run` is a test seam; tests inject a fake to drive the
     push/rebase/re-push race without a real remote.
 
@@ -2145,6 +2375,16 @@ def _sync_vault_state_locked(paths: tuple[str, ...], _run) -> int:
         head = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         if head != "main":
             print(f"vault-sync: HEAD is {head!r}, not main — deferring")
+            return 0
+        # HEAD is attached to main and this process holds the vault git lock, so
+        # a rebase-merge / rebase-apply directory here belongs to no running
+        # rebase (a live one keeps HEAD detached). Left alone it fails every
+        # later rebase — 149 ticks on 2026-11-28 — so it is quit (never
+        # aborted) before anything else runs. See _clear_stale_rebase.
+        gitdir = _vault_git_dir(git)
+        if gitdir is not None and not _clear_stale_rebase(git, gitdir):
+            _note_push_outcome(git, gitdir, ok=False,
+                               reason="stale rebase state could not be cleared")
             return 0
         # A pending merge turns the commit below into a MERGE commit: `git commit`
         # with MERGE_HEAD present inherits that second parent and publishes the
@@ -2236,33 +2476,30 @@ def _sync_vault_state_locked(paths: tuple[str, ...], _run) -> int:
                 git("reset", "-q")
                 return 0
         staged = git("diff", "--cached", "--name-only").stdout.strip()
-        if not staged:
+        n = len(staged.splitlines()) if staged else 0
+        if n:
+            if git("commit", "-m", f"chore: sync vault state ({n} files)").returncode != 0:
+                return 0
+        elif not _ahead_of_origin(git):
             return 0
-        n = len(staged.splitlines())
-        if git("commit", "-m", f"chore: sync vault state ({n} files)").returncode != 0:
-            return 0
-        if git("push", "origin", "main").returncode != 0:
-            # Another host pushed first. Rebase onto it and push again — but the
-            # rebase and the SECOND push were both fire-and-forget, so a rebase
-            # that failed (or a re-push still rejected) left main behind origin
-            # with nothing logged. Check both, in full and non-fatally.
-            # fetch + rebase onto the remote-tracking ref, not `pull --rebase`:
-            # pull rebases onto FETCH_HEAD, a file every concurrent fetch on this
-            # checkout rewrites, and the race surfaced ~26 times as "fatal:
-            # Cannot rebase onto multiple branches" (2026-10-04/05).
-            pulled = git("fetch", "origin", "main")
-            if pulled.returncode == 0:
-                pulled = git("rebase", "origin/main")
-                if pulled.returncode != 0:
-                    git("rebase", "--abort")   # never leave a half-done rebase behind
-            if pulled.returncode != 0:
-                detail = (pulled.stderr or pulled.stdout or "").strip()
-                print(f"vault-sync: rebase before re-push failed — {detail}")
-            else:
-                repush = git("push", "origin", "main")
-                if repush.returncode != 0:
-                    detail = (repush.stderr or repush.stdout or "").strip()
-                    print(f"vault-sync: push still rejected after rebase — {detail}")
+        # With nothing new to commit, commits a failed push left behind are
+        # still retried: a stalled vault whose daemons go quiet would otherwise
+        # never retry the recovery below, nor reach the stall alert.
+        if git("push", "origin", "main").returncode == 0:
+            _note_push_outcome(git, gitdir, ok=True)
+            return n
+        # Another host pushed first. Integrate it and push again — every step
+        # checked and logged in full, non-fatally (an unchecked rebase or
+        # re-push used to leave main behind origin with nothing logged).
+        ok, reason = _integrate_origin_main(git)
+        if ok:
+            repush = git("push", "origin", "main")
+            if repush.returncode == 0:
+                _note_push_outcome(git, gitdir, ok=True)
+                return n
+            reason = f"push still rejected after integrating origin/main — {_git_detail(repush)}"
+            print(f"vault-sync: {reason}")
+        _note_push_outcome(git, gitdir, ok=False, reason=reason)
         return n
     except (subprocess.SubprocessError, OSError) as exc:
         print(f"vault-sync: error — {exc}")
