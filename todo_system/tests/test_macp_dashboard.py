@@ -2989,8 +2989,11 @@ class StatusBackgroundRefreshTests(unittest.TestCase):
 # reason keys and the folded `detail` behind a toggle (three new i18n keys), its comment,
 # decClick's toggle branch and three CSS rules (.dopt, .tlink, .ddet); the rest of the
 # page is byte-identical.
-_KO_HTML_SHA256 = "8434902701bd852bece721356b87d65abac804d8100f4ca6674cbdf2e941fb52"
-_KO_HTML_LEN = 57247
+# 2026-11-29: +246 bytes = the triage card's button hints (macp-review-pr-blocked-card-
+# plain-reason): triBlock draws one `.note.thint` line per action's `hint`, its comment
+# and one CSS rule (.thint); the rest of the page is byte-identical.
+_KO_HTML_SHA256 = "b9794a33c0b8ea01bae2f40100fd386367c8b81c0f8c2bb4b394c4426477585e"
+_KO_HTML_LEN = 57493
 _HANGUL = re.compile("[가-힣]")
 
 
