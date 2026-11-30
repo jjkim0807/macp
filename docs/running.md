@@ -66,6 +66,26 @@ The maintenance tick fast-forwards the engine checkout (`git pull --ff-only`) an
 restarts resident daemons whose code changed. You can also `git pull` yourself; the
 daemons pick it up within one maintenance tick.
 
+### Service checkouts
+
+A service that a timer runs straight from its own checkout (a mail sorter, a bot)
+gets merged PRs only when that checkout is pulled. List such checkouts in
+`MACP_SERVICE_CHECKOUTS`, colon-separated, for example in `~/.config/macp/env`:
+
+```
+MACP_SERVICE_CHECKOUTS=/home/me/Projects/my-service:/home/me/Projects/my-bot
+```
+
+Each maintenance tick fetches `origin main` for every listed checkout and
+fast-forwards it. A checkout is skipped, with one `service-pull: <name>: skip — …`
+line, when it is not a git checkout, is not on `main`, has a modified tracked file,
+has local commits `origin/main` lacks, or has an untracked file where an incoming
+commit writes. Untracked files alone never block. The engine's rule applies to skips:
+the third skip in a row for the same checkout opens an `ops-service-pull-stalled-<name>`
+task on the dashboard and sends one notification, and the next pull that goes
+through closes the task. A failed fetch makes the tick exit 1. Nothing is installed
+or restarted: the service picks up the new code the next time its timer starts it.
+
 ## Where a run works
 
 A run never switches branches in a directory a person works in. Each one gets its own

@@ -586,6 +586,14 @@ def _ops_alerts_isolated(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _service_checkouts_unset(monkeypatch):
+    # A host that lists real service checkouts in ~/.config/macp/env would have
+    # every end-to-end cmd_maintenance test fetch and fast-forward them. Tests
+    # that want the step set the variable themselves.
+    monkeypatch.delenv("MACP_SERVICE_CHECKOUTS", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _embed_tick_isolated(tmp_path_factory, monkeypatch):
     # Stubbed out AND pointed at a tmp dir (see the module docstring). The dirs
     # are never created, so an embed test that forgets a seam finds no corpus.
