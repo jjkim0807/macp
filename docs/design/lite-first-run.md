@@ -103,3 +103,246 @@ README의 첫 실행 경로에서 넷 중 **화면에 보이는 것은 하나도
 가져오지 않는 것도 적어 둔다. Orca의 첫 세션처럼 같은 태스크를 에이전트 셋에게 경쟁시키는 것은
 사용량이 세 배이고 고르는 사람이 필요하다. macp가 보여 줄 것은 "같은 일을 여러 번"이 아니라
 "할 일을 찾고, 하나를 끝내고, 근거를 붙여 돌려준다"다.
+
+## §3 후보 흐름
+
+후보는 셋이다. 각각에 대해 사용자가 치는 것, 이미 엔진에 있는 부품, 새로 필요한 것을 적는다.
+명령 수는 결과를 볼 때까지 치는 `macp`·`git` 명령의 수다(설치 줄과 마지막 `macp status`는 뺀다).
+
+### 후보 (가) — 리포를 읽고 할 일을 제안 → 고르면 실행 → 근거와 함께 돌아옴
+
+보여 주는 것: 큐를 채우는 일(§2의 기준 ①②), 그리고 결과에 붙는 검증 근거.
+
+"제안" 단계를 만드는 길이 둘이다.
+
+**(가-1) 지금의 사슬을 그대로 쓴다: 플래너 → discover 스테이지 → 플래너.** 본부가 큐를 채우는
+방식이다. 플래너가 '할 일 없음'을 내면 discover 태스크가 생기고, 워커가 리포를 클론해 테스트·빌드를
+실제로 돌리고 전체 트리를 훑어 후보 목록을 볼트에 쓰고, 다음 플래너 호출이 그 목록으로 태스크를
+만든다(`todo_system/orchestrator/discovery.py:1-31`).
+
+| | |
+|---|---|
+| 기존 부품 | 플래너 틱(`scripts/planner_tick.sh`), discover 태스크 생성과 리포트 파싱(`todo_system/orchestrator/discovery.py:188-245`, `:350-362`), discover 스테이지(`todo_system/prompts/worker-discover.md`, `todo_system/orchestrator/stages.py:177`, 도구 목록 `:381-384`). **전부 있다** |
+| 새로 필요한 것 | 1인 모드에서 이 사슬을 부르는 입구, 볼트를 환경변수 없이 넘기기(`scripts/planner_tick.sh:46`), 태스크가 하나도 없는 볼트에서 시작하기(`todo_system/orchestrator/discovery.py:313-315`), 24시간 백오프를 건너뛰기(`scripts/planner_tick.sh:77`, `:191-205`), 리포트가 어디 있는지 알려 주기 |
+| 명령 수 | 지금 있는 진입점만으로 **11개 + 환경변수 1개**(§4에서 잼) |
+
+**(가-2) 작은 제안 호출 하나를 `macp add`에 붙인다.** `macp add`를 문장 없이 치면, 모델이 리포를
+**읽기만** 하고 작은 할 일 3~5개를 근거(`파일:줄`)와 함께 내놓는다. 사용자가 번호로 고른 것만 태스크
+파일이 되고, 그 뒤는 지금과 같다(`macp up --once`). 문장을 직접 주는 지금의 방식도 그대로 남는다.
+
+| | |
+|---|---|
+| 기존 부품 | 모델 호출의 꼴·자격증명·모델 단계(`todo_system/lite.py:421-456`), 답에서 JSON 객체를 꺼내는 함수(`:405-418`), 태스크 필드 검사(`:459-518`), 슬러그 중복 처리·파일 렌더·검증·DB 반영·볼트 커밋(`:521-525`, `:536-559`, `:594-611`), 읽기 전용을 도구 허용 목록으로 보장하는 방식(verify·discover의 선례 `todo_system/orchestrator/stages.py:179-187`, 인자 `:934`), 워커 루트의 클론(`todo_system/orchestrator/repos.py:318-371`), 후보 한 줄의 모양(근거·왜·규모·레인 — `todo_system/prompts/worker-discover.md:116-118`), `quick`·`auto` 레인과 런 기록 전부 |
+| 새로 필요한 것 | 제안 프롬프트(데이터 파일 하나), `macp add`의 '문장 없음' 분기 — 지금은 사용법을 찍고 rc 2로 끝난다(`todo_system/lite.py:574-576`) —, 번호로 고르기, 제안 목록을 볼트에 잠시 두는 파일 하나 |
+| 명령 수 | **3개**(터미널: `macp init` · `macp add`에서 번호 입력 · `macp up --once`) 또는 4개(입력을 받을 수 없는 곳: `macp add` 뒤에 `macp add <번호>`) |
+
+### 후보 (나) — 문장 하나 → 구현·검증·보고 세 스테이지 → 검증표가 붙어 돌아옴
+
+보여 주는 것: verify. 명령은 지금과 같은 셋이고, 첫 태스크가 `quick` 대신 `auto` 레인을 탄다.
+
+| | |
+|---|---|
+| 기존 부품 | `auto` 레인(`todo_system/orchestrator/stages.py:170`), 계획 파일(`:2614`), `verify.md`의 완료 조건별 판정·근거 표(`todo_system/prompts/worker-verify.md:421-427`), `report.md`의 한 줄 요약·검증 결과·변경 파일(`todo_system/prompts/worker-report.md:60-76`), FAIL 판정과 재시도(`todo_system/orchestrator/runner.py:1873-1907`, `todo_system/orchestrator/orchestrator.py:1580-1582`), 스테이지별 시간·턴·토큰 기록(`todo_system/orchestrator/stages.py:527-529`, 적는 곳 `todo_system/orchestrator/runner.py:1635-1637`). **실행 쪽은 전부 있다** |
+| 새로 필요한 것 | 첫 태스크를 `auto`로 보내는 규칙(지금은 모델이 고르고, 작은 일은 `quick`으로 간다 — `todo_system/prompts/lite-add.md:32-33`), 결과 화면에 검증표를 싣는 일, 실패했을 때 이유를 보여 주는 일 |
+| 명령 수 | **3개** |
+
+### 후보 (다) — 문장 여러 개를 큐에 넣고 한 번에 돌림
+
+보여 주는 것: 큐(여러 건을 맡겨 두면 차례로 끝난다).
+
+| | |
+|---|---|
+| 기존 부품 | 틱의 배정 — 우선순위 순으로, 빈 슬롯만큼, 같은 체크아웃은 겹치지 않게(`todo_system/orchestrator/orchestrator.py:1260-1338`) |
+| 새로 필요한 것 | `macp up --once`가 큐에 있던 것을 전부 처리하기(지금은 한 번에 한 건 — §4), 여러 건의 결과를 한 화면에 |
+| 명령 수 | 문장 셋이면 **5개**가 목표(`init` · `add` ×3 · `up --once`), 지금은 7개(`up --once` ×3) |
+
+### 한눈에
+
+| | (가-1) 지금의 사슬 | (가-2) 제안 호출 | (나) 세 스테이지 | (다) 문장 여러 개 |
+|---|---|---|---|---|
+| 처음에 보이는 macp만의 것 | 큐 채우기(깊게) | 큐 채우기(얕게) + 결과의 검증 근거 | verify | 큐 |
+| 사용자가 문장을 지어내야 하나 | 아니다(씨앗 하나는 필요) | **아니다** | 그렇다 | 그렇다, 여러 개 |
+| 결과까지 명령 수 | 11 + 환경변수 1 | **3** (비대화 4) | 3 | 5 (지금 7) |
+| 모델 호출 수 (로그인 확인 제외) | 7 — 플래너 2 · discover 1 · add 1 · quick 3 | **2** — 제안 1 · quick 1 | 4 — add 1 · 스테이지 3 | 6 — add 3 · quick 3 |
+| 엔진에 새로 드는 것 | 입구·환경·백오프·빈 볼트 — 여러 곳 | `lite.py` 안의 분기와 프롬프트 하나 | 레인 규칙과 화면 | `up --once`의 반복 |
+
+**동시에 돌리는 것은 어느 후보에도 넣지 않았다.** 1인 모드에서 두 건을 나란히 돌리려면 네 가지가
+함께 바뀌어야 한다: 워커의 `concurrency`(`vault-template/Worker/agents/registry.yaml:24`), `macp up`이
+병렬 폴링을 쓰는 것(`todo_system/orchestrator/runner.py:2881`), 사용량 여유의 증거 없이는 슬롯이
+1이라는 규칙(`todo_system/usage_guard.py:692-723`) — 곧 `--once`에서 가드를 끄는 결정과의 충돌 —,
+둘째 런의 여유 메모리 조건(`todo_system/orchestrator/runner.py:3019-3031`). 프로필이 없는 볼트에서는
+계정별 슬롯 합이 0으로 나오는데(`todo_system/usage_guard.py:1129-1131`; §4에서 값을 확인), 러너 데몬은
+그 합을 그대로 자기 슬롯 수로 알린다(`todo_system/orchestrator/runner.py:3177-3188`). 읽은 대로라면
+프로필 없이 `concurrency`만 올린 볼트는 아무것도 배정받지 못한다 — 돌려 보지는 않았다. 작은 태스크
+둘을 차례로 돌리는 것과 나란히 돌리는 것의 차이는 수십 초이고, 첫 5분에 그것을 위해 바꿀 양이 아니다.
+
+## §4 측정
+
+### 방법
+
+후보마다 **오늘의 엔진**으로 끝까지 돌렸다. 격리 게이트의 README 구간(leg T,
+`scripts/check_engine_isolation.sh:159-291`)과 같은 조건이다.
+
+- **엔진**: HEAD(`dad556c`)를 `git archive`로 뽑은 사본(게이트와 같은 경로 목록 —
+  `scripts/check_engine_isolation.sh:82-84`)과 그 가상환경의 콘솔 스크립트 `macp`.
+- **환경**: 흐름마다 새 임시 HOME. `MACP_*`·`USAGE_GUARD_*`·`CLAUDE_*`를 비롯한 엔진·Claude 쪽 변수를
+  전부 지웠다(이 호스트에서 30개). 원격이 없는 합성 리포(파일 4개, 커밋 1개) 안에서 명령을 쳤다.
+- **대역 `claude`**: PATH 맨 앞에 뒀다. 리포의 픽스처는 `quick` 스테이지만 안다
+  (`todo_system/tests/fixtures/lite_fake_claude/claude:76-78`). 측정에는 그것을 넓혀 implement·verify·
+  report·discover 스테이지와 플래너 호출에도 답하게 한 것을 썼다. 리포에는 넣지 않았다(§6의 leaf가
+  픽스처를 넓힌다). 모델 호출은 한 번도 없었고 실제 계정으로는 돌리지 않았다.
+- **잰 것**: 친 명령과 rc, 엔진이 쓴 시간(대역은 바로 답하므로 걸린 시간이 곧 엔진 시간이다), 명령마다
+  대역이 불린 횟수와 종류(= 실제였다면 모델 호출), 명령 뒤 사용자 리포의 `git status`와 브랜치.
+- (가-2)의 새 부분(제안 호출, 번호로 고르기)은 아직 없다. 그 자리에는 **`lite.py`에 지금 있는
+  함수만 부르는** 시제품 스크립트를 세웠다(리포 밖). 읽기 전용 도구와 턴 예산은 시제품에 없다.
+- 엔진 시간은 같은 흐름을 여러 번(흐름에 따라 1~5번) 돌린 범위다. 이 호스트는 다른 워커와 함께
+  쓰여 두 배쯤 흔들렸다. 명령 수·rc·호출 수는 매번 같았다.
+
+### 결과
+
+| 흐름 | 결과까지 친 명령 | 환경변수 | 엔진 시간 | 대역 호출 = 모델 호출 | 끝 상태 |
+|---|---:|---:|---:|---|---|
+| 지금의 README | 3 | 0 | 2.8~4.9초 | 확인 1 · add 1 · quick 1 | 검토 대기 1건, 사용자 리포에 브랜치 1개 |
+| (나) `auto` 레인, 통과 | 3 | 0 | 2.7~4.3초 | 확인 1 · add 1 · implement 1 · verify 1 · report 1 | 검토 대기 1건 |
+| (나) `auto` 레인, verify가 걸러 냄 | 4 (`up --once` 2번) | 0 | 4.0~6.2초 | 확인 1 · add 1 · implement 2 · verify 2 | `failed`. 걸러진 변경의 브랜치는 사용자 리포에 있다 |
+| (다) 문장 셋 | 7 (`up --once` 3번) | 0 | 7.8~12.4초 | 확인 1 · add 3 · quick 3 | 검토 대기 3건 |
+| (가-1) 지금의 사슬 | 11 | 1 (`MACP_VAULT_ROOT`) | 15.5~20.3초 | 확인 2 · add 1 · 플래너 2 · discover 1 · quick 3 | 검토 대기 2건(찾아낸 것) + 씨앗 1건 완료 |
+| (가-2) 시제품 | 4 (비대화) | 0 | 2.8초 | 확인 1 · 제안 1 · quick 1 | 검토 대기 1건, 제안 1개 남음 |
+
+모든 명령이 rc 0이었다(아래 9번의 관찰용 한 번은 예외). 모든 흐름에서 사용자의 체크아웃은 `main`에
+그대로였고 워커의 변경은 브랜치로만 들어왔다.
+
+지금의 `macp up --once`가 찍는 것(합성 리포, 대역):
+
+```
+== dispatch ==
+candidates=1 dispatched=1 updated=0 reaped=0 reconciled=0 closed=0 split_parents=0 parents=0 requeued=0 human_ready=0
+  dispatched readme-install-line -> worker-default
+== worker (this can take a few minutes) ==
+recv TASK_ASSIGN task=readme-install-line from=orchestrator
+  RESULT: staged pipeline complete (1 stages)
+processed 1 message(s) for worker-default (mode=live-staged)
+== collect results ==
+readme-install-line -> worker-default [accepted]
+readme-install-line -> worker-default [in_progress]      (이 줄이 네 번)
+readme-install-line -> worker-default [awaiting_human]
+
+tasks:
+  awaiting_human readme-install-line                      worker-default nudge#0
+    -> waiting for your review — branch worker/readme-install-line in …: look with `git diff ...worker/readme-install-line`, merge it, then `macp complete readme-install-line`
+```
+
+### 막히는 곳
+
+흐름을 가리지 않는 것:
+
+1. **`macp init`이 고르기 전에 리포를 바꾼다.** `init` 직후 사용자 리포의 `git status`가
+   `?? .macp/`, `?? AGENTS.md`다. 사용자가 아직 아무 일도 맡기지 않았을 때다
+   (`todo_system/lite.py:319-323`, 쓰는 곳 `:261-287`). 그 뒤 `macp add`마다 "uncommitted changes" 안내가
+   붙는다(`:364-365`).
+2. **화면에 결과의 내용이 없다.** `up --once`의 19~24줄 가운데 무엇이 바뀌었는지, 어떻게 확인했는지,
+   얼마나 썼는지를 말하는 줄은 0줄이다. 문구를 고치는 일은 자매 태스크의 몫이고, 이 문서는 그 화면에
+   **무엇이 더 실려야 하는지**만 정한다(§5).
+
+(나)에서:
+
+3. **통과한 검증이 보이지 않는다.** 세 스테이지가 돌았다는 흔적은 `RESULT: staged pipeline complete
+   (3 stages)` 한 줄이다. `implementation_plan.md`·`verify.md`·`report.md`는 볼트의 런 디렉터리에
+   생기지만, `up --once`와 `status`의 출력 어디에도 `verify`·`PASS`·완료 조건·그 디렉터리의 경로가
+   나오지 않는다(출력 전체를 검색해 0건).
+4. **걸러 낸 검증은 더 보이지 않는다.** verify가 FAIL을 내면 첫 `up --once`는
+   `FAIL: verify FAIL — not merged` 한 줄을 찍고 **`dispatched`로 끝난다.** 수거가 한도(2회) 안에서
+   곧바로 다시 보내기 때문이다(`todo_system/orchestrator/orchestrator.py:1580-1582`, 한도 `:500`).
+   둘째 `up --once`가 implement와 verify를 처음부터 다시 돌리고(모델 호출 2번 더) `failed`로 끝난다.
+   `macp status`가 보여 주는 것은 `failed  <slug>  worker-default` 한 줄이다. 이유도, `verify.md`의
+   경로도 없다. 그리고 걸러진 변경의 브랜치는 사용자 리포에 이미 와 있다 — 러너가 implement 직후,
+   verify보다 먼저 브랜치를 origin으로 밀어 두기 때문이다(`todo_system/orchestrator/runner.py:1731-1790`).
+   macp가 실제로 한 일(잘못된 변경을 걸렀다)과 화면이 말하는 것(실패했다)이 다르다.
+
+(다)에서:
+
+5. **`macp up --once`는 한 번에 한 건이다.** 세 건을 넣고 치면 한 건을 배정하고
+   (`2 task(s) wait in the queue — worker-default 빈 슬롯 없음 (1/1 사용 중)`), 돌리고, 수거한 뒤의 틱이
+   다음 건을 배정만 해 두고 끝난다. 그 건은 `dispatched`로 남아 있고 아무도 돌리지 않는다. 사용자는
+   그 말의 뜻을 모른 채 `up --once`를 두 번 더 쳐야 한다. (슬롯 문구는 UI 언어와 상관없이 한국어로
+   고정돼 있다 — `todo_system/orchestrator/orchestrator.py:1341-1346`.)
+
+(가-1)에서:
+
+6. **빈 볼트에서는 찾을 것이 없다.** 태스크가 하나도 없는 1인 모드 볼트에서 플래너 틱을 치면 게이트를
+   모두 지나 플래너를 **가장 무거운 모델 사다리로** 부르고(`scripts/planner_tick.sh:213-220`),
+   `discovery: skip: no active project repos`로 끝난다. discover는 그 리포를 가리키는 열린 태스크가
+   있어야 생긴다. 그래서 씨앗 태스크 하나를 먼저 만들어 돌려야 했다.
+7. 씨앗 뒤의 틱은 기대대로다: 플래너 '할 일 없음' → discover 태스크 생성 → `macp up --once`가 discover
+   스테이지를 돌려 `done`. **1인 모드 볼트에서도 사슬 자체는 돈다.** 다만 리포트는 볼트의
+   `Memory/episodes/` 아래에 생기고, 어떤 출력도 그 경로를 말하지 않는다.
+8. **다음 틱은 24시간 백오프에 걸린다**: `open-task state unchanged and last run < 24h ago; skip
+   (exhausted)`. 열린 태스크의 집합이 바뀌어야 풀린다(`scripts/planner_tick.sh:191-205`). 측정에서는
+   씨앗의 브랜치를 머지하고 `macp complete`로 닫아서 풀었다. 그 뒤의 틱에서 플래너가 리포트의 후보로
+   태스크 둘을 만들었고, `up --once` 두 번으로 처리했다.
+9. 이 측정의 배치(체크아웃 레이아웃)에서는 `macp complete`가 리포 안에서 볼트를 찾지 못하고 rc 2로
+   끝났다. 엔진 모듈이 볼트를 현재 디렉터리가 아니라 엔진 루트에서부터 찾기 때문이다
+   (`todo_system/paths.py:223-243`). 설치본은 현재 디렉터리에서 찾는다고 코드가 말하지만 이 런에서
+   설치본으로는 돌리지 않았다. 측정에서는 그 한 명령에만 볼트 변수를 줬다.
+
+(가-2) 시제품에서:
+
+10. **기존 함수만으로 된다.** 제안 호출 한 번이 후보 셋을 내고, 근거가 리포에 없는 파일을 가리킨 하나를
+    CLI가 버리고, 둘을 번호와 함께 보여 줬다. 그 단계에서 사용자 리포는 바뀌지 않았고 태스크 파일도
+    생기지 않았다. `macp add 1`에 해당하는 단계는 **모델 호출 없이** 태스크 파일을 만들었다 — 제안이
+    이미 `macp add`와 같은 필드를 갖고 있어서 같은 검사·렌더·검증 함수를 그대로 탔다. 그 뒤는 지금의
+    흐름과 한 글자도 다르지 않다. 모델 호출 수는 지금과 같은 셋(확인·제안·quick)이다.
+
+병렬에 관한 값(1인 모드 볼트, 깨끗한 HOME):
+
+11. 사용량 가드를 켠 채로도 끈 채로도 `usage_guard.parallel_slots(check(), 2)`는 **1**이다(창 자료가
+    없다: `no usage data … fail-open`). `usage_guard.account_slots(2)`의 합계는 **0**이다(프로필이
+    없다). 레지스트리는 `concurrency: 1`이다.
+
+### 모델이 쓰는 시간과 사용량 — 추정
+
+대역은 모델의 시간을 재지 못한다. 실제 값은 2026-11-30의 한 번뿐이다: `macp init` 8초(1턴 확인 호출
+포함), `macp add`의 모델 호출 7.5초, `quick` 스테이지 1번 29초(README 예시 문장, light 단계). 아래는
+전부 **추정**이다.
+
+**규칙**: 1턴 호출은 7.5초, 워커 스테이지는 스테이지당 29초로 친다. 29초는 문서 한 줄을 고치는 일의
+값이므로 **하한**이다. 플래너 호출과 discover 스테이지는 이 규칙으로 셀 수 없어(턴 한도가 30과
+120이고 모델 단계가 더 무겁다 — `scripts/planner_tick.sh:356`, `todo_system/orchestrator/stages.py:386-390`,
+`todo_system/orchestrator/discovery.py:207`) 옆 칸의 기록으로만 적는다.
+
+**곁눈질할 기록**: 엔진 작성자 인스턴스의 런 기록에 스테이지마다 걸린 시간이 남아 있다(런
+디렉터리의 `stages.json`, `usage.<stage>` — `todo_system/orchestrator/stages.py:527-529`; 플래너 호출은
+`scripts/planner_tick.sh:360-364`가 따로 적는다). 스테이지 기록이 있는 1,532개 런과 플래너 호출
+821번을 집계했다. 태스크 이름 없이 수치만 쓴다. 실제 리포의 실제 일이라 README 예시보다 크다. 그래서
+**상한 쪽**으로 읽는다.
+
+| 스테이지 (단계) | 건수 | p25 / 중앙값 / p75 (초) | 최소 (초) |
+|---|---:|---|---:|
+| quick (light) | 193 | 131 / 245 / 493 | 16 |
+| implement (light) | 86 | 185 / 378 / 625 | 20 |
+| verify (light) | 85 | 148 / 233 / 359 | 30 |
+| report (light) | 81 | 77 / 95 / 107 | 31 |
+| 읽기만 하는 조사 스테이지 (light, 2026-11-23에 없앤 `research`) | 85 | 50 / 62 / 82 | 21 |
+| discover (standard) | 36 | 479 / 722 / 1,042 | 189 |
+| 플래너 호출 1번 | 821 | 137 / 193 / 279 | 44 |
+
+지금의 세 스테이지 구성(2026-11-24부터)으로 끝난 light 런은 1건뿐이고 163초였다(78 + 30 + 54).
+
+| 흐름 | 모델 호출 | 규칙으로 (하한) | 기록으로 (상한 쪽) | 첫 실행 전체 = `init` 8초 + 왼쪽 |
+|---|---|---:|---:|---|
+| 지금의 README | add 1 · quick 1 | 37초 (= 실측) | 4분 (quick 중앙값 245초) | 45초 ~ 4.3분 |
+| (나) | add 1 · 스테이지 3 | 95초 | 163초(1건) ~ 12분(중앙값의 합 706초) | 1.7분 ~ 12분 |
+| (다) 문장 셋 | add 3 · quick 3 | 110초 | 12분 (245×3) | 2분 ~ 13분 |
+| (가-1) | add 1 · quick 3 · 플래너 2 · discover 1 | 셀 수 없음 | 31분 (193×2 + 722 + 245×3) + 백오프 24시간 | 31분 이상 |
+| (가-2) | 제안 1 · quick 1 | 제안을 1턴으로 치면 37초, 스테이지 하나로 치면 58초 | 5분 (62 + 245) | 45초 ~ 5.3분 |
+
+**사용량**은 호출 수와, 같은 기록의 스테이지별 API 환산 비용 중앙값으로 어림한다. 구독에서는 돈이
+아니라 한도에서 차지하는 몫의 대용치다: light 단계에서 quick 0.63달러, implement·verify·report
+0.81·0.60·0.55달러, 조사 스테이지 0.35달러. discover(standard 단계) 3.42달러, 플래너 호출(가장 무거운
+사다리) 1.81달러. 지금의 첫 실행을 1로 놓으면 (가-2)는 약 1.6, (나)는 약 3.1, (다)는 3, (가-1)은 약 14다
+(1턴짜리 호출은 작아서 뺐다).
+
+읽는 법은 둘이다. **첫째, 5분은 흐름이 아니라 첫 태스크의 크기가 정한다.** 지금의 흐름도 실제 리포의
+평범한 작은 일이면 4분이 걸린다. README가 문서 한 줄짜리 예시 문장을 주는 덕에 1분이다. **둘째, 5분
+안에 독립된 verify 스테이지까지 넣을 자리는 문서 한 줄 크기의 일에만 있다**((나)의 하한 1.7분). 실제
+코드 변경에서는 7~12분이다.
