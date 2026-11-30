@@ -273,9 +273,11 @@ try_step 1 fixed "vault created: $TRY_HOME/.macp/vault" \
   uv run --project "$ENGINE_TMP" macp init
 try_step 2 fixed "task added: readme-install-line (quick)" \
   uv run --project "$ENGINE_TMP" macp add "Add an install section to the README"
-try_step 3 fixed "dispatched readme-install-line -> worker-default" \
+# Steps 3-4 read the plain output a newcomer sees (todo_system/lite.py result_block):
+# the result block's last "next" command, and the review state in status's words.
+try_step 3 fixed "    macp complete readme-install-line" \
   uv run --project "$ENGINE_TMP" macp up --once
-try_step 4 regex 'awaiting_human[[:space:]]+readme-install-line[[:space:]]+worker-default' \
+try_step 4 regex '^[[:space:]]+status: waiting for your review$' \
   uv run --project "$ENGINE_TMP" macp status
 try_step 5 fixed "chore(worker): readme-install-line" \
   git -C "$TRY_REPO" log --format=%s main..worker/readme-install-line
