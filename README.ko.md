@@ -77,9 +77,33 @@ macp up --once                              # 디스패치 → 워커 → 결과
   `~/.macp/work` 아래 자기 클론에서 `worker/<slug>` 브랜치로 일합니다. 내 체크아웃은
   건드리지 않습니다.
 
-끝나면 `macp status`가 검토를 기다리는 태스크와 풀 리퀘스트 링크를 보여 줍니다. GitHub
-원격이 없으면 결과는 내 저장소의 `worker/<slug>` 브랜치입니다. `git diff ...worker/<slug>`로
-보고 머지한 뒤 `macp complete <slug>`를 실행하세요.
+도는 동안에는 워커가 무엇을 하는지, 끝나면 무엇이 바뀌었고 다음에 무엇을 치면 되는지
+보여 줍니다. GitHub 원격이 없는 저장소라면 이렇게 나옵니다(볼트의 `.macp/config.toml`에
+`language = "ko"`를 두거나 `MACP_LANGUAGE=ko`일 때; 기본은 영어):
+
+```text
+$ macp up --once
+태스크 1개를 워커에 보냈어요
+워커가 “README에 설치 방법 절 추가” 작업 중… (41초)
+워커가 끝났어요 (41초)
+
+결과: README에 설치 방법 절 추가 (readme-install-section)
+  상태: 검토 대기
+  브랜치: /home/you/my-project의 worker/readme-install-section
+  바뀐 파일: 1 file changed, 6 insertions(+)
+    README.md | 6 ++++++
+  요약: README에 uv tool install 한 줄로 된 설치 절을 추가함
+  다음에 칠 명령:
+    git -C /home/you/my-project diff 3f2c1a9 worker/readme-install-section
+    git -C /home/you/my-project merge worker/readme-install-section
+    macp complete readme-install-section
+```
+
+GitHub 원격과 `gh`가 있으면 브랜치 대신 풀 리퀘스트 링크가 나오고, 다음 할 일은 그 PR을
+검토하고 머지하는 것입니다. 워커가 실패하거나 물어볼 것이 있으면 그 이유와 런 기록 경로가
+나오고, 실패한 태스크가 있으면 `macp up --once`는 1로 끝납니다. 나중에 `macp status`도 같은
+블록을 보여 줍니다. `macp up --once --verbose`는 엔진의 상세 출력(틱 집계·우편함 메시지·원장
+상태)도 함께 찍습니다.
 
 `macp up`은 포그라운드에서 루프를 계속 돌리며 Claude 구독 사용량에 맞춰 페이스를 조절합니다.
 `macp up --once`는 쌓인 태스크를 바로 처리합니다. `macp up --service`는 루프를 systemd
