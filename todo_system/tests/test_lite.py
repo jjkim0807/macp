@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -269,10 +268,12 @@ def test_up_once_collects_before_the_closing_tick(monkeypatch, tmp_path):
                  "publish_local_branches", "commit_tasks"):
         monkeypatch.setattr(lite.Engine, name,
                             lambda self, _n=name: calls.append(_n) or 0)
-    monkeypatch.setattr(lite, "print_status", lambda vault: calls.append("status"))
-    assert lite.up_once(tmp_path) == 0
-    assert calls == ["sync_tasks", "tick", "run_worker_once", "collect", "tick",
-                     "publish_local_branches", "commit_tasks", "status"]
+    monkeypatch.setattr(lite, "print_status", lambda vault, **_k: calls.append("status"))
+    for verbose in (False, True):
+        calls.clear()
+        assert lite.up_once(tmp_path, verbose=verbose) == 0
+        assert calls == ["sync_tasks", "tick", "run_worker_once", "collect", "tick",
+                         "publish_local_branches", "commit_tasks", "status"]
 
 
 def test_up_loop_ticks_after_a_handled_message_and_survives_errors(monkeypatch, tmp_path):
@@ -416,13 +417,11 @@ def test_three_commands_take_a_fresh_repo_to_a_worker_branch(tmp_path):
     assert _git(repo, "branch", "--show-current") == "main"
     dirty = {ln[3:] for ln in _git(repo, "status", "--porcelain").splitlines()}
     assert dirty == {".macp/", "AGENTS.md"}
-    # the ledger row waits for review, and status says where to look
-    assert re.search(rf"awaiting_human\s+{slug}\s+worker-default", up.stdout), up.stdout
-    assert f"branch {branch} in {repo}" in up.stdout
-    # collect ran after the worker and before the closing tick
-    out = up.stdout
-    assert out.index("processed 1 message(s)") < out.index("== collect results ==") \
-        < out.rindex("candidates=")
+    # the task waits for review, and the result block says where to look; the
+    # engine's own lines (and the call order) are pinned in test_lite_up_output.py
+    assert "status: waiting for your review" in up.stdout, up.stdout
+    assert f"branch: {branch} in {repo}" in up.stdout
+    assert f"git -C {repo} merge {branch}" in up.stdout
     # the real pipeline ran: probe, add, one quick stage — and nothing else
     calls = (tmp_path / "fake-claude.log").read_text().split("\n")
     assert [c for c in calls if c] == ["probe", "add", "stage quick"]

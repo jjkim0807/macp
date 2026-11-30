@@ -12,7 +12,8 @@ It answers the three call shapes lite mode makes, told apart by the prompt:
 
 Test-only knobs (environment): FAKE_CLAUDE_LOG — append one line per call;
 FAKE_CLAUDE_ADD_REPLY — the literal text to print for ``macp add``;
-FAKE_CLAUDE_ADD_RC — its exit code. No output ever mentions a usage limit:
+FAKE_CLAUDE_ADD_RC — its exit code; FAKE_CLAUDE_STAGE_STATUS=fail — the quick
+stage commits nothing and writes ``overall_status: fail`` with a reason. No output ever mentions a usage limit:
 the runner would read that as a capacity hold.
 """
 
@@ -76,6 +77,18 @@ def answer_stage(prompt: str) -> int:
     if stage != "quick" or not (work and branch and slug):
         print(f"fake claude: stage {stage!r} is not supported")
         return 1
+    if os.environ.get("FAKE_CLAUDE_STAGE_STATUS") == "fail":
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "quick.md").write_text(
+            "---\n"
+            f"stage: quick\nrun_id: {meta(prompt, 'run_id')}\nslug: {slug}\nbranch: {branch}\n"
+            "generated: 2026-01-01T00:00:00\noverall_status: fail\nno_op: false\n"
+            "---\n\n"
+            f"# Quick — {slug}\n\n- change: none\n"
+            "- notes: README.md is generated from docs/readme.tmpl; the task names the wrong file\n",
+            encoding="utf-8")
+        print(f"quick complete: {branch} status=fail")
+        return 0
     readme = Path(work) / "README.md"
     with readme.open("a", encoding="utf-8") as f:
         f.write("\nInstall: `pip install example`\n")

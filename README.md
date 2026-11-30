@@ -103,10 +103,33 @@ macp up --once                              # dispatch → worker → result, th
   uses. The worker works in its own clone under `~/.macp/work`, on the branch
   `worker/<slug>`. Your checkout is not touched.
 
-When it finishes, `macp status` shows the task waiting for your review, with the pull
-request link. Without a GitHub remote the result is the branch `worker/<slug>` in your
-repository: look at it with `git diff ...worker/<slug>`, merge it, then run
-`macp complete <slug>`.
+While it runs you see what the worker is doing, and when it finishes, what changed and
+what to type next. For a repository without a GitHub remote it looks like this:
+
+```text
+$ macp up --once
+sent 1 task(s) to the worker
+the worker is working on “Add an install section to the README”… (41s)
+the worker finished (41s)
+
+result: Add an install section to the README (readme-install-section)
+  status: waiting for your review
+  branch: worker/readme-install-section in /home/you/my-project
+  changes: 1 file changed, 6 insertions(+)
+    README.md | 6 ++++++
+  summary: added an Install section with the uv tool install line
+  next:
+    git -C /home/you/my-project diff 3f2c1a9 worker/readme-install-section
+    git -C /home/you/my-project merge worker/readme-install-section
+    macp complete readme-install-section
+```
+
+With a GitHub remote and `gh`, the block shows the pull request link instead of the
+branch, and `next` says to review and merge it. If the worker fails or asks you
+something, the block says why and where the run record is, and `macp up --once` exits
+with 1 when a task failed. `macp status` shows the same block later.
+`macp up --once --verbose` also prints the engine's own lines (tick counters, mailbox
+messages, ledger states).
 
 `macp up` keeps the loop running in the foreground and paces itself against your
 Claude subscription usage; `macp up --once` runs what you queued right away.
