@@ -485,7 +485,9 @@ def _bench_recommendation(rows: list[BenchRow]) -> str:
     return (
         f"**권장: {_BENCH_NAMES.get(best.name, best.name)}** — 측정된 변종 중 recall@10 "
         f"{best.metrics.recall_at.get(10, 0.0):.3f} 로 최고{tail}. 단 **기본값은 hash 그대로**이며 "
-        "실제 전환은 사람 결정이다 (`MACP_EMBEDDER=<name>` + `graph_memory embed --rebuild`)."
+        "실제 전환은 사람 결정이다 (`.macp/config.toml` 의 `embedder = \"<name>\"` — local 은 "
+        "`embedder_local_model` 도 — 또는 `MACP_EMBEDDER=<name>`, 그리고 "
+        "`graph_memory embed --rebuild`)."
     )
 
 

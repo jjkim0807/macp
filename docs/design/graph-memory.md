@@ -423,7 +423,7 @@ G4 평가 하니스(`eval_memory table`)가 **2026-11-09 골든셋으로 채운 
   가짜 임베더 테스트로 증명돼 있으니, 디스크를 확보한 뒤 설치하면 이 행이 채워진다. ONNX 경로를 택한
   이유: `sentence-transformers`+`torch` 는 PyPI 휠이 CUDA `nvidia-*` 패키지를 끌어와 "모델+의존성 ≤ 3 GiB"
   예산을 사실상 초과한다. 로컬 모델 파일은 리포 밖(`~/.cache` 등)에 두고 `MACP_EMBEDDER_LOCAL_MODEL`
-  로 가리킨다(워크트리에 모델을 두지 않는다).
+  또는 설정 키 `embedder_local_model` 로 가리킨다(워크트리에 모델을 두지 않는다; §5.6).
 - **③ Vertex = 미측정(인증 없음)**: 본부 ADC 자격증명은 있으나 기본 프로젝트가 해결되지 않고
   (`MACP_VERTEX_PROJECT` 미설정) `:predict` 를 호출할 수 없다. 전체 **4,088 문서** 임베딩은 실과금이라
   프로젝트 지정·과금 동의는 사람 결정이다. **1회 임베딩 비용(추정)**: corpus 입력 **7,931,890자**
@@ -442,6 +442,49 @@ G4 평가 하니스(`eval_memory table`)가 **2026-11-09 골든셋으로 채운 
 export MACP_EMBEDDER=local     # 또는 vertex
 python -m todo_system.graph_memory embed --rebuild   # dim 이 바뀌므로 --rebuild 필수(vec0 재구축)
 ```
+
+### 5.6 로컬 덴스 임베더(e5) — 입력 형식·자르기·설정·의존성 (2026-11-30)
+
+§5.5 이후 로컬 행을 실제 모델(multilingual-e5-small int8 ONNX 양자화본)로 채우면서 드러난 네 가지를
+엔진이 직접 처리한다.
+
+- **입력 형식(접두어)**: e5 계열은 비대칭 검색에서 질의 쪽에 `query: `, 색인 문서 쪽에 `passage: `
+  를 붙여 학습됐다. 모델 카드: `https://huggingface.co/intfloat/multilingual-e5-small`
+  ("Each input text should start with "query: " or "passage: "" 항목). 엔진은 로컬 백엔드 fn 의
+  `input_prefixes` 속성으로 이를 선언하고, 색인(`embed_vault`·pure-Python 폴백) 호출부는 `passage`,
+  질의(`_knn_seeds`·폴백) 호출부는 `query` 로 `_embed_as()` 를 거친다. 속성이 없는 백엔드
+  (hash·hash-ko·vertex·테스트 가짜)는 입력이 그대로라 벡터·서명이 바뀌지 않는다. 증분 색인의 내용
+  해시는 접두어 없는 원문으로 잡으므로 접두어가 변경 감지를 흔들지 않는다.
+- **자르기**: 모델 위치 표는 512토큰이다. 예전 백엔드는 자르지 않아 512를 넘는 문서에서 ONNX
+  `session.run` 이 broadcast 오류로 죽었다(1,721토큰 문서로 재현). 이제 토크나이저 자체 truncation
+  (`enable_truncation(max_length=512)`)을 켜고, 그 API 가 없는 토크나이저에 대비해 끝 특수토큰을
+  남기는 하드 컷(`LOCAL_MAX_TOKENS`)을 한 번 더 건다. 긴 문서는 앞부분 512토큰으로 임베딩된다.
+- **모델 경로 설정**: 모델 폴더(`model.onnx` + `tokenizer.json`)는 env `MACP_EMBEDDER_LOCAL_MODEL`
+  또는 `.macp/config.toml` 의 `embedder_local_model` 키로 준다(env 우선). `embedder` 키와 같은 cwd
+  상향 탐색으로 **호출 시점**에 읽고, 상대 경로는 `.macp/` 를 가진 볼트 루트 기준이다. `recall` 처럼
+  다른 리포 체크아웃에서 볼트를 질의하는 호출부는 `resolve_embedder(start=<볼트>)` 로 두 키를 모두 그
+  볼트 설정에서 읽는다. 켜는 설정은 두 줄이다:
+
+  ```toml
+  embedder = "local"
+  embedder_local_model = "~/.local/share/macp/models/multilingual-e5-small"
+  ```
+
+  dim 이 256 → 384 로 바뀌므로 켤 때 `python -m todo_system.graph_memory embed --rebuild` 를 한 번
+  돌린다(전체 재색인 약 26분). 그 전까지 maintenance 틱은 dim 불일치로 임베딩을 건너뛰고(하루 한 줄),
+  질의는 BFS 만 쓴다 — 설정과 재색인을 같이 한다. 틱에는 문서 수 상한이 없어, `--rebuild` 없이 빈 색인에서
+  시작하면 첫 틱 하나가 전체 색인(약 26분)을 떠안는다.
+- **의존성**: `onnxruntime` + `tokenizers`(+ numpy)를 개발 체크아웃에서는 uv **dependency group
+  `embed-local`** 로, 설치된 휠에서는 같은 이름의 **extra** 로 받는다. 그룹은 `[tool.uv]
+  default-groups` 에 들어 있어 체크아웃의 평범한 `uv sync` 가 설치한다. extra 만으로는 부족한 이유:
+  maintenance 틱의 engine-pull 이 의존성 변경 때마다 `uv sync -q` 를 돌리고, uv sync 는 선택되지 않은
+  패키지를 지우므로 손으로 한 `uv sync --extra embed-local` 이 다음 의존성 변경에서 사라진다. 그룹은 휠
+  메타데이터가 아니라 공개 휠 사용자에게는 영향이 없다(`pip install 'macp[embed-local]'` 로 opt-in).
+  비용(2026-11-30 실측, py3.12 빈 venv): 20개 패키지 **약 165 MB**(onnxruntime 76, numpy 53,
+  tokenizers 12, hf_xet 11), 콜드 캐시 다운로드·준비 **4.3초**, 웜 캐시 설치 **0.04~0.16초**(uv 캐시
+  하드링크). 라이브러리가 없는 python 에서 `embedder = "local"` 이면 maintenance 틱이
+  `embed-tick: 임베딩 건너뜀 (embedder=local but onnxruntime/tokenizers are not installed …; install with …)`
+  한 줄을 남긴다(24시간 스로틀).
 
 ---
 
