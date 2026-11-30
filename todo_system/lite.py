@@ -28,8 +28,10 @@ imported, so every other ``macp`` subcommand behaves exactly as before.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import importlib.util
+import io
 import json
 import os
 import re
@@ -37,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -69,6 +72,10 @@ DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[mhd]$")
 RUN_DIR_RE = r"^\d{8}T\d{6}-%s$"
 PR_URL_RE = re.compile(r"https?://\S*?/pull/\d+")
 PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
+PROGRESS_INTERVAL_S = 1.0                 # how often `up --once` redraws "working on …"
+RESULT_ARTIFACTS = ("report.md", "quick.md", "delegate.md")   # first present wins
+RESULT_TEXT_CHARS = 200
+RESULT_FILES_MAX = 15                     # `git diff --stat` lines in one result block
 
 # Host-local runtime state a one-host vault never shares. HQ vaults sync these
 # between hosts through git, so this list lives here, written into a NEW lite
@@ -696,26 +703,191 @@ class Engine:
             _commit(self.vault, ["Todo/items"], "macp up: task state")
 
 
-def up_once(vault: Path) -> int:
+def up_once(vault: Path, *, verbose: bool = False, stream=None) -> int:
+    """One pass: dispatch -> worker -> collect -> closing tick.
+
+    Collect runs BEFORE the closing tick: the tick reaps in-progress rows with no
+    news first, and in one thread no tick ran while the stages did, so a long
+    run's row would be reaped as dead before its RESULT was read.
+
+    By default the engine's own lines (tick counters, mailbox traffic, ledger
+    transitions) go to a buffer and the person reads plain sentences and one
+    result block per task (:func:`print_results`). ``verbose`` prints them as
+    they come, as before, followed by the same result blocks.
+    """
+    from .orchestrator.assignment import DISPATCHED
     eng = Engine(vault)
     eng.sync_tasks()
-    _say(_t("lite.up.dispatch"))
-    rc = eng.tick()
+    out = stream if stream is not None else sys.stdout
+    if verbose:
+        engine_out = contextlib.nullcontext()
+        _say(_t("lite.up.dispatch"))
+    else:
+        buffer = io.StringIO()
+        engine_out = contextlib.redirect_stdout(buffer)
+    with engine_out:
+        rc = eng.tick()
     if rc != 0:
+        if not verbose:
+            _say(buffer.getvalue().rstrip())         # the engine's reason, unfiltered
+            _say(_t("lite.up.tick_failed", rc=rc))
         return rc
-    _say(_t("lite.up.worker"))
-    rc = eng.run_worker_once()
-    # Collect BEFORE the next tick: the tick reaps in-progress rows with no news
-    # first, and in one thread no tick ran while the stages did, so a long run's
-    # row would be reaped as dead before its RESULT was read.
-    _say(_t("lite.up.collect"))
-    eng.collect()
-    eng.tick()
-    eng.publish_local_branches()
-    eng.commit_tasks()
-    _say("")
-    print_status(vault)
-    return rc
+    sent = [a for a in eng.ledger() if a.state == DISPATCHED]
+    progress = Progress(eng, sent, stream=out, enabled=not verbose)
+    if verbose:
+        _say(_t("lite.up.worker"))
+    else:
+        progress.start()
+    try:
+        with engine_out:
+            rc = eng.run_worker_once()
+            if verbose:
+                _say(_t("lite.up.collect"))
+            eng.collect()
+    finally:
+        progress.stop()
+    after_run = {a.task_id: a for a in eng.ledger()}
+    with engine_out:
+        eng.tick()
+        eng.publish_local_branches()
+        eng.commit_tasks()
+    final = {a.task_id: a for a in eng.ledger()}
+    if verbose:
+        _say("")
+        print_status(vault, raw=True)
+    if rc != 0 and not verbose:
+        _say(_t("lite.up.worker_rc", rc=rc))
+    failed = print_results(vault, [a.task_id for a in sent], after_run, final, eng=eng)
+    if not sent and not verbose:
+        print_status(vault)
+    return rc if rc != 0 else (1 if failed else 0)
+
+
+def _elapsed(seconds: float) -> str:
+    m, s = divmod(max(0, int(seconds)), 60)
+    return _t("lite.up.elapsed_m", m=m, s=f"{s:02d}") if m else _t("lite.up.elapsed_s", s=s)
+
+
+def task_title(a) -> str:
+    title = (getattr(a, "payload", None) or {}).get("summary") or ""
+    return " ".join(str(title).split()) or a.task_id
+
+
+class Progress:
+    """The "sent N → working on <title> (elapsed) → finished" lines of
+    ``macp up --once``, written to the terminal the person is looking at.
+
+    On a terminal one line is redrawn in place every PROGRESS_INTERVAL_S; on a
+    pipe or file each state is written once, so a log never repeats a line. When
+    several tasks were sent, a background thread watches the ledger and names the
+    task the worker picked up next. ``enabled=False`` (``--verbose``) writes
+    nothing: the engine's own lines say the same thing.
+    """
+
+    def __init__(self, eng: Engine, sent: list, *, stream, enabled: bool = True,
+                 clock=time.monotonic, interval: float = PROGRESS_INTERVAL_S):
+        self.eng = eng
+        self.titles = {a.task_id: task_title(a) for a in sent}
+        self.stream = stream
+        self.enabled = enabled
+        self.clock = clock
+        self.interval = interval
+        try:
+            self.tty = bool(stream.isatty())
+        except (AttributeError, ValueError, OSError):
+            self.tty = False
+        self.current: str | None = None
+        self.started = clock()
+        self._open = False                # a redrawn line is on screen, no newline yet
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _write(self, text: str) -> None:
+        try:
+            self.stream.write(text)
+            self.stream.flush()
+        except (OSError, ValueError):
+            pass
+
+    def _line(self, text: str) -> None:
+        """A finished line. A redrawn line on screen is ended first and stays as
+        it was last drawn (title and elapsed time)."""
+        with self._lock:
+            if self._open:
+                self._write("\n")
+                self._open = False
+            self._write(text + "\n")
+
+    def _working(self, slug: str) -> str:
+        return _t("lite.up.working", title=self.titles.get(slug, slug))
+
+    def _redraw(self) -> None:
+        if not (self.tty and self.current):
+            return
+        text = _t("lite.up.working_for", title=self.titles.get(self.current, self.current),
+                  elapsed=_elapsed(self.clock() - self.started))
+        with self._lock:
+            self._write("\r\x1b[K" + text)
+            self._open = True
+
+    def _show(self, slug: str) -> None:
+        if slug == self.current:
+            return
+        self.current = slug
+        if not self.tty:
+            self._line(self._working(slug))
+            return
+        with self._lock:
+            if self._open:
+                self._write("\n")
+                self._open = False
+        self._redraw()
+
+    def start(self) -> None:
+        if not self.enabled:
+            return
+        if not self.titles:
+            self._line(_t("lite.up.nothing_sent"))
+            return
+        self.started = self.clock()
+        self._line(_t("lite.up.sent", n=len(self.titles)))
+        if len(self.titles) == 1:
+            self._show(next(iter(self.titles)))
+        else:
+            self._line(_t("lite.up.working_n", n=len(self.titles)))
+        if self.tty or len(self.titles) > 1:
+            self._thread = threading.Thread(target=self._run, name="macp-up-progress",
+                                            daemon=True)
+            self._thread.start()
+
+    def poll(self) -> None:
+        """One look at the ledger: name the task the worker has now (when more
+        than one was sent) and redraw the elapsed time."""
+        from .orchestrator.assignment import ACCEPTED, IN_PROGRESS
+        if len(self.titles) > 1:
+            try:
+                rows = self.eng.ledger()
+            except Exception:             # noqa: BLE001 — a half-written row: next poll
+                rows = []
+            active = next((a.task_id for a in rows if a.task_id in self.titles
+                           and a.state in (ACCEPTED, IN_PROGRESS)), None)
+            if active:
+                self._show(active)
+                return
+        self._redraw()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            self.poll()
+
+    def stop(self) -> None:
+        if not self.enabled or not self.titles:
+            return
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+        self._line(_t("lite.up.finished", elapsed=_elapsed(self.clock() - self.started)))
 
 
 def up_loop(vault: Path, *, sleep=time.sleep, clock=time.monotonic,
@@ -820,6 +992,7 @@ def cmd_up(argv: list[str]) -> int:
     g = p.add_mutually_exclusive_group()
     g.add_argument("--once", action="store_true", help=_t("lite.help.up_once"))
     g.add_argument("--service", action="store_true", help=_t("lite.help.up_service"))
+    p.add_argument("-v", "--verbose", action="store_true", help=_t("lite.help.up_verbose"))
     args = p.parse_args(argv)
     vault = _require_vault()
     if args.service:
@@ -834,7 +1007,7 @@ def cmd_up(argv: list[str]) -> int:
         _say(_t("lite.up.busy", holder=cur.holder if cur else "?"))
         return 0
     try:
-        return up_once(vault) if args.once else up_loop(vault)
+        return up_once(vault, verbose=args.verbose) if args.once else up_loop(vault)
     finally:
         lease.release()
 
@@ -876,8 +1049,203 @@ def review_hint(vault: Path, slug: str, repo: str | None) -> str:
     return _t("lite.status.review_branch", branch=branch, slug=slug)
 
 
-def print_status(vault: Path) -> None:
-    from .orchestrator.assignment import AWAITING_HUMAN
+def _clip(text: str) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= RESULT_TEXT_CHARS else text[:RESULT_TEXT_CHARS - 1] + "…"
+
+
+def _meaningful(text: str) -> str:
+    """``text`` unless it is a placeholder a stage left ("-", "none", …)."""
+    t = _clip(text)
+    return "" if t.strip("`").lower() in ("", "-", "none", "n/a", "없음", "해당 없음") else t
+
+
+def read_run_record(run_dir: Path | None) -> dict:
+    """What the run's last artifact says: ``status`` (overall_status), ``summary``
+    (report.md's TL;DR line, else the ``- change:`` bullet) and ``notes`` (the
+    ``- notes:`` bullet). Empty when the run left no artifact."""
+    if run_dir is None:
+        return {}
+    for name in RESULT_ARTIFACTS:
+        p = run_dir / name
+        if not p.is_file():
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        status = re.search(r"^overall_status:\s*(\w+)", text, re.M)
+        tldr = re.search(r"^##\s*TL;DR[^\n]*\n+\s*([^#\n][^\n]*)", text, re.M)
+        change = re.search(r"^- change:\s*(.+)$", text, re.M)
+        notes = re.search(r"^- notes:\s*(.+)$", text, re.M)
+        return {
+            "status": status.group(1).lower() if status else "",
+            "summary": _meaningful(tldr.group(1) if tldr else change.group(1) if change else ""),
+            "notes": _meaningful(notes.group(1) if notes else ""),
+        }
+    return {}
+
+
+def classify(a, record: dict) -> tuple[str, str]:
+    """``(kind, reason)`` for one ledger row, in the words a person reads.
+
+    kind: ``review`` (a result waits for you), ``done``, ``question`` (the worker
+    asks you something), ``blocked``, ``failed``, ``running``, ``queued``, or
+    the raw state for anything else. A row the closing tick already re-queued
+    after a FAIL is ``failed`` (the retry is said separately)."""
+    from .orchestrator import assignment as A
+    note = _meaningful(getattr(a, "last_note", ""))
+    why = record.get("notes") or (record.get("summary") if record.get("status") == "fail"
+                                  else "") or note
+    if a.state == A.DONE:
+        return "done", ""
+    if a.state == A.AWAITING_HUMAN:
+        question = (getattr(a, "decision", None) or {}).get("question")
+        if question:
+            return "question", _clip(question)
+        if getattr(a, "blocked_on", ""):
+            return "blocked", _clip(a.blocked_on)
+        if record.get("status") == "fail":
+            return "failed", why
+        return "review", ""
+    if a.state == A.NEEDS_INPUT:
+        return "question", note
+    if a.state in (A.FAILED, A.REJECTED):
+        return "failed", why
+    if a.state in (A.ACCEPTED, A.IN_PROGRESS):
+        return "running", ""
+    if a.state == A.DISPATCHED:
+        last = next((h.get("type") for h in reversed(getattr(a, "history", None) or [])
+                     if isinstance(h, dict) and h.get("type") in ("RESULT", "FAIL")), None)
+        return ("failed", why) if last == "FAIL" else ("queued", "")
+    return a.state, note
+
+
+def state_label(kind: str) -> str:
+    key = f"lite.state.{kind}"
+    label = _t(key)
+    return kind if label == key else label
+
+
+def branch_changes(repo_dir: Path, branch: str) -> tuple[str, list[str]] | None:
+    """``(base, git diff --stat lines)`` for the commits only ``branch`` has.
+
+    The base is the parent of the oldest commit no other branch or remote ref
+    reaches, so the repository's default branch name is never assumed. None when
+    the branch is missing here or adds no commit."""
+    if not (repo_dir / ".git").exists():
+        return None
+    if _git(repo_dir, "rev-parse", "-q", "--verify", f"refs/heads/{branch}").returncode != 0:
+        return None
+    r = _git(repo_dir, "rev-list", "--reverse", branch, "--not",
+             f"--exclude={branch}", "--branches", f"--exclude=*/{branch}", "--remotes")
+    commits = (r.stdout or "").split() if r.returncode == 0 else []
+    if not commits:
+        return None
+    base = (_git(repo_dir, "rev-parse", "-q", "--verify", "--short", f"{commits[0]}^").stdout
+            or "").strip()
+    if not base:
+        return None
+    stat = _git(repo_dir, "diff", "--stat=80", base, branch)
+    lines = [ln.rstrip() for ln in (stat.stdout or "").splitlines() if ln.strip()]
+    return base, lines
+
+
+def _branch_home(eng: Engine, repo: str | None, branch: str) -> Path | None:
+    """Where ``branch`` can be read: the user's repository for a path remote
+    (publish_local_branches put it there), else the worker's clone."""
+    from .orchestrator import repos
+    from .orchestrator.stages import is_url_remote
+    if not repo:
+        return None
+    if not is_url_remote(repo) and _git(Path(repo), "rev-parse", "-q", "--verify",
+                                        f"refs/heads/{branch}").returncode == 0:
+        return Path(repo)
+    clone = repos.local_path(repo)
+    return clone if (clone / ".git").exists() else None
+
+
+def result_block(vault: Path, eng: Engine, a, *, retry: bool = False,
+                 with_changes: bool = True, head: str = "lite.result.head") -> list[str]:
+    """The lines that tell a person what one task ended as and what to type
+    next. Used by ``macp up --once`` (one block per task it sent) and by
+    ``macp status`` (one block per task that needs the person)."""
+    from .orchestrator.stages import is_url_remote
+    slug = a.task_id
+    run_dir = latest_run_dir(vault, slug)
+    record = read_run_record(run_dir)
+    kind, reason = classify(a, record)
+    repo = eng.task_repo(slug)
+    branch = f"worker/{slug}"
+    lines = [_t(head, title=task_title(a), slug=slug),
+             _t("lite.result.status", label=state_label(kind))]
+    if kind in ("review", "done"):
+        url = pr_url(run_dir)
+        if url:
+            lines.append(_t("lite.result.pr", url=url))
+        elif repo and not is_url_remote(repo):
+            lines.append(_t("lite.result.branch_local", branch=branch, repo=repo))
+        elif repo:
+            lines.append(_t("lite.result.branch_remote", branch=branch, repo=repo))
+        home = _branch_home(eng, repo, branch) if with_changes else None
+        changes = branch_changes(home, branch) if home is not None else None
+        if changes is not None and changes[1]:
+            files, total = changes[1][:-1], changes[1][-1]
+            lines.append(_t("lite.result.changes", summary=total.strip()))
+            lines.extend("    " + ln.strip() for ln in files[:RESULT_FILES_MAX])
+            if len(files) > RESULT_FILES_MAX:
+                lines.append("    " + _t("lite.result.more", n=len(files) - RESULT_FILES_MAX))
+        if record.get("summary"):
+            lines.append(_t("lite.result.summary", text=record["summary"]))
+        if kind == "review":
+            lines.append(_t("lite.result.next"))
+            if url:
+                lines.append("    " + _t("lite.result.next_pr", url=url))
+            elif repo and not is_url_remote(repo) and changes is not None:
+                lines.append(f"    git -C {repo} diff {changes[0]} {branch}")
+                lines.append(f"    git -C {repo} merge {branch}")
+            elif repo and is_url_remote(repo):
+                lines.append(f"    git fetch origin {branch}")
+                if changes is not None:
+                    lines.append(f"    git diff {changes[0]} FETCH_HEAD")
+            lines.append(f"    macp complete {slug}")
+        return lines
+    if kind == "question":
+        lines.append(_t("lite.result.question", text=reason or "-"))
+    elif reason:
+        lines.append(_t("lite.result.why", text=reason))
+    if run_dir is not None:
+        lines.append(_t("lite.result.record", path=run_dir))
+    if retry:
+        lines.append(_t("lite.result.retry", path=vault / "Todo" / "items" / f"{slug}.md"))
+    return lines
+
+
+def print_results(vault: Path, slugs: list[str], after_run: dict, final: dict, *,
+                  eng: Engine | None = None) -> bool:
+    """One result block per task ``macp up --once`` sent. The outcome is read
+    from the ledger right after collect (``after_run``): the closing tick
+    re-queues a failed task at once, and read after it the failure would look
+    like a task still waiting. True when any of them failed."""
+    from .orchestrator.assignment import DISPATCHED
+    eng = eng or Engine(vault)
+    failed = False
+    for slug in slugs:
+        a = after_run.get(slug) or final.get(slug)
+        if a is None:
+            continue
+        now = final.get(slug)
+        kind, _ = classify(a, read_run_record(latest_run_dir(vault, slug)))
+        failed = failed or kind == "failed"
+        retry = kind == "failed" and now is not None and now.state == DISPATCHED
+        _say("")
+        for line in result_block(vault, eng, a, retry=retry):
+            _say(line)
+    return failed
+
+
+def print_status(vault: Path, *, raw: bool = False) -> None:
+    """The ledger in plain words: one line per task, and the full result block
+    for a task that waits for the person (review, question, blocked, failed).
+    ``raw`` is the engine's own ``orchestrator status`` rows (``--verbose``)."""
+    from .orchestrator.assignment import AWAITING_HUMAN, DISPATCHED
     from .orchestrator.orchestrator import status_line
     eng = Engine(vault)
     rows = eng.ledger()
@@ -886,9 +1254,21 @@ def print_status(vault: Path) -> None:
         return
     _say(_t("lite.status.tasks"))
     for a in rows:
-        _say("  " + status_line(a).rstrip())
-        if a.state == AWAITING_HUMAN:
-            _say("    -> " + review_hint(vault, a.task_id, eng.task_repo(a.task_id)))
+        if raw:
+            _say("  " + status_line(a).rstrip())
+            if a.state == AWAITING_HUMAN:
+                _say("    -> " + review_hint(vault, a.task_id, eng.task_repo(a.task_id)))
+            continue
+        kind, _ = classify(a, read_run_record(latest_run_dir(vault, a.task_id)))
+        if kind in ("review", "question", "blocked", "failed"):
+            block = result_block(vault, eng, a, head="lite.status.head",
+                                 retry=kind == "failed" and a.state == DISPATCHED)
+            _say("  " + block[0])
+            for line in block[1:]:
+                _say("  " + line)
+        else:
+            _say("  " + _t("lite.status.row", label=state_label(kind),
+                           title=task_title(a), slug=a.task_id))
 
 
 def cmd_status(argv: list[str]) -> int:
