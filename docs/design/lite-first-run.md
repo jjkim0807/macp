@@ -81,7 +81,7 @@ README가 내세우는 것은 넷이다(`README.md:17-27`): 일을 스스로 찾
 
 | macp만의 것 | 엔진에서의 실체 | 1인 모드 명령으로 | 근거 — 무엇이 막는가 |
 |---|---|---|---|
-| **큐를 채우는 플래너** | `scripts/planner_tick.sh`가 플래너 프롬프트로 `claude -p`를 부른다(`scripts/planner_tick.sh:355-358`). 큐 깊이·사용량·백오프 게이트를 지난 뒤다(`:117-205`) | **만날 수 없다** | 1인 모드가 부르는 엔진 호출은 틱·수거·러너 셋뿐이다(`todo_system/lite.py:637-649`). 여섯 동사에 플래너가 없고(`todo_system/lite.py:47`), 1인 모드 설계가 일부러 뺐다(`docs/design/lite-mode.md:610`). 손으로 부르려 해도 이 스크립트는 볼트를 환경변수로만 받는다(`scripts/planner_tick.sh:46`) |
+| **큐를 채우는 플래너** | `scripts/planner_tick.sh`가 플래너 프롬프트로 `claude -p`를 부른다(`scripts/planner_tick.sh:355-358`). 큐 깊이·사용량·백오프 게이트를 지난 뒤다(`:117-205`) | **만날 수 없다** | 1인 모드가 부르는 엔진 진입점은 틱·수거·러너 셋이고(`todo_system/lite.py:637-649`) 그 셋은 플래너 틱을 띄우지 않는다 — 본부에서는 30분 타이머 유닛이 띄운다(`scripts/systemd/gen_units.py:209-212`). 여섯 동사에 플래너가 없고(`todo_system/lite.py:47`), 1인 모드 설계가 일부러 뺐다(`docs/design/lite-mode.md:610`). 손으로 부르려 해도 이 스크립트는 볼트를 환경변수로만 받는다(`scripts/planner_tick.sh:46`) |
 | **discover** (리포를 실제로 돌려 보고 할 일을 찾는 스테이지) | `discovery.maybe_create`가 discover 태스크를 만든다(`todo_system/orchestrator/discovery.py:326-345`). 플래너 틱의 끝에서만 불리고(`scripts/planner_tick.sh:429-433`), 플래너가 '할 일 없음'을 낸 뒤에만(`todo_system/orchestrator/discovery.py:309-311`), 그 리포를 가리키는 살아 있는 태스크가 있을 때만(`:125-158`, `:313-315`) 만든다 | **명령으로는 만날 수 없다.** 다만 discover 태스크가 볼트에 있으면 `macp up`이 그것을 돌린다(`todo_system/orchestrator/runner.py:276-277`; §4에서 확인) | `macp add`가 만들 수 있는 태스크는 `quick`·`auto` 둘뿐이다(`todo_system/lite.py:499-501`). discover 태스크는 플래너 사슬만 만든다 |
 | **여러 건 동시 처리** | 러너의 병렬 폴링(`todo_system/orchestrator/runner.py:2881`), 워커의 빈 슬롯만큼만 배정(`todo_system/orchestrator/orchestrator.py:689-714`, `:1321-1327`), 같은 리포는 건드리는 파일이 안 겹칠 때 2건까지(`:1138-1158`, `:4057`) | **만날 수 없다** | 1인 모드 볼트의 워커는 `concurrency: 1`이다(`vault-template/Worker/agents/registry.yaml:24`). `up --once`와 `up` 루프 모두 직렬 `poll_once`만 부른다(`todo_system/lite.py:646-649` → `todo_system/orchestrator/runner.py:3279`, `todo_system/lite.py:746`). 병렬 경로는 러너 데몬에만 있다(`todo_system/orchestrator/runner.py:3173-3183`). 게다가 슬롯은 사용량 여유의 **증거**가 있을 때만 늘어난다 — 창 자료가 없으면 1이고(`todo_system/usage_guard.py:712-713`), `up --once`는 가드를 끈다(`todo_system/lite.py:827-828`) |
 | ↳ 여러 건을 차례로 | 틱이 빈 슬롯에 하나씩 배정한다 | **절반만.** `macp add`를 여러 번 한 뒤 `macp up`(루프)은 차례로 전부 처리한다. `macp up --once`는 **호출 한 번에 한 건**이다 | §4 측정: 세 건에 `up --once` 세 번. 한 건을 끝낸 뒤의 틱이 다음 건을 배정만 해 두고 끝난다(`todo_system/lite.py:707-713`) |
@@ -359,7 +359,8 @@ tasks:
 | discover (standard) | 36 | 479 / 722 / 1,042 | 189 |
 | 플래너 호출 1번 | 821 | 137 / 193 / 279 | 44 |
 
-지금의 세 스테이지 구성(2026-11-24부터)으로 끝난 light 런은 1건뿐이고 163초였다(78 + 30 + 54).
+지금의 세 스테이지 구성(2026-11-24부터)으로 끝난 light 런은 1건뿐이고 163초였다(implement 78초,
+verify 30초, report 54초 — 반올림한 값).
 
 | 흐름 | 모델 호출 | 규칙으로 (하한) | 기록으로 (상한 쪽) | 첫 실행 전체 = `init` 8초 + 왼쪽 |
 |---|---|---:|---:|---|
