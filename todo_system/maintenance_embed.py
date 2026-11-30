@@ -23,7 +23,10 @@ of failing.
 * embed skipped (``embed_vault``'s ``skipped_reason``: embedder backend
   unavailable, vector dim mismatch): one line, **throttled to once per
   SKIP_NOTICE_COOLDOWN_S**. The throttle is the whole reason this module has
-  state: without it such a host would print 288 identical lines a day.
+  state: without it such a host would print 288 identical lines a day. The
+  common case is ``embedder = "local"`` on a python without onnxruntime /
+  tokenizers: the line names the missing module and the install command
+  (``gm.LOCAL_DEPS_HINT``), so the semantic layer never goes BFS-only unsaid.
 
 No new incremental logic lives here. ``plan_embedding``'s content-hash diff
 already is the "skip unchanged docs" behaviour; this module's whole job is to

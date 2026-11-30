@@ -23,6 +23,7 @@ import datetime as dt
 import hashlib
 import heapq
 import importlib
+import inspect
 import math
 import os
 import re
@@ -696,49 +697,154 @@ def _mean_pool_l2(token_embeddings: Any, attention_mask: Sequence[Any]) -> list[
     return summed
 
 
-def _local_backend() -> tuple[Callable[[str], Sequence[float]], int]:
+# Input-kind prefixes. A backend whose model was trained on asymmetric
+# query/passage pairs exposes them as the ``input_prefixes`` attribute of its fn
+# (``{"query": ..., "passage": ...}``); :func:`_embed_as` prepends the right one.
+# A fn without the attribute (hash, hash-ko, vertex, test fakes) gets its input
+# unchanged, so their vectors and every existing call signature stay as they were.
+EMBED_KIND_QUERY = "query"
+EMBED_KIND_PASSAGE = "passage"
+
+# The e5 family's input convention (see docs/design/graph-memory.md for the model
+# card): the question side is prefixed ``query: ``, the indexed side ``passage: ``.
+LOCAL_INPUT_PREFIXES: dict[str, str] = {
+    EMBED_KIND_QUERY: "query: ",
+    EMBED_KIND_PASSAGE: "passage: ",
+}
+
+# Longest token sequence the local model accepts (XLM-R position table: 512 usable
+# positions). Longer inputs are cut to this length, keeping the closing special
+# token, instead of failing inside ``session.run`` with a broadcast error.
+LOCAL_MAX_TOKENS = 512
+
+# Config/env names for the local model directory (``model.onnx`` + ``tokenizer.json``).
+LOCAL_MODEL_ENV = "MACP_EMBEDDER_LOCAL_MODEL"
+LOCAL_MODEL_CONFIG_KEY = "embedder_local_model"
+
+# How to put onnxruntime + tokenizers into an environment. A development checkout's
+# plain ``uv sync`` already does (the ``embed-local`` dependency group is a default
+# group); an installed wheel needs the extra.
+LOCAL_DEPS_HINT = "`uv sync` in the engine checkout, or `pip install 'macp[embed-local]'`"
+
+
+def _embed_as(fn: Callable[[str], Sequence[float]], text: str, kind: str) -> Sequence[float]:
+    """Call embedder ``fn`` on ``text`` as a ``kind`` input (:data:`EMBED_KIND_QUERY`
+    or :data:`EMBED_KIND_PASSAGE`).
+
+    Prepends ``fn.input_prefixes[kind]`` when the backend declares one; otherwise
+    passes ``text`` through untouched. The content hash that drives incremental
+    re-embedding is taken over the un-prefixed text, so adding a prefix never
+    changes which docs a plan considers changed."""
+    prefixes = getattr(fn, "input_prefixes", None)
+    if isinstance(prefixes, Mapping):
+        text = f"{prefixes.get(kind, '')}{text}"
+    return fn(text)
+
+
+def _nearest_config_key(key: str, start: Path | None = None) -> str | None:
+    """``key`` from the nearest ``.macp/config.toml`` walking up from ``start`` (or
+    the current working directory) — the same walk :func:`embedder_name` uses: the
+    first config file found decides, a missing key there is "no key"."""
+    base = (start or Path.cwd()).resolve()
+    for d in (base, *base.parents):
+        cfg = d / ".macp" / "config.toml"
+        if cfg.is_file():
+            return paths._read_config_key(cfg, key)
+    return None
+
+
+def local_model_dir(start: Path | None = None) -> Path | None:
+    """The local ONNX model directory, resolved **at call time**.
+
+    1. ``MACP_EMBEDDER_LOCAL_MODEL`` if set and non-empty (env wins);
+    2. the ``embedder_local_model`` key of the nearest ``.macp/config.toml``
+       (walk from ``start`` or the cwd — the ``embedder`` key's walk);
+    3. ``None`` — not configured.
+
+    ``~`` is expanded; a relative config value is taken relative to the vault root
+    (the directory holding ``.macp/``) so a config line means the same thing from
+    any cwd."""
+    env = os.environ.get(LOCAL_MODEL_ENV, "").strip()
+    if env:
+        return Path(env).expanduser()
+    base = (start or Path.cwd()).resolve()
+    for d in (base, *base.parents):
+        cfg = d / ".macp" / "config.toml"
+        if cfg.is_file():
+            value = paths._read_config_key(cfg, LOCAL_MODEL_CONFIG_KEY)
+            if not value:
+                return None
+            p = Path(value.strip()).expanduser()
+            return p if p.is_absolute() else d / p
+    return None
+
+
+def _truncate_encoding(ids: list[Any], mask: list[Any], limit: int) -> tuple[list[Any], list[Any]]:
+    """Cut a token sequence longer than ``limit`` to ``limit`` tokens, keeping its
+    last token (the closing special token ``</s>`` / ``[SEP]`` the tokenizer added).
+    Shorter sequences come back unchanged."""
+    if limit <= 0 or len(ids) <= limit:
+        return ids, mask
+    if limit == 1:
+        return ids[:1], mask[:1]
+    return ids[: limit - 1] + ids[-1:], mask[: limit - 1] + mask[-1:]
+
+
+def _local_backend(start: Path | None = None) -> tuple[Callable[[str], Sequence[float]], int]:
     """Local ONNX multilingual sentence-embedding backend (candidate ②: $0, offline,
     no external transfer — R5-aligned).
 
-    Requires the ``embed-local`` optional extra (``onnxruntime`` + ``tokenizers``,
-    and numpy which onnxruntime pulls in) and a model directory given by
-    ``MACP_EMBEDDER_LOCAL_MODEL`` containing ``model.onnx`` + ``tokenizer.json`` (an
-    int8-quantised multilingual-e5-small export is the intended ~hundreds-of-MB fit
-    under AC#2's 3 GiB budget — sentence-transformers+torch is deliberately avoided
-    because its PyPI wheels drag in CUDA packages that blow that budget). Everything
-    is loaded lazily through :func:`importlib.import_module` (string import) so the
-    module stays importable on a bare clone; a missing library / model / dir raises
-    :class:`EmbedderUnavailable`, which callers treat as a graceful skip.
+    Requires ``onnxruntime`` + ``tokenizers`` (and numpy, which onnxruntime pulls
+    in) — the ``embed-local`` dependency group of a checkout or the ``embed-local``
+    extra of a wheel — and a model directory (:func:`local_model_dir`: env
+    ``MACP_EMBEDDER_LOCAL_MODEL``, else config key ``embedder_local_model``)
+    containing ``model.onnx`` + ``tokenizer.json`` (an int8-quantised
+    multilingual-e5-small export is the intended fit — sentence-transformers+torch
+    is deliberately avoided because its PyPI wheels drag in CUDA packages).
+    Everything is loaded lazily through :func:`importlib.import_module` (string
+    import) so the module stays importable on a bare clone; a missing library /
+    model / dir raises :class:`EmbedderUnavailable`, which callers treat as a
+    graceful skip.
+
+    Inputs longer than :data:`LOCAL_MAX_TOKENS` are truncated (the tokenizer's own
+    truncation when it has one, plus a hard cut as a backstop), so a long doc is
+    embedded from its head instead of crashing the ONNX run. The fn carries
+    ``input_prefixes`` = :data:`LOCAL_INPUT_PREFIXES`, which :func:`_embed_as`
+    applies at the index (``passage: ``) and query (``query: ``) call sites.
 
     The embedder mean-pools the model's last hidden state over the attention mask and
     L2-normalises (:func:`_mean_pool_l2`). The ``dim`` is the probed output length, so
     a model whose real width differs from the 384 expectation is used at its true dim
     (with a warning from :func:`resolve_embedder`)."""
-    model_dir_env = os.environ.get("MACP_EMBEDDER_LOCAL_MODEL")
-    if not model_dir_env:
+    # Libraries first: on a host whose python lacks them, that is the problem to
+    # name (the maintenance tick prints this reason), whatever the model config.
+    try:
+        ort = importlib.import_module("onnxruntime")
+        tok_mod = importlib.import_module("tokenizers")
+        np = importlib.import_module("numpy")
+    except ImportError as exc:  # deps not installed in this environment
         raise EmbedderUnavailable(
-            "local ONNX embedder needs MACP_EMBEDDER_LOCAL_MODEL pointing at a model "
-            "dir (model.onnx + tokenizer.json); install deps with "
-            "`uv sync --extra embed-local`"
+            f"embedder=local but onnxruntime/tokenizers are not installed in this "
+            f"python ({exc}); install with {LOCAL_DEPS_HINT}"
+        ) from exc
+    model_dir = local_model_dir(start)
+    if model_dir is None:
+        raise EmbedderUnavailable(
+            f"local ONNX embedder needs a model dir (model.onnx + tokenizer.json): set "
+            f"{LOCAL_MODEL_ENV} or `{LOCAL_MODEL_CONFIG_KEY} = \"<dir>\"` in "
+            f".macp/config.toml"
         )
-    model_dir = Path(model_dir_env).expanduser()
     model_file = model_dir / "model.onnx"
     tokenizer_file = model_dir / "tokenizer.json"
     if not model_file.is_file() or not tokenizer_file.is_file():
         raise EmbedderUnavailable(
             f"local model dir {model_dir} must contain model.onnx and tokenizer.json"
         )
-    try:
-        ort = importlib.import_module("onnxruntime")
-        tok_mod = importlib.import_module("tokenizers")
-        np = importlib.import_module("numpy")
-    except ImportError as exc:  # extra not installed
-        raise EmbedderUnavailable(
-            f"local ONNX embedder deps missing ({exc}); install with "
-            f"`uv sync --extra embed-local`"
-        ) from exc
 
     tokenizer = tok_mod.Tokenizer.from_file(str(tokenizer_file))
+    enable_truncation = getattr(tokenizer, "enable_truncation", None)
+    if callable(enable_truncation):
+        enable_truncation(max_length=LOCAL_MAX_TOKENS)
     session = ort.InferenceSession(str(model_file))
     input_names = {spec.name for spec in session.get_inputs()}
 
@@ -746,6 +852,7 @@ def _local_backend() -> tuple[Callable[[str], Sequence[float]], int]:
         enc = tokenizer.encode(text)
         ids = list(enc.ids)
         mask = list(getattr(enc, "attention_mask", None) or [1] * len(ids))
+        ids, mask = _truncate_encoding(ids, mask, LOCAL_MAX_TOKENS)
         feed = {
             "input_ids": np.array([ids], dtype=np.int64),
             "attention_mask": np.array([mask], dtype=np.int64),
@@ -756,6 +863,7 @@ def _local_backend() -> tuple[Callable[[str], Sequence[float]], int]:
         # last_hidden_state: (batch, seq, hidden) → take batch 0
         return _mean_pool_l2(outputs[0][0], mask)
 
+    fn.input_prefixes = dict(LOCAL_INPUT_PREFIXES)  # type: ignore[attr-defined]
     probe = fn("probe")
     return fn, len(probe)
 
@@ -902,16 +1010,28 @@ def embedder_name(start: Path | None = None) -> str:
     if raw:
         return _validate(raw, "MACP_EMBEDDER")
 
-    base = (start or Path.cwd()).resolve()
-    for d in (base, *base.parents):
-        cfg = d / ".macp" / "config.toml"
-        if cfg.is_file():
-            key = paths._read_config_key(cfg, "embedder")
-            if key:
-                return _validate(key, "embedder config key")
-            break
+    key = _nearest_config_key("embedder", start)
+    if key:
+        return _validate(key, "embedder config key")
 
     return EMBEDDER_DEFAULT
+
+
+def _build_backend(
+    factory: Callable[..., tuple[Callable[[str], Sequence[float]], int]],
+    start: Path | None,
+) -> tuple[Callable[[str], Sequence[float]], int]:
+    """Call a registry factory. Factories are zero-argument (tests register
+    one-line fakes); only one that declares a ``start`` parameter — the local
+    backend, whose model dir is a config key — is handed the config-walk origin."""
+    if start is not None:
+        try:
+            params = inspect.signature(factory).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "start" in params:
+            return factory(start=start)
+    return factory()
 
 
 def resolve_embedder(
@@ -919,6 +1039,7 @@ def resolve_embedder(
     dim: int | None = None,
     *,
     name: str | None = None,
+    start: Path | None = None,
 ) -> tuple[Callable[[str], Sequence[float]], int, str]:
     """Resolve the ``(embedder fn, dim, name)`` to use, **at call time**.
 
@@ -933,14 +1054,19 @@ def resolve_embedder(
 
     The expected-dim constant is only a warning check: a backend whose probed dim
     differs from :data:`EMBEDDER_EXPECTED_DIMS` is used anyway, with one warning
-    line, never silently relabelled."""
+    line, never silently relabelled.
+
+    ``start`` is where the ``.macp/config.toml`` walk begins (default: the cwd) —
+    for both the ``embedder`` key and the local backend's ``embedder_local_model``
+    key, so a caller asking about another vault (``recall`` run from a repo
+    checkout) reads that vault's config for both."""
     if embedder is not None and dim is not None:
         return embedder, int(dim), (name or "custom")
-    resolved_name = name or embedder_name()
+    resolved_name = name or embedder_name(start)
     if resolved_name not in _EMBEDDER_BACKENDS:
         allowed = ", ".join(sorted(_EMBEDDER_BACKENDS))
         raise ValueError(f"unknown embedder {resolved_name!r} — allowed: {allowed}")
-    fn, probed_dim = _EMBEDDER_BACKENDS[resolved_name]()
+    fn, probed_dim = _build_backend(_EMBEDDER_BACKENDS[resolved_name], start)
     probed_dim = int(probed_dim)
     expected = EMBEDDER_EXPECTED_DIMS.get(resolved_name)
     if expected is not None and probed_dim != expected:
@@ -1355,7 +1481,7 @@ def _apply_embedding_py(
     now = dt.datetime.now().isoformat(timespec="seconds")
     embedded = 0
     for item in to_embed:
-        vector = list(embed_fn(item.text))
+        vector = list(_embed_as(embed_fn, item.text, EMBED_KIND_PASSAGE))
         if len(vector) != dim:
             raise ValueError(
                 f"embedder returned {len(vector)} dims, expected {dim} "
@@ -1414,7 +1540,7 @@ def _knn_seeds_py(
         )
         return {}
 
-    vector = list(embedder(query_text))
+    vector = list(_embed_as(embedder, query_text, EMBED_KIND_QUERY))
     if len(vector) != dim:
         raise ValueError(
             f"embedder returned {len(vector)} dims, expected {dim} — embedder/dim mismatch"
@@ -1565,7 +1691,7 @@ def embed_vault(
 
     embedded = 0
     for item in to_embed:
-        vector = list(embed_fn(item.text))
+        vector = list(_embed_as(embed_fn, item.text, EMBED_KIND_PASSAGE))
         if len(vector) != embed_dim:
             raise ValueError(
                 f"embedder returned {len(vector)} dims, expected {embed_dim} "
@@ -1840,7 +1966,7 @@ def _knn_seeds(
         )
         return {}
 
-    vector = list(embedder(query_text))
+    vector = list(_embed_as(embedder, query_text, EMBED_KIND_QUERY))
     if len(vector) != dim:
         raise ValueError(
             f"embedder returned {len(vector)} dims, expected {dim} — embedder/dim mismatch"

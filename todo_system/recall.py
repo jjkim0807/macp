@@ -149,7 +149,7 @@ def search(query: str, *, k: int = DEFAULT_K, root: Path | None = None,
     try:
         with contextlib.redirect_stdout(said):
             name = gm.embedder_name(start=base)
-            embed, dim, name = gm.resolve_embedder(name=name)
+            embed, dim, name = gm.resolve_embedder(name=name, start=base)
             items = gm.query_related(con, {"title": query},
                                      k=max(want * OVERFETCH, rc.MIN_KNN),
                                      embedder=embed, dim=dim)
