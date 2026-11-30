@@ -47,6 +47,7 @@ report one, the event carries no zone and Google applies the calendar's own.
 | `MACP_WORKER_ROOT` | where external repositories are cloned (key `worker_root`; default `~/Worker`) |
 | `MACP_LANGUAGE` | UI language for engine log/CLI text, `en` or `ko` (key `language`; default `en`; other values read as `en`) |
 | `MACP_BROWSER_MCP_SERVER` | macp-browser MCP server script for the browser stages (key `browser_mcp_server`; default unset = no MCP wiring; `MACP_BROWSER_NODE` picks the node binary, default `node`). See [Browser MCP server](#browser-mcp-server) |
+| `MACP_SERVICE_CHECKOUTS` | colon-separated checkouts (e.g. `~/Projects/my-service:~/Projects/my-bot`) that services run in place; the maintenance tick fast-forwards each to `origin/main` (default empty = off). See [Running 24/7](running.md#service-checkouts) |
 | `MACP_DASHBOARD_TOKEN`, `MACP_PUBLIC_EXPOSURE` | dashboard exposure (see [Running 24/7](running.md#the-dashboard)) |
 | `USAGE_GUARD_DISABLE` | `1` turns usage pacing off |
 | `USAGE_GUARD_*` | pacing thresholds (below) |

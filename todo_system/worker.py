@@ -826,11 +826,11 @@ def _engine_pull_skips_path(vault: Path) -> Path:
     return vault / "Worker" / "_state" / _ENGINE_PULL_SKIPS_NAME
 
 
-def _engine_pull_skipped(vault: Path, engine: Path, why: str, alert_after: int) -> None:
-    """Record one skipped pull; on exactly the ``alert_after``-th in a row, open
-    the dashboard ops task. Never raises (a state-file error prints one line)."""
-    print(f"engine-pull: skip — {why}")
-    path = _engine_pull_skips_path(vault)
+def _bump_pull_skip_count(path: Path, label: str, why: str) -> int:
+    """Print the one skip line, add one to the consecutive-skip count in ``path``
+    (``"<count> <why>"``) and return the new count. Never raises: a state-file
+    error prints one line and the in-memory count is still returned."""
+    print(f"{label}: skip — {why}")
     try:
         count = int(path.read_text(encoding="utf-8").split()[0])
     except (OSError, ValueError, IndexError):
@@ -840,7 +840,26 @@ def _engine_pull_skipped(vault: Path, engine: Path, why: str, alert_after: int) 
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"{count} {why}\n", encoding="utf-8")
     except OSError as exc:
-        print(f"engine-pull: 건너뜀 카운터 기록 실패 — {exc}")
+        print(f"{label}: 건너뜀 카운터 기록 실패 — {exc}")
+    return count
+
+
+def _clear_pull_skip_count(path: Path, label: str) -> bool:
+    """Drop the skip count. True when there was one (so the caller resolves its
+    alert); a missing file is one ``stat`` and False. Never raises."""
+    if not path.exists():
+        return False
+    try:
+        path.unlink()
+    except OSError as exc:
+        print(f"{label}: 건너뜀 카운터 삭제 실패 — {exc}")
+    return True
+
+
+def _engine_pull_skipped(vault: Path, engine: Path, why: str, alert_after: int) -> None:
+    """Record one skipped pull; on exactly the ``alert_after``-th in a row, open
+    the dashboard ops task. Never raises (a state-file error prints one line)."""
+    count = _bump_pull_skip_count(_engine_pull_skips_path(vault), "engine-pull", why)
     if count != alert_after:
         return
     print(f"engine-pull: {count}회 연속 건너뜀 — 대시보드 경보")
@@ -858,14 +877,8 @@ def _engine_pull_skipped(vault: Path, engine: Path, why: str, alert_after: int) 
 def _engine_pull_went_through(vault: Path) -> None:
     """A pull succeeded: drop the skip count and close the ops task if one was
     opened. A no-op stat when nothing was skipped. Never raises."""
-    path = _engine_pull_skips_path(vault)
-    if not path.exists():
-        return
-    try:
-        path.unlink()
-    except OSError as exc:
-        print(f"engine-pull: 건너뜀 카운터 삭제 실패 — {exc}")
-    ops_alerts.resolve_alert(ENGINE_PULL_ALERT_KEY, "엔진 자동 갱신 재개")
+    if _clear_pull_skip_count(_engine_pull_skips_path(vault), "engine-pull"):
+        ops_alerts.resolve_alert(ENGINE_PULL_ALERT_KEY, "엔진 자동 갱신 재개")
 
 
 def _untracked_overlap(untracked: list[str], incoming: list[str]) -> list[str]:
@@ -1027,6 +1040,180 @@ def pull_engine_checkout(
     else:
         print("engine-pull: 보류된 uv sync 재시도 성공")
     return []
+
+
+# Service checkouts: sibling repos a timer runs *in place* (a mail sorter, a
+# bot), listed in MACP_SERVICE_CHECKOUTS (os.pathsep-separated, so ``:`` on
+# Linux/macOS; default empty = off). Nothing else pulled them, so merged PRs sat
+# unrun on the host for days. Each one gets the engine-pull treatment: ff-only,
+# skipped when unsafe, and the same consecutive-skip alert.
+SERVICE_CHECKOUTS_ENV = "MACP_SERVICE_CHECKOUTS"
+_SERVICE_PULL_SKIPS_DIR = "service-pull-skips"
+SERVICE_PULL_ALERT_PREFIX = "service-pull-stalled"
+
+
+def service_checkouts_from_env() -> list[Path]:
+    """The configured service checkouts, ``~`` expanded, blanks and repeats
+    dropped, in the configured order. Unset / empty → ``[]``."""
+    out: list[Path] = []
+    for part in os.environ.get(SERVICE_CHECKOUTS_ENV, "").split(os.pathsep):
+        part = part.strip()
+        if not part:
+            continue
+        p = Path(part).expanduser()
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def _service_name(checkout: Path) -> str:
+    """Filename/key-safe name of a checkout: its directory name, lowercased,
+    non ``[a-z0-9-]`` → ``-``. Two checkouts with the same directory name share
+    one streak and one alert — name them apart if that matters."""
+    s = re.sub(r"-{2,}", "-", re.sub(r"[^a-z0-9-]+", "-", checkout.name.lower())).strip("-")
+    return s or "checkout"
+
+
+def _service_pull_skips_path(vault: Path, name: str) -> Path:
+    return vault / "Worker" / "_state" / _SERVICE_PULL_SKIPS_DIR / name
+
+
+def _service_pull_skipped(vault: Path, checkout: Path, name: str, why: str,
+                          alert_after: int, notify: Callable) -> None:
+    """One skip of one service checkout. On exactly the ``alert_after``-th in a
+    row: the engine-pull ops task (one per checkout) plus one Slack page. Never
+    raises."""
+    label = f"service-pull: {name}"
+    count = _bump_pull_skip_count(_service_pull_skips_path(vault, name), label, why)
+    if count != alert_after:
+        return
+    print(f"{label}: {count}회 연속 건너뜀 — 경보")
+    title = f"서비스 체크아웃 {name} 자동 갱신이 {count}회 연속 건너뛰어짐 ({why})"
+    ops_alerts.open_alert(
+        f"{SERVICE_PULL_ALERT_PREFIX}-{name}",
+        title,
+        [
+            f"체크아웃({checkout})에서 `git status`·`git branch --show-current`·"
+            "`git log origin/main..HEAD`로 원인을 확인한다",
+            "main이 아니면 main으로 돌리고, 수정된 추적 파일·로컬 커밋·겹치는 추적 안 되는 파일을 치운다",
+            f"다음 maintenance 틱에서 `{label}: pulled …`나 무음 통과가 되면 이 태스크가 자동으로 닫힌다",
+        ],
+    )
+    try:
+        notify(compose_alert(f"⚠️ macp: {title} — 체크아웃 확인이 필요합니다"))
+    except Exception as exc:  # noqa: BLE001 - a page must never break the tick
+        print(f"{label}: 경보 전송 실패 — {exc}")
+
+
+def _service_pull_went_through(vault: Path, name: str) -> None:
+    if _clear_pull_skip_count(_service_pull_skips_path(vault, name), f"service-pull: {name}"):
+        ops_alerts.resolve_alert(f"{SERVICE_PULL_ALERT_PREFIX}-{name}", "서비스 체크아웃 자동 갱신 재개")
+
+
+def _pull_one_service_checkout(checkout: Path, *, vault: Path, run: Callable,
+                               notify: Callable, skip_alert_after: int) -> list[str]:
+    name = _service_name(checkout)
+
+    def skip(why: str) -> list[str]:
+        _service_pull_skipped(vault, checkout, name, why, skip_alert_after, notify)
+        return []
+
+    if not (checkout / ".git").exists():
+        return skip("git 체크아웃이 아님 (경로 없음?)")
+
+    def _git(*args: str) -> subprocess.CompletedProcess:
+        return run(
+            ["git", "-C", str(checkout), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_GIT_TIMEOUT_S,
+        )
+
+    try:
+        if _git("branch", "--show-current").stdout.strip() != "main":
+            return skip("HEAD가 main이 아님")
+        if _git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+            return skip("체크아웃 dirty (추적 파일 수정)")
+        before = _git("rev-parse", "--short", "HEAD").stdout.strip()
+        if _git("fetch", "origin", "main").returncode != 0:
+            return [f"service-pull: {name} fetch 실패"]
+        # rc 0: HEAD is FETCH_HEAD or behind it (fast-forwardable); rc 1: a local
+        # commit origin does not have — diverged, which ff-only would refuse.
+        ancestor = _git("merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD").returncode
+        if ancestor == 1:
+            return skip("origin/main과 갈라짐 (로컬 커밋)")
+        if ancestor != 0:
+            return [f"service-pull: {name} merge-base 실패"]
+        untracked = [u for u in _git("ls-files", "--others", "--exclude-standard",
+                                     "--directory").stdout.split("\n") if u.strip()]
+        if untracked:
+            incoming = _git("diff", "--name-only", "HEAD", "FETCH_HEAD")
+            if incoming.returncode == 0:
+                hits = _untracked_overlap(untracked, [p for p in incoming.stdout.split("\n") if p])
+                if hits:
+                    shown = ", ".join(hits[:3]) + (" …" if len(hits) > 3 else "")
+                    return skip(f"추적 안 되는 파일이 들어올 커밋과 겹침 ({shown})")
+        if _git("merge", "--ff-only", "FETCH_HEAD").returncode != 0:
+            return [f"service-pull: {name} ff-only merge 실패"]
+        after = _git("rev-parse", "--short", "HEAD").stdout.strip()
+    except subprocess.TimeoutExpired:
+        return [f"service-pull: {name} git 타임아웃"]
+    _service_pull_went_through(vault, name)
+    if before != after:
+        print(f"service-pull: {name} pulled {before} -> {after}")
+    return []
+
+
+def pull_service_checkouts(
+    *,
+    checkouts: Iterable[Path] | None = None,
+    vault: Path | None = None,
+    run: Callable = subprocess.run,
+    notify: Callable | None = None,
+    skip_alert_after: int = ENGINE_PULL_SKIP_ALERT_AFTER,
+) -> list[str]:
+    """Best-effort ff-only pull of every service checkout, inside the tick.
+
+    The list comes from ``MACP_SERVICE_CHECKOUTS`` (see
+    :func:`service_checkouts_from_env`); unset or empty is a no-op with zero
+    subprocess calls. Per checkout, mirroring :func:`pull_engine_checkout`:
+
+    * skipped with one ``service-pull: <name>: skip — <why>`` line when the
+      path is not a git checkout, HEAD is not ``main``, a *tracked* file is
+      modified (untracked files do not count), HEAD has commits origin/main
+      lacks (diverged), or an untracked file sits where an incoming commit
+      writes;
+    * otherwise ``fetch origin main`` + ``merge --ff-only FETCH_HEAD``.
+
+    Skips are counted per checkout (``vault/Worker/_state/service-pull-skips/
+    <name>``); the ``skip_alert_after``-th in a row (default: the engine's
+    :data:`ENGINE_PULL_SKIP_ALERT_AFTER`) opens the ``ops-service-pull-stalled-
+    <name>`` dashboard task and sends one ``notify`` page (default
+    :func:`kakao_notify`, i.e. Slack). The next tick that goes through clears the
+    count and closes the task. A fetch / merge-base / merge failure or a git
+    timeout is a returned reason (the tick's rc goes to 1) and neither counts as
+    a skip nor resets the streak. One checkout failing never stops the next.
+
+    No dependency install or restart: a service run by a timer picks the new
+    code up on its next start. ``checkouts`` / ``vault`` / ``run`` / ``notify``
+    are test seams; runtime calls pass nothing.
+    """
+    targets = list(checkouts) if checkouts is not None else service_checkouts_from_env()
+    if not targets:
+        return []
+    vault = Path(vault) if vault else ROOT
+    notify = notify or kakao_notify
+    reasons: list[str] = []
+    for checkout in targets:
+        checkout = Path(checkout)
+        try:
+            reasons += _pull_one_service_checkout(
+                checkout, vault=vault, run=run, notify=notify,
+                skip_alert_after=skip_alert_after)
+        except Exception as exc:  # noqa: BLE001 - isolate one checkout from the rest
+            reasons.append(f"service-pull: {_service_name(checkout)} error — {exc}")
+    return reasons
 
 
 def _vault_engine_pin(vault: Path) -> str | None:
@@ -1736,6 +1923,8 @@ def cmd_maintenance() -> int:
         This one was NOT carried over at cutover time and went unnoticed for six
         days, because losing it changes nothing locally — it only means the
         remote (and any host that takes over) is stale.
+      - pull_service_checkouts: ff-only pull of each MACP_SERVICE_CHECKOUTS
+        repo (timer-run services), skips counted and alerted like engine-pull.
       - browser_watch.check_login_watch: hourly probe of the HQ's logged-in
         browser profile; pages on login-state transitions only.
       - maintenance_disk.check_and_prune: below 8 GiB free on the root disk,
@@ -1797,6 +1986,15 @@ def cmd_maintenance() -> int:
             rc = 1
     except Exception as exc:
         print(f"browser-pull: error — {exc}")
+        rc = 1
+    # Repos a timer runs in place (MACP_SERVICE_CHECKOUTS) had no updater at
+    # all: merged PRs never ran on the host until someone pulled by hand.
+    try:
+        for reason in pull_service_checkouts():
+            print(reason)
+            rc = 1
+    except Exception as exc:
+        print(f"service-pull: error — {exc}")
         rc = 1
     # macp edits its own source; the daemons executing those edits are
     # resident and would otherwise never load them.
