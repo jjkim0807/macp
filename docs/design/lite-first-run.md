@@ -74,3 +74,32 @@ README의 첫 실행 경로에서 넷 중 **화면에 보이는 것은 하나도
 1인 모드 명령으로 닿지 않고, verify는 닿을 수 있지만 결과가 화면에 오지 않고, 페이싱은 첫 실행에서
 꺼져 있다. macp가 다른 것은 며칠을 켜 둬야 드러나게 돼 있다. 이 문서는 그 가운데 무엇을 **처음
 5분 안에**, 사용자가 시키지 않은 일을 하지 않으면서 보여 줄 수 있는지를 정한다.
+
+## §2 다른 도구의 첫 실행
+
+널리 쓰이는 에이전트 도구 넷의 공식 시작 문서를 이 런에서 직접 열어 읽었다(2026-11-30, 로그인 없는
+임시 브라우저). 따라 할 것을 찾는 것이 아니라 한 가지만 본다: **그 도구만의 것이 처음 5분에
+보이는가.** 문서를 읽은 것이고, 도구를 설치해 돌려 보지는 않았다.
+
+| 도구 | 공식 문서가 안내하는 처음 5분 | 처음에 보이는 차별점 | 읽은 문서 |
+|---|---|---|---|
+| Claude Code (터미널) | 설치 한 줄 → 프로젝트 디렉터리에서 `claude` → 브라우저 로그인 → 첫 입력은 질문이다: "what does this project do?" (파일을 읽어 요약하고 아무것도 바꾸지 않는다) → 작은 변경 하나("add a hello world function to the main file"), 바꾸기 전에 묻는다 → git 작업 | 설정 없이 **내 프로젝트를 읽고 답한다**는 것이 첫 입력에서 보인다. 첫 변경은 승인 뒤에 일어난다 | <https://code.claude.com/docs/en/quickstart> |
+| Codex CLI | 설치 한 줄 → 프로젝트 디렉터리에서 `codex` → 로그인 → 첫 태스크의 예시가 "Tell me about this project" | 위와 같다. 첫 호출이 내 리포를 설명한다 | <https://learn.chatgpt.com/docs/codex/cli.md> |
+| Codex Cloud | 로그인 → Cloud 선택 → 환경 선택 → 첫 태스크는 리포 없이도 되는 일("Write a Python script that finds duplicate files by content. Test it on sample files.") → "Review the script and test results" | 내 컴퓨터 밖에서 돌고, **결과가 테스트 결과와 함께 돌아온다**는 것이 첫 태스크의 문장에 들어 있다 | <https://learn.chatgpt.com/docs/cloud.md> |
+| Orca | "Your first 3-agent session": 리포 추가 → 워크트리 → 에이전트 선택 → **같은 태스크로 에이전트 셋을 나란히** → 화면을 나눠 지켜보기 → 고른 것의 diff를 검토해 커밋. 문서가 스스로 "From empty app to three agents running in parallel in under five minutes", "the single most important page in the docs"라고 적는다 | 차별점(태스크마다 워크트리, 에이전트 병렬)이 첫 세션 **그 자체**다 | <https://orca.dev/docs/first-session> (개요: <https://orca.dev/docs>) |
+| Grok Bot | 앱 설치 → 로그인 → 첫 Bot이 자동으로 만들어지고 대화가 열린다 → **시작 문구 넷 가운데 하나를 건넨다**(넷 다 "don't send it"·"don't book anything"으로 끝나는, 되돌릴 것이 없는 일) → 행동에 승인이 필요하면 승인 카드를 띄우고 기다린다 → 5단계 "Make it a routine"(같은 일을 일정으로 반복) | 무엇을 시킬지 **도구가 먼저 제안**한다. 첫 일은 되돌릴 것이 없다. 차별점(승인 카드, 반복 일정)이 첫 안내의 다섯 단계 안에 있다 | <https://docs.x.ai/grok-bot/get-started.md> |
+
+### 여기서 얻는 기준
+
+다섯 문서에 공통인 것이 넷이다. 지금의 macp 첫 실행을 그 옆에 놓으면:
+
+| 기준 | 다른 도구 | 지금의 macp 첫 실행 |
+|---|---|---|
+| ① 첫 단계가 **내 리포(내 일)를 읽고** 그것에 대해 무언가를 보여 준다 — 아직 아무것도 바꾸지 않고 | Claude Code·Codex CLI의 첫 입력이 "이 프로젝트가 뭘 하지?"다 | 없다. `macp add`는 리포의 최상위 항목 이름만 프롬프트에 넣고(`todo_system/lite.py:393-402`) 리포에 대해 아무것도 말하지 않는다 |
+| ② 무엇을 시킬지 **도구가 먼저 내놓는다** | Grok Bot의 시작 문구, 두 quickstart의 예시 질문 | 없다. 사용자가 문장을 지어내야 한다. README가 예시 문장 하나를 준다(`README.md:90`) |
+| ③ **그 도구만의 것**이 첫 세션 안에 있다 | Orca는 병렬, Codex Cloud는 테스트 결과와 함께 돌아오는 것, Grok Bot은 승인 카드와 반복 일정 | 없다(§1) |
+| ④ 첫 일은 **되돌릴 것이 없다** | 읽기 전용 질문, 승인 뒤 변경, "보내지 마라" | 대체로 있다 — 결과는 브랜치이고 머지하지 않는다. 다만 `macp init`이 사용자가 무엇을 고르기도 전에 리포에 파일을 남긴다(§4) |
+
+가져오지 않는 것도 적어 둔다. Orca의 첫 세션처럼 같은 태스크를 에이전트 셋에게 경쟁시키는 것은
+사용량이 세 배이고 고르는 사람이 필요하다. macp가 보여 줄 것은 "같은 일을 여러 번"이 아니라
+"할 일을 찾고, 하나를 끝내고, 근거를 붙여 돌려준다"다.
