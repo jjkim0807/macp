@@ -17,15 +17,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Candidate ② local ONNX embedder (memory v2 · G4 §5 bench). An OPT-IN extra, NOT
-# in [dependency-groups].dev and NOT in [project.dependencies]: dev is uv's default
-# group, so putting it there would force the ~hundreds-of-MB download on every
-# `uv sync`/`uv run` and every gate; a runtime-selected backend belongs behind an
-# extra (`uv sync --extra embed-local`). graph_memory imports onnxruntime/tokenizers
-# lazily, inside the local backend only — never at module top (bare-clone contract).
-# sentence-transformers+torch is deliberately avoided: its PyPI wheels pull CUDA
-# nvidia-* packages that blow AC#2's 3 GiB budget. The Vertex backend (candidate ③)
-# needs NO new dependency — google-auth is already a [project] dependency.
+# Local ONNX embedder (`embedder = "local"`, multilingual-e5-small). For an
+# INSTALLED WHEEL this extra is the way in: `pip install 'macp[embed-local]'`. It is
+# not in [project.dependencies], so the published wheel stays lean (~165 MB
+# installed: onnxruntime 76, numpy 53, tokenizers 12, hf_xet 11, measured
+# 2026-11-30). A development checkout gets the same packages from the
+# `embed-local` dependency GROUP below, which is a uv default group — see
+# [tool.uv].default-groups for why an extra alone is not enough there.
+# graph_memory imports onnxruntime/tokenizers lazily, inside the local backend only
+# — never at module top (bare-clone contract). sentence-transformers+torch is
+# deliberately avoided: its PyPI wheels pull CUDA nvidia-* packages. The Vertex
+# backend needs NO new dependency — google-auth is already a [project] dependency.
 embed-local = [
 	"onnxruntime>=1.18",
 	"tokenizers>=0.20",
@@ -37,11 +39,18 @@ dev = [
 	"ruff>=0.8",
 	# Optional embeddings backend (memory v2 · G2). Kept in the dev group, NOT in
 	# [project].dependencies, so it is a genuine *optional* dependency: the shipped
-	# wheel never requires it (the installed-wheel smoke syncs --no-dev and so
+	# wheel never requires it (the installed-wheel smoke syncs --no-default-groups and so
 	# structurally lacks it, proving graph_memory's graceful-skip path), while the
 	# dev/test env installs it so the gate exercises a real vec0 build + KNN query.
 	# graph_memory imports it lazily, inside the embed path only — never at module top.
 	"sqlite-vec>=0.1",
+]
+# Same packages as the `embed-local` extra, as a dependency group so a checkout's
+# plain `uv sync` installs them (it is in [tool.uv].default-groups). Groups are not
+# wheel metadata: the published wheel never requires them.
+embed-local = [
+	"onnxruntime>=1.18",
+	"tokenizers>=0.20",
 ]
 
 [project.urls]
@@ -63,6 +72,14 @@ macp = "todo_system._entry:main"
 # Installable engine (public split, P1): `uv run` installs this project editable
 # into .venv; the import name stays `todo_system`, the distribution is `macp`.
 package = true
+# `embed-local` is a default group so the engine checkout's venv — the python the
+# host daemons run — always carries the local embedder's libraries. An extra would
+# not survive there: the maintenance tick's engine-pull runs a plain `uv sync -q`
+# whenever pyproject/uv.lock changes, and uv sync removes every package the
+# selected groups/extras do not name, so `uv sync --extra embed-local` done once
+# by hand would be undone by the next dependency bump. Cost per new checkout venv:
+# ~165 MB, hardlinked from the uv cache (cold download ~4 s, warm link <1 s).
+default-groups = ["dev", "embed-local"]
 
 [tool.hatch.build.targets.wheel]
 # Distribution name (macp) != import package (todo_system): hatchling cannot

@@ -328,7 +328,9 @@ def installed_wheel(tmp_path_factory, installed_wheel_builds):
         infos = zf.infolist()
 
     venv = base / "venv"
-    _wheel_ok(_wheel_run([_UV, "sync", "--frozen", "--no-install-project", "--no-dev",
+    # --no-default-groups, not --no-dev: dev AND embed-local are default groups,
+    # and the wheel's venv must hold only what the wheel itself requires.
+    _wheel_ok(_wheel_run([_UV, "sync", "--frozen", "--no-install-project", "--no-default-groups",
                           "--python", _wheel_base_python()],
                          cwd=REAL_VAULT, env=_wheel_uv_env(UV_PROJECT_ENVIRONMENT=str(venv)),
                          timeout=120),

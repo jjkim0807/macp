@@ -478,6 +478,10 @@ dev = [
     { name = "ruff" },
     { name = "sqlite-vec" },
 ]
+embed-local = [
+    { name = "onnxruntime" },
+    { name = "tokenizers" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -495,6 +499,10 @@ dev = [
     { name = "pytest", specifier = ">=8.0" },
     { name = "ruff", specifier = ">=0.8" },
     { name = "sqlite-vec", specifier = ">=0.1" },
+]
+embed-local = [
+    { name = "onnxruntime", specifier = ">=1.18" },
+    { name = "tokenizers", specifier = ">=0.20" },
 ]
 
 [[package]]
