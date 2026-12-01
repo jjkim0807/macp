@@ -7,6 +7,11 @@ existing git repository to a branch a real Claude Code worker committed to::
     macp add "<one sentence>"     # sentence -> validated task file (registers the repo)
     macp up --once                # dispatch -> worker -> collect, then exit
 
+``macp add`` with no sentence reads the repository (read-only tools, in a
+throwaway checkout of the worker's clone) and proposes a few small tasks with
+evidence; ``macp add <number…>`` turns the picked ones into task files without
+calling the model (docs/design/lite-first-run.md §5).
+
 Everything here is glue around the engine calls the HQ setup already runs —
 ``orchestrator._main`` (``auto`` / ``collect`` / ``status``), ``runner._main``
 and ``Runner.poll_once``, ``task_validate.validate_file``, the ``cli`` markdown
@@ -64,6 +69,17 @@ LISTING_LIMIT = 40
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 ADD_PROMPT = PROMPTS_DIR / "lite-add.md"
 TASK_TEMPLATE = PROMPTS_DIR / "lite-task-template.md"
+PROPOSE_PROMPT = PROMPTS_DIR / "lite-propose.md"
+PROPOSE_TIMEOUT_S = 300                   # one read-only `claude -p` call that proposes
+PROPOSE_MAX_TURNS = 15                    # it reads files, so more than add's one turn
+PROPOSE_TOOLS = ("Read", "Grep", "Glob")  # read-only: no write or shell tool at all
+PROPOSE_MAX = 5                           # proposals kept (smallest first)
+PROPOSE_MAX_P90_MIN = 30                  # `quick` size only; bigger ones are dropped
+PROPOSE_TEXT_MAX = 300                    # evidence / why: one short line each
+PROPOSALS_DIR = Path("Worker") / "_state" / "lite-proposals"   # git-ignored in a lite vault
+EVIDENCE_RE = re.compile(r"^`?(?:\./)?([^\s:`]+)(?::(\d+)(?:-(\d+))?)?")
+DURATION_PARTS_RE = re.compile(r"^(\d+(?:\.\d+)?)([mhd])$")
+DURATION_MIN = {"m": 1, "h": 60, "d": 24 * 60}
 WATCHED_REPO_FILES = (".macp/config.toml", ".macp/memory/index.md", "CLAUDE.md", "AGENTS.md")
 
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -417,14 +433,18 @@ def _fill(template: str, values: dict[str, str]) -> str:
     return PLACEHOLDER_RE.sub(lambda m: values.get(m.group(1), m.group(0)), template)
 
 
-def build_add_prompt(sentence: str, repo: Path) -> str:
-    from .orchestrator.stages import strip_frontmatter
+def _repo_context(repo: Path, name: str | None = None) -> list[str]:
     listing = _top_level_entries(repo)
-    context = "\n".join([
-        f"- name: {repo.name}",
+    return [
+        f"- name: {name or repo.name}",
         f"- top-level tracked entries: {', '.join(listing) or '(none yet)'}",
         f"- agent instruction files: {', '.join(_context_files(repo)) or 'none'}",
-    ])
+    ]
+
+
+def build_add_prompt(sentence: str, repo: Path) -> str:
+    from .orchestrator.stages import strip_frontmatter
+    context = "\n".join(_repo_context(repo))
     body = strip_frontmatter(ADD_PROMPT.read_text(encoding="utf-8"))
     return _fill(body, {"repo_context": context, "request": sentence})
 
@@ -445,9 +465,14 @@ def extract_json(text: str) -> dict | None:
     return obj if isinstance(obj, dict) else None
 
 
-def ask_claude(prompt: str, *, timeout: float = ADD_TIMEOUT_S) -> dict:
-    """One ``claude -p`` call shaped like model_select's probe (empty temp cwd,
-    1 turn, the light tier's model and effort, the stages' credentials)."""
+def ask_claude(prompt: str, *, timeout: float = ADD_TIMEOUT_S, cwd: Path | None = None,
+               max_turns: int = 1, tools: tuple[str, ...] | None = None,
+               not_json: str = "lite.add.not_json") -> dict:
+    """One ``claude -p`` call shaped like model_select's probe (the light tier's
+    model and effort, the stages' credentials). By default: an empty temp cwd and
+    1 turn (``macp add "<sentence>"``). The proposal call passes ``cwd`` (a
+    throwaway checkout, never the user's), more turns and ``tools`` — the
+    ``--allowed-tools`` list, as the stages pass theirs."""
     if shutil.which("claude") is None:
         raise LiteError(_t("lite.common.no_claude"))
     from . import claude_auth
@@ -456,17 +481,27 @@ def ask_claude(prompt: str, *, timeout: float = ADD_TIMEOUT_S) -> dict:
     model = model_select.resolve_model(tier=stages.effective_tier("quick", "light"),
                                        notify=_quiet)
     effort = stages.stage_effort("quick", "light")
-    argv = ["claude", "-p", prompt, "--model", model, "--effort", effort, "--max-turns", "1"]
+    argv = ["claude", "-p", prompt, "--model", model, "--effort", effort,
+            "--max-turns", str(max_turns)]
+    if tools is not None:
+        argv += ["--allowed-tools", *tools]
+
+    def call(where: str) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(argv, cwd=where, env=claude_auth.claude_env(),
+                                  capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", timeout=timeout)
+        except FileNotFoundError:
+            raise LiteError(_t("lite.common.no_claude")) from None
+        except subprocess.TimeoutExpired:
+            raise LiteError(_t("lite.add.timeout", seconds=int(timeout))) from None
+
     for _ in range(ADD_ATTEMPTS):
-        with tempfile.TemporaryDirectory(prefix="macp-add-") as cwd:
-            try:
-                r = subprocess.run(argv, cwd=cwd, env=claude_auth.claude_env(),
-                                   capture_output=True, text=True, encoding="utf-8",
-                                   errors="replace", timeout=timeout)
-            except FileNotFoundError:
-                raise LiteError(_t("lite.common.no_claude")) from None
-            except subprocess.TimeoutExpired:
-                raise LiteError(_t("lite.add.timeout", seconds=int(timeout))) from None
+        if cwd is not None:
+            r = call(str(cwd))
+        else:
+            with tempfile.TemporaryDirectory(prefix="macp-add-") as tmp:
+                r = call(tmp)
         out = f"{r.stdout or ''}\n{r.stderr or ''}"
         obj = extract_json(r.stdout)
         if obj is not None and (r.returncode == 0 or "reached max turns" in out.lower()):
@@ -480,7 +515,7 @@ def ask_claude(prompt: str, *, timeout: float = ADD_TIMEOUT_S) -> dict:
         if r.returncode != 0:
             detail = next((ln.strip() for ln in out.splitlines() if ln.strip()), "-")
             raise LiteError(_t("lite.add.failed", rc=r.returncode, detail=detail[:200]))
-    raise LiteError(_t("lite.add.not_json"))
+    raise LiteError(_t(not_json))
 
 
 def check_task(obj: dict) -> dict:
@@ -597,33 +632,17 @@ def import_tasks() -> int:
         con.close()
 
 
-def cmd_add(argv: list[str]) -> int:
-    if not argv or argv[0] in ("-h", "--help"):
-        _say(_t("lite.add.usage"))
-        return 0 if argv else 2
-    sentence = " ".join(argv).strip()
-    if not sentence:
-        _say(_t("lite.add.usage"))
-        return 2
-    vault = _require_vault()
-    repo = _project_repo(vault)
-    if repo is None:
-        raise LiteError(_t("lite.add.no_repo"))
-    repo_value = repo_spec(repo)
-    _check_clone_slot(repo_value)
-    _note_unpublished(repo, repo_value)
-
-    _say(_t("lite.add.asking"))
-    started = time.monotonic()
-    fields = check_task(ask_claude(build_add_prompt(sentence, repo)))
-    took = time.monotonic() - started
-
+def create_task(vault: Path, repo: Path, repo_value: str, fields: dict,
+                request: str) -> str:
+    """Checked ``fields`` -> a validated task file, in todo.db and committed in
+    the vault. Prints the "task added" lines and returns the slug. The one path
+    both ``macp add "<sentence>"`` and ``macp add <number>`` take."""
     # A task is about to exist: register now (before rendering, so the task's
     # "Read first" line names the same files as when `init` registered).
     ensure_registered(repo, vault)
     items_dir = vault / "Todo" / "items"
     slug = unique_slug(fields["slug"], items_dir)
-    text = render_task(fields, slug=slug, repo_value=repo_value, request=sentence,
+    text = render_task(fields, slug=slug, repo_value=repo_value, request=request,
                        references=_context_files(repo), today=dt.date.today().isoformat())
     path = items_dir / f"{slug}.md"
     part = items_dir / f"{slug}.md.part"
@@ -646,7 +665,283 @@ def cmd_add(argv: list[str]) -> int:
     warnings = len(issues) - len(errors)
     if warnings:
         _say(_t("lite.add.warnings", n=warnings, slug=slug))
+    return slug
+
+
+def _add_target() -> tuple[Path, Path, str]:
+    """``(vault, repo, repo_value)`` for any form of ``macp add``."""
+    vault = _require_vault()
+    repo = _project_repo(vault)
+    if repo is None:
+        raise LiteError(_t("lite.add.no_repo"))
+    repo_value = repo_spec(repo)
+    _check_clone_slot(repo_value)
+    _note_unpublished(repo, repo_value)
+    return vault, repo, repo_value
+
+
+def cmd_add(argv: list[str]) -> int:
+    """``macp add "<sentence>"`` (one model call writes the task),
+    ``macp add`` (read-only proposals, :func:`propose`) or
+    ``macp add <number…>`` (pick proposals, :func:`pick` — no model call)."""
+    if argv and argv[0] in ("-h", "--help"):
+        _say(_t("lite.add.usage"))
+        return 0
+    if not argv:
+        return propose(*_add_target())
+    words = " ".join(argv).split()
+    if words and all(w.isdigit() for w in words):
+        return pick(*_add_target(), numbers=[int(w) for w in words])
+    sentence = " ".join(argv).strip()
+    if not sentence:
+        _say(_t("lite.add.usage"))
+        return 2
+    vault, repo, repo_value = _add_target()
+
+    _say(_t("lite.add.asking"))
+    started = time.monotonic()
+    fields = check_task(ask_claude(build_add_prompt(sentence, repo)))
+    took = time.monotonic() - started
+
+    create_task(vault, repo, repo_value, fields, sentence)
     _say(_t("lite.add.took", seconds=f"{took:.1f}"))
+    _say(_t("lite.add.next"))
+    return 0
+
+
+# --- macp add (no sentence): propose, then pick -------------------------------------
+
+
+def _interactive() -> bool:
+    """Ask for numbers below the list only when a person can type them."""
+    try:
+        return sys.stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def proposals_path(vault: Path, repo_value: str) -> Path:
+    """The vault-side list of proposals not picked yet, one file per repository."""
+    import hashlib
+    from .orchestrator import repos
+    digest = hashlib.sha1(repo_value.encode("utf-8")).hexdigest()[:8]
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", repos.repo_name(repo_value)) or "repo"
+    return vault / PROPOSALS_DIR / f"{name}-{digest}.json"
+
+
+def load_proposals(path: Path) -> tuple[list[dict], str]:
+    """``(proposals not picked yet, the commit they were read at)``."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], ""
+    if not isinstance(data, dict):
+        return [], ""
+    items = data.get("proposals") if isinstance(data.get("proposals"), list) else []
+    return ([p for p in items if isinstance(p, dict) and isinstance(p.get("n"), int)],
+            str(data.get("rev") or ""))
+
+
+def save_proposals(path: Path, repo_value: str, rev: str, items: list[dict]) -> None:
+    if not items:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".part")
+    part.write_text(json.dumps({"version": 1, "repo": repo_value, "rev": rev,
+                                "proposals": items}, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8")
+    os.replace(part, path)
+
+
+@contextlib.contextmanager
+def proposal_checkout(repo_value: str):
+    """``(path, rev)``: a throwaway detached worktree of the worker's clone at the
+    tip of its default branch — what the worker will start from, and never the
+    user's checkout. The clone is created when missing (the first ``up`` would
+    have made it) and fetched when present; the worktree is removed on exit."""
+    from .orchestrator import repos
+    log: list[str] = []
+    clone = repos.ensure_local(repo_value, clone=True, log=log)
+    if clone is None:
+        raise LiteError(_t("lite.propose.no_clone", repo=repo_value,
+                           detail=(log[-1] if log else "-")[:200]))
+    _git(clone, "fetch", "-q", "origin")          # best effort: offline keeps the last fetch
+    rev = ""
+    for ref in ("refs/remotes/origin/HEAD", "HEAD"):
+        r = _git(clone, "rev-parse", "-q", "--verify", f"{ref}^{{commit}}")
+        rev = (r.stdout or "").strip() if r.returncode == 0 else ""
+        if rev:
+            break
+    if not rev:
+        raise LiteError(_t("lite.propose.no_commit", repo=repo_value))
+    with tempfile.TemporaryDirectory(prefix="macp-propose-") as tmp:
+        wt = Path(tmp) / repos.repo_name(repo_value)
+        r = _git(clone, "worktree", "add", "--detach", str(wt), rev)
+        if r.returncode != 0:
+            detail = next((ln.strip() for ln in reversed((r.stderr or "").splitlines())
+                           if ln.strip()), "-")
+            raise LiteError(_t("lite.propose.no_clone", repo=repo_value, detail=detail[:200]))
+        try:
+            yield wt, rev
+        finally:
+            _git(clone, "worktree", "remove", "--force", str(wt))
+            _git(clone, "worktree", "prune")
+
+
+def _duration_minutes(value: str) -> float | None:
+    m = DURATION_PARTS_RE.match(value)
+    return float(m.group(1)) * DURATION_MIN[m.group(2)] if m else None
+
+
+def evidence_holds(checkout: Path, rev: str, evidence: str) -> bool:
+    """The evidence starts with a repository path (``path`` or ``path:line`` or
+    ``path:a-b``) that is a file at ``rev``, and its line numbers are in it."""
+    m = EVIDENCE_RE.match(evidence.strip())
+    if not m:
+        return False
+    rel = m.group(1).rstrip(".,;)")
+    if not rel or rel.startswith("/") or ".." in Path(rel).parts:
+        return False
+    r = _git(checkout, "cat-file", "-t", f"{rev}:{rel}")
+    if r.returncode != 0 or (r.stdout or "").strip() != "blob":
+        return False
+    lines = [int(x) for x in (m.group(2), m.group(3)) if x]
+    if not lines:
+        return True
+    n = len((_git(checkout, "cat-file", "-p", f"{rev}:{rel}").stdout or "").splitlines())
+    return all(1 <= x <= n for x in lines)
+
+
+def _open_tasks(vault: Path) -> dict[str, str]:
+    """``{slug: repo}`` of every task file that is not closed."""
+    from .orchestrator import repos
+    out: dict[str, str] = {}
+    for md in sorted((vault / "Todo" / "items").glob("*.md")):
+        fm = repos._frontmatter(md)
+        if repos.task_closed_from_fm(fm) is None:
+            out[md.stem] = repos.task_repo_from_fm(fm)[0] or ""
+    return out
+
+
+def check_proposal(obj, checkout: Path, rev: str, taken: set[str]) -> dict | None:
+    """One proposal, checked like a ``macp add`` task plus its own rules, or None
+    when it must be left out: a bad field, not ``quick`` size, evidence that
+    names no file at ``rev``, or a slug an open task (or an earlier proposal)
+    already has."""
+    if not isinstance(obj, dict):
+        return None
+    try:
+        fields = check_task(obj)
+    except LiteError:
+        return None
+    p90 = _duration_minutes(fields["estimate_p90"])
+    if fields["worker_mode"] != "quick" or p90 is None or p90 > PROPOSE_MAX_P90_MIN:
+        return None
+    extra = {}
+    for name in ("evidence", "why"):
+        v = obj.get(name)
+        if not isinstance(v, str) or not v.strip() or "\n" in v.strip() or "\r" in v:
+            return None
+        extra[name] = " ".join(v.split())[:PROPOSE_TEXT_MAX]
+    if fields["slug"] in taken or not evidence_holds(checkout, rev, extra["evidence"]):
+        return None
+    taken.add(fields["slug"])
+    return {**fields, **extra}
+
+
+def build_propose_prompt(checkout: Path, name: str, queued: list[str]) -> str:
+    from .orchestrator.stages import strip_frontmatter
+    context = _repo_context(checkout, name)
+    context.append(f"- tasks already queued for it (do not propose these again): "
+                   f"{', '.join(queued) or 'none'}")
+    body = strip_frontmatter(PROPOSE_PROMPT.read_text(encoding="utf-8"))
+    return _fill(body, {"repo_context": "\n".join(context)})
+
+
+def _show_proposals(items: list[dict]) -> None:
+    for p in items:
+        _say(_t("lite.propose.item", n=p["n"], title=p["title"], mode=p["worker_mode"],
+                p50=p["estimate_p50"], touches=", ".join(p["touches"][:3])))
+        _say(_t("lite.propose.evidence", text=p["evidence"]))
+        _say(_t("lite.propose.why", text=p["why"]))
+
+
+def propose(vault: Path, repo: Path, repo_value: str) -> int:
+    """``macp add`` with no sentence: one read-only model call proposes small
+    tasks with evidence. Nothing is written to the repository and no task file is
+    made — the proposals wait in the vault until ``macp add <number…>`` picks."""
+    open_tasks = _open_tasks(vault)
+    _say(_t("lite.propose.asking"))
+    started = time.monotonic()
+    with proposal_checkout(repo_value) as (checkout, rev):
+        queued = sorted(s for s, r in open_tasks.items() if r == repo_value)
+        answer = ask_claude(build_propose_prompt(checkout, repo.name, queued),
+                            timeout=PROPOSE_TIMEOUT_S, cwd=checkout,
+                            max_turns=PROPOSE_MAX_TURNS, tools=PROPOSE_TOOLS,
+                            not_json="lite.propose.not_json")
+        raw = answer.get("proposals")
+        raw = raw if isinstance(raw, list) else []
+        taken = set(open_tasks)
+        kept = [p for p in (check_proposal(obj, checkout, rev, taken) for obj in raw) if p]
+    took = time.monotonic() - started
+    kept.sort(key=lambda p: _duration_minutes(p["estimate_p90"]) or 0.0)   # stable
+    kept = kept[:PROPOSE_MAX]
+    dropped = len(raw) - len(kept)
+    if not kept:
+        raise LiteError(_t("lite.propose.none", n=len(raw)))
+    items = [{"n": i, **p} for i, p in enumerate(kept, 1)]
+    path = proposals_path(vault, repo_value)
+    save_proposals(path, repo_value, rev, items)
+
+    _say(_t("lite.propose.head"))
+    _show_proposals(items)
+    if dropped > 0:
+        _say(_t("lite.propose.dropped", n=dropped))
+    _say(_t("lite.add.took", seconds=f"{took:.1f}"))
+    if _interactive():
+        try:
+            typed = input(_t("lite.propose.ask"))
+        except EOFError:
+            typed = ""
+        words = typed.split()
+        if words:
+            if not all(w.isdigit() for w in words):
+                raise LiteError(_t("lite.pick.not_numbers", text=typed.strip()[:40],
+                                   hint=_pick_hint(items)))
+            return pick(vault, repo, repo_value, numbers=[int(w) for w in words])
+    _say(_t("lite.propose.hint", numbers=_pick_hint(items)))
+    return 0
+
+
+def _pick_hint(items: list[dict]) -> str:
+    return " ".join(str(p["n"]) for p in items)
+
+
+def pick(vault: Path, repo: Path, repo_value: str, *, numbers: list[int]) -> int:
+    """``macp add <number…>``: the picked proposals become task files through the
+    same checks, rendering and validation as ``macp add "<sentence>"`` — with no
+    model call. Any number that is not on the list is one line and nothing is
+    made; the rest of the list keeps its numbers."""
+    path = proposals_path(vault, repo_value)
+    items, rev = load_proposals(path)
+    if not items:
+        raise LiteError(_t("lite.pick.no_list"))
+    by_n = {p["n"]: p for p in items}
+    wanted = list(dict.fromkeys(numbers))
+    missing = [n for n in wanted if n not in by_n]
+    if missing:
+        raise LiteError(_t("lite.pick.bad_number", n=missing[0], numbers=_pick_hint(items)))
+    for n in wanted:
+        p = by_n[n]
+        fields = check_task(p)
+        request = _t("lite.pick.request", n=n, evidence=p.get("evidence", "-"),
+                     why=p.get("why", "-"))
+        create_task(vault, repo, repo_value, fields, request)
+        items = [q for q in items if q["n"] != n]
+        save_proposals(path, repo_value, rev, items)
+    if items:
+        _say(_t("lite.pick.left", n=len(items), numbers=_pick_hint(items)))
     _say(_t("lite.add.next"))
     return 0
 

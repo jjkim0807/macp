@@ -497,7 +497,7 @@ def test_wheel_ships_the_vault_template_and_the_add_prompt(installed_wheel):
     assert "todo_system/_engine/vault-template/CLAUDE.md" in names
     assert "todo_system/_engine/vault-template/Worker/agents/registry.yaml" in names
     assert {"todo_system/prompts/lite-add.md", "todo_system/prompts/lite-task-template.md",
-            "todo_system/lite.py"} <= names
+            "todo_system/prompts/lite-propose.md", "todo_system/lite.py"} <= names
 
 
 def test_three_commands_from_the_installed_console_script(installed_wheel, tmp_path):

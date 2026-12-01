@@ -2,18 +2,24 @@
 """A stand-in `claude` CLI for the lite-mode path test and the isolation gate's
 README leg (todo_system/tests/test_lite.py, scripts/check_engine_isolation.sh).
 
-It answers the three call shapes lite mode makes, told apart by the prompt:
+It answers the four call shapes lite mode makes, told apart by the prompt:
 
 * the model probe (``claude -p "Reply with just: ok" …``)  -> prints ``ok``
 * ``macp add`` (prompt from todo_system/prompts/lite-add.md) -> prints one JSON task
+* ``macp add`` with no sentence (todo_system/prompts/lite-propose.md) -> prints
+  ``{"proposals": [...]}``: two grounded in ``README.md`` and one whose evidence
+  names a file that does not exist (the CLI must leave it out)
 * a worker stage (prompt ends in the "Run metadata" block)   -> for ``quick``:
   commits one README line in ``working_dir``, pushes ``branch`` to origin and
   writes ``<run_dir>/quick.md`` with ``overall_status: pass``
 
 Test-only knobs (environment): FAKE_CLAUDE_LOG — append one line per call;
-FAKE_CLAUDE_ADD_REPLY — the literal text to print for ``macp add``;
-FAKE_CLAUDE_ADD_RC — its exit code; FAKE_CLAUDE_STAGE_STATUS=fail — the quick
-stage commits nothing and writes ``overall_status: fail`` with a reason. No output ever mentions a usage limit:
+FAKE_CLAUDE_CALLS — append one JSON line per call with the argv after the
+prompt, the cwd and the cwd's entries; FAKE_CLAUDE_ADD_REPLY — the literal text
+to print for ``macp add``; FAKE_CLAUDE_ADD_RC — its exit code;
+FAKE_CLAUDE_PROPOSE_REPLY — the literal text to print for the proposal call;
+FAKE_CLAUDE_STAGE_STATUS=fail — the quick stage commits nothing and writes
+``overall_status: fail`` with a reason. No output ever mentions a usage limit:
 the runner would read that as a capacity hold.
 """
 
@@ -25,6 +31,7 @@ import sys
 from pathlib import Path
 
 ADD_MARK = "## The request (verbatim)"
+PROPOSE_MARK = "## Proposals for this repository (read-only)"
 META_MARK = "# Run metadata (injected by orchestrator)"
 
 
@@ -33,6 +40,16 @@ def log(kind: str) -> None:
     if path:
         with open(path, "a", encoding="utf-8") as f:
             f.write(kind + "\n")
+    calls = os.environ.get("FAKE_CLAUDE_CALLS")
+    if calls:
+        argv = sys.argv[1:]
+        if "-p" in argv:                       # drop the prompt text itself
+            i = argv.index("-p")
+            argv = argv[:i] + argv[i + 2:]
+        cwd = os.getcwd()
+        with open(calls, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"kind": kind, "argv": argv, "cwd": cwd,
+                                "entries": sorted(os.listdir(cwd))}) + "\n")
 
 
 def prompt_of(argv: list) -> str:
@@ -66,6 +83,39 @@ def answer_add() -> int:
         })
     print(reply)
     return int(os.environ.get("FAKE_CLAUDE_ADD_RC", "0"))
+
+
+def _proposal(slug: str, title: str, evidence: str) -> dict:
+    return {
+        "slug": slug,
+        "title": title,
+        "outcome": f"{title} is done",
+        "next_action": "Edit README.md",
+        "if_then": "When the worker opens it -> edit README.md",
+        "acceptance_criteria": ["README.md contains the new line"],
+        "worker_mode": "quick",
+        "estimate_p50": "10m",
+        "estimate_p90": "20m",
+        "touches": ["README.md"],
+        "tags": ["docs"],
+        "evidence": evidence,
+        "why": "a newcomer has to guess it",
+    }
+
+
+def answer_propose() -> int:
+    reply = os.environ.get("FAKE_CLAUDE_PROPOSE_REPLY")
+    if reply is None:
+        reply = json.dumps({"proposals": [
+            _proposal("readme-install-line", "Add an install line to the README",
+                      "README.md:1 — the README has a title and no install line"),
+            _proposal("readme-usage-line", "Add a usage line to the README",
+                      "README.md:1 — no usage section"),
+            _proposal("fix-missing-module", "Fix the TODO in the missing module",
+                      "src/missing.py:3 — TODO: handle errors"),
+        ]})
+    print(reply)
+    return 0
 
 
 def answer_stage(prompt: str) -> int:
@@ -118,6 +168,9 @@ def main() -> int:
     if ADD_MARK in prompt:
         log("add")
         return answer_add()
+    if PROPOSE_MARK in prompt:
+        log("propose")
+        return answer_propose()
     if META_MARK in prompt:
         log(f"stage {meta(prompt, 'stage')}")
         return answer_stage(prompt)
