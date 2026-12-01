@@ -54,8 +54,6 @@ from types import SimpleNamespace
 from . import i18n, paths
 from ._entry import default_vault
 
-VERBS = ("init", "add", "up", "status", "dashboard", "memory")
-
 WORKER_AGENT = "worker-default"           # vault-template/Worker/agents/registry.yaml
 ADD_TIMEOUT_S = 180                       # one `claude -p` call that writes a task
 ADD_ATTEMPTS = 2                          # a broken JSON answer is asked again once
@@ -1933,7 +1931,7 @@ COMMANDS = {"init": cmd_init, "add": cmd_add, "up": cmd_up, "status": cmd_status
 
 
 def main(argv: list[str]) -> int:
-    """``argv`` starts with one of :data:`VERBS` (``_entry`` checked)."""
+    """``argv`` starts with one of :data:`todo_system._entry.LITE_VERBS` (``_entry`` checked)."""
     verb, rest = argv[0], argv[1:]
     try:
         return COMMANDS[verb](rest)

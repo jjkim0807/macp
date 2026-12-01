@@ -424,9 +424,9 @@ URL이면 그 URL, 아니면 리포 최상위의 절대 경로다. URL 판정은
 
 그래서 자동 로드에 기대지 않고 태스크 본문에 적는다. `macp add`는 리포 최상위에
 `CLAUDE.md`·`AGENTS.md`가 있으면 태스크 본문 `## Spec`의 참고 항목에 그 경로를 넣는다.
-5단계 파이프라인의 첫 스테이지는 태스크 파일을 가장 먼저 읽게 돼 있고, 실행 메타데이터에
-경로가 없으면 `Todo/items/<slug>.md`를 읽으라고 적혀 있다
-(`todo_system/prompts/worker-research.md:12-14`). 엔진은 바뀌지 않는다.
+3단계 파이프라인(implement·verify·report)의 첫 스테이지인 implement는 태스크 파일을 가장
+먼저 읽게 돼 있고, 실행 메타데이터에 경로가 없으면 `Todo/items/<slug>.md`를 읽으라고 적혀
+있다 (`todo_system/prompts/worker-implement.md:105`). 엔진은 바뀌지 않는다.
 
 **`quick` 레인의 틈.** `quick` 프롬프트는 실행 메타데이터에서 `outcome`·`next_action`을
 읽으라고 한다 (`todo_system/prompts/worker-quick.md:9-10`). 그런데 메타데이터에는 그 둘도,
@@ -702,7 +702,7 @@ README 초안은 이 차이를 한 문장으로 알린다.
    (`todo_system/orchestrator/runner.py:700-704`). URL `repo`에서는 조건이 참이 될 수 없어
    본부의 스테이지 인자는 한 글자도 달라지지 않는다.
 2. **`quick` 런의 끝점 보장과 PR 주소.**
-   - 5단계 파이프라인은 implement가 끝나는 즉시 러너가 브랜치를 origin으로 밀어 둔다
+   - 3단계 파이프라인은 implement가 끝나는 즉시 러너가 브랜치를 origin으로 밀어 둔다
      (`todo_system/orchestrator/runner.py:1774-1826`). `quick`에는 그 단계가 없어 push가
      모델의 몫이다. 성공한 런의 워크트리는 지워지지만 (`:1451-1456`) 브랜치는 공유 클론에
      남는다. `macp up`은 검토 대기로 끝난 **경로 원격** 태스크에 한해, 사용자 리포에
@@ -727,7 +727,7 @@ README 초안은 이 차이를 한 문장으로 알린다.
 
 | | `quick` | `auto` |
 |---|---|---|
-| `claude -p` 호출 수 | 1 (`todo_system/orchestrator/stages.py:165`) | 5 (`todo_system/orchestrator/stages.py:163`) |
+| `claude -p` 호출 수 | 1 (`todo_system/orchestrator/stages.py:165`) | 3 (`todo_system/orchestrator/stages.py:170`) |
 | 모델 단계 | light (`todo_system/orchestrator/model_select.py:394-396`) | 태그·추정 시간으로 정해지고 기본은 standard (`:399-406`) |
 | 턴 한도 | 120 | 스테이지마다 40~200 (`todo_system/orchestrator/stages.py:405-409`) |
 | 스테이지 제한 시간 | 60분 | 단계에 따라 60~180분 (`todo_system/orchestrator/stages.py:126`) |
@@ -735,7 +735,7 @@ README 초안은 이 차이를 한 문장으로 알린다.
 
 `macp add`의 프롬프트는 작고 목적이 하나인 변경은 `quick`, 설계가 필요하거나 여러 파일에
 걸친 변경은 `auto`로 고르게 한다. `quick`으로 받은 일이 작지 않으면 그 스테이지가 실패로
-멈추고 5단계로 보내라고 적는다 (`todo_system/prompts/worker-quick.md:52-54`).
+멈추고 3단계 파이프라인(`auto`)으로 보내라고 적는다 (`todo_system/prompts/worker-quick.md:52-54`).
 
 `quick`의 도구 목록에는 `gh`와 몇 가지 빌드 실행기만 있다
 (`todo_system/orchestrator/stages.py:276-279`, `:390-392`). `cargo`·`go`·`make`는 없다.
