@@ -25,7 +25,8 @@ configuration key:
   environment always wins (:func:`resolve_vault`).
 * ``macp up --once`` sets ``USAGE_GUARD_DISABLE=1`` the same way, only when the
   caller has not set it: a run a person just started and watches needs no pacing.
-  The loop and the service keep the guard on.
+  The loop and the service keep the guard on. ``--once`` results still end
+  with one usage line that only reads the guard's snapshot (:func:`usage_line`).
 
 ``todo_system._entry`` routes the six verbs here before ``todo_system.cli`` is
 imported, so every other ``macp`` subcommand behaves exactly as before.
@@ -1024,7 +1025,7 @@ class Engine:
 
 
 def up_once(vault: Path, *, verbose: bool = False, stream=None,
-            max_rounds: int = UP_ONCE_MAX_ROUNDS) -> int:
+            max_rounds: int = UP_ONCE_MAX_ROUNDS, show_usage: bool = False) -> int:
     """Dispatch, then rounds of worker -> collect -> closing tick until the queue
     it started with is empty (docs/design/lite-first-run.md §5, §6 leaf 3).
 
@@ -1043,7 +1044,9 @@ def up_once(vault: Path, *, verbose: bool = False, stream=None,
     By default the engine's own lines (tick counters, mailbox traffic, ledger
     transitions) go to a buffer and the person reads plain sentences and one
     result block per task (:func:`print_results`). ``verbose`` prints them as
-    they come, as before, followed by the same result blocks.
+    they come, as before, followed by the same result blocks. ``show_usage``
+    (set by ``macp up --once`` unless the caller turned the guard off) ends the
+    results with the subscription usage line — display only (:func:`usage_line`).
     """
     from .orchestrator.assignment import DISPATCHED
     eng = Engine(vault)
@@ -1107,7 +1110,7 @@ def up_once(vault: Path, *, verbose: bool = False, stream=None,
         print_status(vault, raw=True)
     if rc != 0 and not verbose:
         _say(_t("lite.up.worker_rc", rc=rc))
-    failed = print_results(vault, sent, after_run, final, eng=eng)
+    failed = print_results(vault, sent, after_run, final, eng=eng, usage=show_usage)
     if not sent and not verbose:
         print_status(vault)
     return rc if rc != 0 else (1 if failed else 0)
@@ -1378,6 +1381,10 @@ def cmd_up(argv: list[str]) -> int:
     vault = _require_vault()
     if args.service:
         return install_service(vault)
+    # The usage line is for a subscription: a caller who turned the guard off
+    # (USAGE_GUARD_DISABLE=1, e.g. API billing) gets none. `--once` itself turns
+    # the guard off below either way — the line only reads, it never holds.
+    show_usage = os.environ.get("USAGE_GUARD_DISABLE") != "1"
     if args.once and "USAGE_GUARD_DISABLE" not in os.environ:
         os.environ["USAGE_GUARD_DISABLE"] = "1"
     os.chdir(vault)      # a few engine paths are still cwd-relative (runner, mailbox)
@@ -1388,7 +1395,8 @@ def cmd_up(argv: list[str]) -> int:
         _say(_t("lite.up.busy", holder=cur.holder if cur else "?"))
         return 0
     try:
-        return up_once(vault, verbose=args.verbose) if args.once else up_loop(vault)
+        return (up_once(vault, verbose=args.verbose, show_usage=show_usage) if args.once
+                else up_loop(vault))
     finally:
         lease.release()
 
@@ -1614,6 +1622,70 @@ def proposals_left_line(vault: Path, repo_value: str | None) -> str | None:
     return _t("lite.pick.left", n=len(items), numbers=_pick_hint(items))
 
 
+def usage_line(now: float | None = None) -> str | None:
+    """The subscription usage line a ``macp up --once`` result ends with
+    (docs/design/lite-first-run.md §5, §6 leaf 5): the 5-hour and weekly
+    utilization and the pace line ``macp up`` would stop starting new work at.
+
+    Display only. It reads what the loop's usage guard reads — the cached
+    snapshot, refreshed through ``usage_guard.get_snapshot`` (TTL, backoff and
+    fetch lock as always) — and evaluates it with ``usage_guard.evaluate``;
+    ``check()`` is never called, so ``--once`` keeps its guard off and a
+    "blocked" verdict changes nothing about the run that just finished.
+    None, without fetching or writing anything, when there is no Claude login
+    the guard can read; None too when no snapshot younger than the guard's own
+    ``stale_ok_s`` comes back. Never raises."""
+    try:
+        from . import usage_guard as ug
+        if not ug._read_token():
+            return None                       # no login: no fetch, no state file
+        now = time.time() if now is None else now
+        state = ug.get_snapshot(now=now)
+        usage = state.get("usage")
+        fetched = float(state.get("fetched_at") or 0)
+        if not isinstance(usage, dict) or now - fetched > ug._cfg()["stale_ok_s"]:
+            return None
+        try:
+            from . import usage_resets
+            resets = usage_resets.pacing_inputs(usage, now)
+        except Exception:
+            resets = None
+        return usage_text(ug.evaluate(usage, now, resets=resets))
+    except Exception:
+        return None
+
+
+def usage_text(decision: dict) -> str | None:
+    """One line for a usage guard decision (``usage_guard.evaluate``): each
+    window's utilization, then either the pace line per window — where
+    ``macp up`` would hold new work — or, when a window is already over it,
+    until when the loop would hold. None when no window has a number."""
+    from . import usage_guard as ug
+    windows = [w for w in decision.get("windows") or []
+               if w.get("name") in ("session", "weekly") and w.get("utilization") is not None]
+    if not windows:
+        return None
+
+    def pct(v: float) -> str:
+        return f"{float(v):.0f}%"
+
+    now_part = _t("lite.usage.sep").join(
+        _t(f"lite.usage.{w['name']}", pct=pct(w["utilization"])) for w in windows)
+    if not decision.get("allowed", True):
+        until = decision.get("blocked_until")
+        when = (dt.datetime.fromtimestamp(float(until)).strftime("%m-%d %H:%M")
+                if until is not None else "?")
+        return _t("lite.usage.blocked", now=now_part, until=when)
+    lines = []
+    for w in windows:
+        slack = ug.window_slack(w)
+        if slack is not None:
+            lines.append(_t(f"lite.usage.{w['name']}", pct=pct(float(w["utilization"]) + slack)))
+    if not lines:
+        return _t("lite.usage.now", now=now_part)
+    return _t("lite.usage.line", now=now_part, line=_t("lite.usage.sep").join(lines))
+
+
 def classify(a, record: dict) -> tuple[str, str]:
     """``(kind, reason)`` for one ledger row, in the words a person reads.
 
@@ -1758,14 +1830,17 @@ def result_block(vault: Path, eng: Engine, a, *, retry: bool = False,
 
 
 def print_results(vault: Path, slugs: list[str], after_run: dict, final: dict, *,
-                  eng: Engine | None = None) -> bool:
+                  eng: Engine | None = None, usage: bool = False) -> bool:
     """One result block per task ``macp up --once`` sent. The outcome is read
     from the ledger right after collect (``after_run``): the closing tick
     re-queues a failed task at once, and read after it the failure would look
-    like a task still waiting. True when any of them failed."""
+    like a task still waiting. With ``usage``, one subscription usage line
+    (:func:`usage_line`) follows the blocks — once, it is the account's, not a
+    task's. True when any of them failed."""
     from .orchestrator.assignment import DISPATCHED
     eng = eng or Engine(vault)
     failed = False
+    shown = 0
     for slug in slugs:
         a = after_run.get(slug) or final.get(slug)
         if a is None:
@@ -1777,12 +1852,15 @@ def print_results(vault: Path, slugs: list[str], after_run: dict, final: dict, *
         _say("")
         for line in result_block(vault, eng, a, retry=retry):
             _say(line)
+        shown += 1
+    tail = [usage_line()] if usage and shown else []
     # proposals not picked yet, once per repository (the list is per repository)
     repos_seen = list(dict.fromkeys(eng.task_repo(s) for s in slugs if s in after_run or s in final))
-    left = [ln for ln in (proposals_left_line(vault, r) for r in repos_seen) if ln]
-    if left:
+    tail += [proposals_left_line(vault, r) for r in repos_seen]
+    tail = [ln for ln in tail if ln]
+    if tail:
         _say("")
-        for ln in left:
+        for ln in tail:
             _say(ln)
     return failed
 

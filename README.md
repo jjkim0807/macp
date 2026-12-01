@@ -134,6 +134,11 @@ messages, ledger states).
 
 `macp up` keeps the loop running in the foreground and paces itself against your
 Claude subscription usage; `macp up --once` runs what you queued right away.
+Its results end with one usage line: it reads your Claude login's 5-hour and weekly
+utilization (the same snapshot the loop's usage guard reads, via the login in
+`~/.claude/.credentials.json`) and shows the pace line where `macp up` would stop
+starting new work — display only, `--once` never waits on it, and without a login
+file the line is left out.
 `macp up --service` installs the loop as one systemd user unit.
 
 The worker is a headless agent with your user account's permissions — read
