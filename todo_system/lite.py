@@ -5,7 +5,8 @@ existing git repository to a branch a real Claude Code worker committed to::
 
     macp init                     # vault under ~/.macp; the repository is untouched
     macp add "<one sentence>"     # sentence -> validated task file (registers the repo)
-    macp up --once                # dispatch -> worker -> collect, then exit
+    macp up --once                # dispatch -> worker -> collect until the queue it
+                                  # started with is empty, then exit
 
 ``macp add`` with no sentence reads the repository (read-only tools, in a
 throwaway checkout of the worker's clone) and proposes a few small tasks with
@@ -89,6 +90,7 @@ RUN_DIR_RE = r"^\d{8}T\d{6}-%s$"
 PR_URL_RE = re.compile(r"https?://\S*?/pull/\d+")
 PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
 PROGRESS_INTERVAL_S = 1.0                 # how often `up --once` redraws "working on …"
+UP_ONCE_MAX_ROUNDS = 20                 # worker→collect→tick rounds one `up --once` may run
 RESULT_ARTIFACTS = ("report.md", "quick.md", "delegate.md")   # first present wins
 RESULT_TEXT_CHARS = 200
 RESULT_FILES_MAX = 15                     # `git diff --stat` lines in one result block
@@ -1021,12 +1023,22 @@ class Engine:
             _commit(self.vault, ["Todo/items"], "macp up: task state")
 
 
-def up_once(vault: Path, *, verbose: bool = False, stream=None) -> int:
-    """One pass: dispatch -> worker -> collect -> closing tick.
+def up_once(vault: Path, *, verbose: bool = False, stream=None,
+            max_rounds: int = UP_ONCE_MAX_ROUNDS) -> int:
+    """Dispatch, then rounds of worker -> collect -> closing tick until the queue
+    it started with is empty (docs/design/lite-first-run.md §5, §6 leaf 3).
 
     Collect runs BEFORE the closing tick: the tick reaps in-progress rows with no
     news first, and in one thread no tick ran while the stages did, so a long
     run's row would be reaped as dead before its RESULT was read.
+
+    The worker has one slot, so each tick assigns one task and the closing tick
+    of a round assigns the next. Another round runs while that tick left a task
+    assigned that (a) had a task file when this call started and (b) has not run
+    in this call. A task the closing tick re-queued after a failure has run, so
+    the drain stops there: one call runs a task at most once, and the failure
+    reads as before ("retried on the next `macp up`"). ``max_rounds`` bounds
+    the whole call.
 
     By default the engine's own lines (tick counters, mailbox traffic, ledger
     transitions) go to a buffer and the person reads plain sentences and one
@@ -1035,6 +1047,7 @@ def up_once(vault: Path, *, verbose: bool = False, stream=None) -> int:
     """
     from .orchestrator.assignment import DISPATCHED
     eng = Engine(vault)
+    queued = {p.stem for p in (vault / "Todo" / "items").glob("*.md")}
     eng.sync_tasks()
     out = stream if stream is not None else sys.stdout
     if verbose:
@@ -1050,35 +1063,68 @@ def up_once(vault: Path, *, verbose: bool = False, stream=None) -> int:
             _say(buffer.getvalue().rstrip())         # the engine's reason, unfiltered
             _say(_t("lite.up.tick_failed", rc=rc))
         return rc
-    sent = [a for a in eng.ledger() if a.state == DISPATCHED]
-    progress = Progress(eng, sent, stream=out, enabled=not verbose)
+    batch = [a for a in eng.ledger() if a.state == DISPATCHED]
+    sent = [a.task_id for a in batch]
+    progress = Progress(eng, batch, stream=out, enabled=not verbose)
     if verbose:
         _say(_t("lite.up.worker"))
     else:
         progress.start()
+    rc = 0
+    after_run: dict = {}
+    rounds = 0
     try:
-        with engine_out:
-            rc = eng.run_worker_once()
+        while True:
+            rounds += 1
+            with engine_out:
+                worker_rc = eng.run_worker_once()
+                if verbose:
+                    _say(_t("lite.up.collect"))
+                eng.collect()
+            rc = rc or worker_rc
+            # each task's outcome as collect left it, before the closing tick
+            # can re-queue a failure (print_results)
+            rows = {a.task_id: a for a in eng.ledger()}
+            after_run.update({s: rows[s] for s in sent if s in rows and s not in after_run})
+            with engine_out:
+                eng.tick()
+                eng.publish_local_branches()
+                eng.commit_tasks()
+            if rounds >= max_rounds:
+                break
+            batch = next_round(eng.ledger(), queued=queued, ran=set(sent))
+            if not batch:
+                break
+            sent += [a.task_id for a in batch]
+            progress.add(batch)
             if verbose:
-                _say(_t("lite.up.collect"))
-            eng.collect()
+                _say(_t("lite.up.worker"))
     finally:
         progress.stop()
-    after_run = {a.task_id: a for a in eng.ledger()}
-    with engine_out:
-        eng.tick()
-        eng.publish_local_branches()
-        eng.commit_tasks()
     final = {a.task_id: a for a in eng.ledger()}
     if verbose:
         _say("")
         print_status(vault, raw=True)
     if rc != 0 and not verbose:
         _say(_t("lite.up.worker_rc", rc=rc))
-    failed = print_results(vault, [a.task_id for a in sent], after_run, final, eng=eng)
+    failed = print_results(vault, sent, after_run, final, eng=eng)
     if not sent and not verbose:
         print_status(vault)
     return rc if rc != 0 else (1 if failed else 0)
+
+
+def next_round(rows: list, *, queued: set[str], ran: set[str]) -> list:
+    """The tasks another ``up --once`` round runs: the ones the closing tick just
+    assigned, if one of them was queued when the call started. The worker takes
+    every assigned task in its mailbox, so a round is all of them or none. None
+    — the drain stops — when no assigned task was queued at the start, or when a
+    task that already ran is assigned again (a re-queued failure: the next round
+    would run it a second time)."""
+    from .orchestrator.assignment import DISPATCHED
+    assigned = [a for a in rows if a.state == DISPATCHED]
+    if any(a.task_id in ran for a in assigned):
+        return []
+    return assigned if any(a.task_id in queued for a in assigned) else []
 
 
 def _elapsed(seconds: float) -> str:
@@ -1178,6 +1224,23 @@ class Progress:
             self._thread = threading.Thread(target=self._run, name="macp-up-progress",
                                             daemon=True)
             self._thread.start()
+
+    def add(self, rows: list) -> None:
+        """Tasks a later round sent (``up --once`` drains the queue it started
+        with, one slot at a time): name the one the worker takes up now."""
+        new = [a for a in rows if a.task_id not in self.titles]
+        if not self.enabled or not new:
+            return
+        first = not self.titles
+        self.titles.update({a.task_id: task_title(a) for a in new})
+        if first:                         # "nothing sent" was said; now there is
+            self.started = self.clock()
+            self._line(_t("lite.up.sent", n=len(new)))
+        if self.tty and self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="macp-up-progress",
+                                            daemon=True)
+            self._thread.start()
+        self._show(new[0].task_id)
 
     def poll(self) -> None:
         """One look at the ledger: name the task the worker has now (when more

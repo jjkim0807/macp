@@ -12,6 +12,7 @@ produce the output, not a formatter fed by hand. They pin:
   is not called ``main``;
 * failure — the reason and the run record path, exit code 1, nothing that reads
   like a result to review (the closing tick has already re-queued the task);
+* drain — one ``--once`` runs every task queued when it started, one round each;
 * ``--verbose`` — the engine's lines exactly as before;
 * ``macp status`` — the same words.
 """
@@ -19,6 +20,7 @@ produce the output, not a formatter fed by hand. They pin:
 from __future__ import annotations
 
 import io
+import json
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -141,6 +143,61 @@ def test_up_once_verbose_keeps_the_engine_lines(tmp_path):
     assert "sent 1 task(s)" not in out
 
 
+def _add_reply(slug: str, title: str, path: str) -> str:
+    return json.dumps({
+        "slug": slug, "title": title, "outcome": f"{title} is done",
+        "next_action": f"Edit {path}", "if_then": f"When the worker opens it -> edit {path}",
+        "acceptance_criteria": [f"{path} has the new line"], "worker_mode": "quick",
+        "estimate_p50": "10m", "estimate_p90": "20m", "touches": [path], "tags": ["docs"],
+    })
+
+
+DRAIN = (("readme-install-line", "Add an install line to the README"),
+         ("readme-usage-line", "Add a usage line to the README"),
+         ("readme-license-line", "Add a license line to the README"))
+
+
+def test_up_once_drains_the_queue_it_started_with(tmp_path):
+    """docs/design/lite-first-run.md §6 leaf 3: three tasks queued, one
+    `macp up --once` → all three wait for review and no row is left assigned."""
+    env, home = _clean_env(tmp_path, MACP_LANGUAGE="en")
+    repo = _repo_on(tmp_path / "proj", "main")
+    vault = home / ".macp" / "vault"
+    assert _macp(["init"], repo, env).returncode == 0
+    for slug, title in DRAIN:
+        r = _macp(["add", title], repo, {**env, "FAKE_CLAUDE_ADD_REPLY":
+                                         _add_reply(slug, title, "README.md")})
+        assert r.returncode == 0 and f"task added: {slug} (quick)" in r.stdout, \
+            r.stdout + r.stderr
+
+    up = _macp(["up", "--once"], repo, env)
+    out = up.stdout
+    assert up.returncode == 0, out + up.stderr
+    _no_engine_words(out)
+
+    rows = {a.task_id: a for a in A.Ledger(vault / "Worker" / "assignments").all()}
+    assert set(rows) == {slug for slug, _ in DRAIN}
+    assert {a.state for a in rows.values()} == {A.AWAITING_HUMAN}
+    assert [a for a in rows.values() if a.state == A.DISPATCHED] == []
+    # one quick stage per task, each run once
+    calls = [c for c in (tmp_path / "fake-claude.log").read_text().split("\n") if c]
+    assert calls.count("stage quick") == 3
+    # every task names its turn, and each has a result block to review
+    lines = out.splitlines()
+    for slug, title in DRAIN:
+        assert lines.count(f"the worker is working on “{title}”…") == 1, out
+        head = lines.index(f"result: {title} ({slug})")
+        assert lines[head + 1] == "  status: waiting for your review", out
+        assert f"worker/{slug}" in _git(repo, "branch", "--list", f"worker/{slug}")
+    assert sum(ln.startswith("the worker finished (") for ln in lines) == 1
+    # the next call has nothing left to run
+    again = _macp(["up", "--once"], repo, env)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert "no task is waiting for the worker" in again.stdout
+    calls = [c for c in (tmp_path / "fake-claude.log").read_text().split("\n") if c]
+    assert calls.count("stage quick") == 3
+
+
 # --- the pieces, without a subprocess ----------------------------------------------
 
 
@@ -202,6 +259,80 @@ def test_progress_in_a_pipe_names_each_task_once(monkeypatch):
         "the worker is working on “Task B”…",
         "the worker finished (0s)",
     ]
+
+
+def test_progress_names_a_task_a_later_round_sent(monkeypatch):
+    monkeypatch.setenv("MACP_LANGUAGE", "en")
+    first = [_row("a-task", A.DISPATCHED, "Task A")]
+    pipe = io.StringIO()
+    p = lite.Progress(_Eng(first), first, stream=pipe, clock=lambda: 0.0, interval=3600)
+    p.start()
+    p.add([_row("b-task", A.DISPATCHED, "Task B")])
+    p.add([_row("b-task", A.DISPATCHED, "Task B")])          # already named: silent
+    p.stop()
+    assert pipe.getvalue().splitlines() == [
+        "sent 1 task(s) to the worker",
+        "the worker is working on “Task A”…",
+        "the worker is working on “Task B”…",
+        "the worker finished (0s)",
+    ]
+    # nothing went in the first round, then a later one sent a task
+    pipe = io.StringIO()
+    p = lite.Progress(_Eng([]), [], stream=pipe, clock=lambda: 0.0, interval=3600)
+    p.start()
+    p.add([_row("c-task", A.DISPATCHED, "Task C")])
+    p.stop()
+    assert pipe.getvalue().splitlines()[1:] == [
+        "sent 1 task(s) to the worker",
+        "the worker is working on “Task C”…",
+        "the worker finished (0s)",
+    ]
+
+
+def test_next_round_runs_only_tasks_queued_at_the_start_and_never_twice():
+    a, b, c = (_row(s, A.DISPATCHED, s) for s in ("a", "b", "c"))
+    done = _row("d", A.AWAITING_HUMAN, "d")
+    queued = {"a", "b", "c", "d"}
+    assert lite.next_round([done, b], queued=queued, ran={"a", "d"}) == [b]
+    # a task added after the call started waits for the next call
+    assert lite.next_round([done, b], queued={"a", "d"}, ran={"a", "d"}) == []
+    # a re-queued failure holds the slot: stop rather than run it again
+    assert lite.next_round([a, b], queued=queued, ran={"a"}) == []
+    assert lite.next_round([done], queued=queued, ran={"d"}) == []
+    # the worker takes every assigned envelope, so a round is all of them
+    assert lite.next_round([b, c], queued={"b"}, ran=set()) == [b, c]
+
+
+def test_up_once_rounds_are_bounded_by_the_module_constant(monkeypatch, tmp_path):
+    """A queue that never empties (each closing tick assigns a fresh task) stops
+    after UP_ONCE_MAX_ROUNDS rounds; collect still precedes every closing tick."""
+    (tmp_path / "Todo" / "items").mkdir(parents=True)
+    names = [f"t{i}" for i in range(lite.UP_ONCE_MAX_ROUNDS + 5)]
+    for n in names:
+        (tmp_path / "Todo" / "items" / f"{n}.md").write_text("x")
+    calls: list[str] = []
+    ticks = iter(range(len(names) + 1))
+    assigned: list = []
+
+    def tick(self):
+        calls.append("tick")
+        i = next(ticks)
+        assigned[:] = [_row(names[i], A.DISPATCHED, names[i])]
+        return 0
+
+    def ledger(self):
+        return list(assigned)
+
+    monkeypatch.setattr(lite.Engine, "tick", tick)
+    monkeypatch.setattr(lite.Engine, "ledger", ledger)
+    for name in ("sync_tasks", "run_worker_once", "collect",
+                 "publish_local_branches", "commit_tasks"):
+        monkeypatch.setattr(lite.Engine, name, lambda self, _n=name: calls.append(_n) or 0)
+    monkeypatch.setattr(lite, "print_results", lambda *a, **k: False)
+    assert lite.up_once(tmp_path, stream=io.StringIO()) == 0
+    assert calls.count("run_worker_once") == lite.UP_ONCE_MAX_ROUNDS
+    one_round = ["run_worker_once", "collect", "tick", "publish_local_branches", "commit_tasks"]
+    assert calls == ["sync_tasks", "tick"] + one_round * lite.UP_ONCE_MAX_ROUNDS
 
 
 def test_classify_reads_the_row_in_plain_kinds():
