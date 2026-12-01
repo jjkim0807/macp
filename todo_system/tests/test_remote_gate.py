@@ -16,7 +16,19 @@ import datetime as dt
 import json
 import subprocess
 
+import pytest
+
+from todo_system.orchestrator import lease
 from todo_system.orchestrator import remote_gate as rg
+
+
+@pytest.fixture(autouse=True)
+def _tmp_node_lock(tmp_path, monkeypatch):
+    """Point the shared node lock at tmp_path for EVERY test, so no test ever
+    creates (or is blocked by) the real vault's ``Worker/screen-test-node.lock``."""
+    path = tmp_path / "screen-test-node.lock"
+    monkeypatch.setattr(rg, "NODE_LOCK_PATH", path)
+    return path
 
 # A neutral task slug and the real-shaped (but non-personal) heavy command.
 _SLUG = "demo-remote-gate"
@@ -643,3 +655,128 @@ def test_gate_passed_rejects_fallback_failure_and_dirty_junit():
     assert rg.gate_passed({"rc": None, "fell_back_local": True, "junit": {}}) is False
     assert rg.gate_passed({"rc": 0, "fell_back_local": False,
                            "junit": {"failures": 2, "errors": 0}}) is False
+
+
+# ---------------------------------------------------------------------------
+# Shared emulator-node lock (Worker/screen-test-node.lock) — serialized with
+# screen_check / beta_smoke; taken ONLY by run_remote_gate
+# ---------------------------------------------------------------------------
+
+_OTHER = "other-host:4242"      # a live holder on another host: never reclaimable
+
+
+def _hold(path, holder=_OTHER, ttl=3600.0):
+    """Take the node lock as another driver (a screen check / beta smoke)."""
+    other = lease.Lease(str(path), holder=holder, ttl=ttl)
+    assert other.acquire() is True
+    return other
+
+
+class LockSpyGcloud(FakeGcloud):
+    """A FakeGcloud that also records who holds the node lock at each call."""
+
+    def __init__(self, lock_path, **kw):
+        super().__init__(**kw)
+        self.lock_path = lock_path
+        self.holders: list[tuple[str, str | None]] = []
+
+    def __call__(self, argv, **kw):
+        cur = lease.Lease(str(self.lock_path)).current()
+        self.holders.append((self._classify(list(argv)), cur.holder if cur else None))
+        return super().__call__(argv, **kw)
+
+
+def test_overlap_lock_held_elsewhere_issues_zero_node_calls(tmp_path, _tmp_node_lock):
+    # The overlap the lock closes: a screen check / beta smoke has the create-delete
+    # node RUNNING. Unlocked, this run would describe → "reused" it and then its own
+    # teardown would DELETE the node out from under the other driver.
+    _hold(_tmp_node_lock)
+    lines: list[str] = []
+    fake = FakeGcloud(status="RUNNING", harvest_xml=[_XML_A])
+    res = _run_gate(tmp_path, fake, cfg=_cfg(**_CD_SPEC), progress=lines.append)
+    assert fake.calls == []                       # no instances describe/start/delete, no ssh
+    assert res["fell_back_local"] is True and res["rc"] is None
+    assert res["cost_usd"] == 0.0
+    assert len(lines) == 1 and "lock" in lines[0]
+    assert (tmp_path / "jobs" / "demo-remote-1.json").is_file()
+    # the other driver's lock is untouched
+    assert lease.Lease(str(_tmp_node_lock)).current().holder == _OTHER
+
+
+def test_lock_is_held_from_node_up_through_node_down(tmp_path, _tmp_node_lock):
+    fake = LockSpyGcloud(_tmp_node_lock, status=None, harvest_xml=[_XML_A])
+    res = _run_gate(tmp_path, fake, cfg=_cfg(**_CD_SPEC))
+    assert res["fell_back_local"] is False and res["rc"] == 0
+    kinds = [k for k, _h in fake.holders]
+    assert kinds[0] == "describe" and kinds[-1] == "down"
+    me = lease.Lease(str(_tmp_node_lock)).holder           # default <host>:<pid>
+    assert all(h == me for _k, h in fake.holders)          # every node call under OUR lock
+    assert not _tmp_node_lock.exists()                     # released after teardown
+
+
+def test_lock_released_after_a_run_so_the_next_run_takes_it(tmp_path, _tmp_node_lock):
+    first = FakeGcloud(harvest_xml=[_XML_A])
+    assert _run_gate(tmp_path, first)["fell_back_local"] is False
+    assert not _tmp_node_lock.exists()
+    second = FakeGcloud(harvest_xml=[_XML_A])
+    res = _run_gate(tmp_path, second)
+    assert res["fell_back_local"] is False and "up" in second.kinds()
+    # and another driver can take it afterwards too
+    assert lease.Lease(str(_tmp_node_lock), holder=_OTHER).acquire() is True
+
+
+@pytest.mark.parametrize("fake_kw", [
+    {"exec_rc": 1},                                                    # gate failure (verdict)
+    {"up_rc": 1},                                                      # infra failure
+    {"raise_on": "exec", "raise_exc": RuntimeError("boom")},           # exception in body
+    {"raise_on": "exec",
+     "raise_exc": subprocess.TimeoutExpired(cmd="ssh", timeout=1)},    # cap breach
+])
+def test_lock_released_on_every_failure_path(tmp_path, _tmp_node_lock, fake_kw):
+    fake = FakeGcloud(harvest_xml=[_XML_A], **fake_kw)
+    _run_gate(tmp_path, fake)
+    assert "down" in fake.kinds()                 # teardown still ran under the lock
+    assert not _tmp_node_lock.exists()
+
+
+def test_lock_released_even_when_a_base_exception_escapes(tmp_path, _tmp_node_lock):
+    fake = FakeGcloud(raise_on="exec", raise_exc=KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        _run_gate(tmp_path, fake)
+    assert fake.kinds()[-1] == "down"
+    assert not _tmp_node_lock.exists()
+
+
+def test_budget_veto_is_unchanged_and_never_takes_the_lock(tmp_path, _tmp_node_lock):
+    budget = tmp_path / "budget.json"
+    cfg = _cfg(monthly_cap_usd=1.0)
+    rg.record_cost(2.0, _NOW, path=budget)
+    alerts: list[str] = []
+    # lock free: the over-cap path still returns before any lock is created
+    fake = FakeGcloud()
+    res = _run_gate(tmp_path, fake, cfg=cfg, notify=alerts.append)
+    assert res["fell_back_local"] is True and "budget" in res["reason"]
+    assert fake.calls == [] and len(alerts) == 1
+    assert not _tmp_node_lock.exists()
+    # lock held elsewhere: still the budget reason, not "node busy"
+    _hold(_tmp_node_lock)
+    res2 = _run_gate(tmp_path, FakeGcloud(), cfg=cfg, notify=alerts.append)
+    assert "budget" in res2["reason"] and len(alerts) == 1
+
+
+def test_node_helpers_and_cli_never_take_the_lock(_tmp_node_lock):
+    # screen_check / beta_smoke hold the lock and THEN call scripts/app-test-node →
+    # _node_cli → _node_up/_node_down. If those took the lock they would block
+    # their own caller; with the lock held elsewhere they must still drive the node.
+    _hold(_tmp_node_lock)
+    cfg = _cfg(**_CD_SPEC)
+    up = FakeGcloud(status=None)
+    assert rg._node_cli("node-up", run=up, cfg=cfg, environ={}) == 0
+    assert up.kinds() == ["describe", "up"]
+    down = FakeGcloud()
+    assert rg._node_cli("node-down", run=down, cfg=cfg, environ={}) == 0
+    assert down.kinds() == ["down"]
+    direct = FakeGcloud(status=None)
+    assert _up(direct, cfg) == "created"
+    assert rg._node_down(direct, "create-delete", rg.node_params(cfg), lambda _m: None) == 0
+    assert lease.Lease(str(_tmp_node_lock)).current().holder == _OTHER

@@ -29,6 +29,19 @@ also passes ``--max-run-duration`` so even a leaked VM self-terminates. A remote
 failure (quota, create failure, ssh) is a handled state (``fell_back_local``),
 never an exception: the caller then runs the command locally.
 
+One node, one driver. ``screen_check`` and ``beta_smoke`` drive the same
+emulator node (same ``node`` name in ``.macp/remote_gate.json``), and under
+``create-delete`` an overlap is destructive: one run's ``_node_up`` finds the
+other's node RUNNING and "reuses" it, then whichever finishes first DELETES it
+under the other. So :func:`run_remote_gate` takes the very lock those two take —
+``Worker/screen-test-node.lock`` under the vault data root, a
+:class:`lease.Lease` — after the budget check and before ``_node_up``, and
+releases it only after ``_node_down`` returns, on every exit path. A lock held
+elsewhere means no node call at all and an immediate ``fell_back_local``. The
+node helpers (``_node_up`` / ``_node_down`` / ``_node_cli``) take NO lock: the
+other two drivers call them via ``scripts/app-test-node`` while already holding
+it, and locking there would block them on their own lock.
+
 Cost is rationed. A per-run VM lifetime cap and a monthly USD cap (default $20,
 a LOCAL ``vm_seconds × hourly_rate`` estimate — never a billing API call, so it
 is offline-testable) live in the vault's ``.macp/remote_gate.json``; crossing the
@@ -61,6 +74,7 @@ from pathlib import Path
 
 from .. import paths
 from . import jobs
+from . import lease
 from . import stages
 
 # Vault-data root — the same resolver split beta_publish / stages use. The config
@@ -84,6 +98,10 @@ JOBS_DIR = jobs.JOBS_DIR
 # site-packages). Nothing here is canon; committing it would stall the queue.
 _SCRATCH_ROOT = _VAULT_DATA_ROOT if paths.is_installed() else paths.engine_root()
 BUDGET_PATH = _SCRATCH_ROOT / "Worker" / "_state" / "remote_gate_budget.json"
+# The ONE emulator-node lock, shared with screen_check (runner.py passes the same
+# path) and beta_smoke (``_NODE_LOCK``): vault data root, not the scratch root, so
+# every driver on this host serializes on the same file.
+NODE_LOCK_PATH = _VAULT_DATA_ROOT / "Worker" / "screen-test-node.lock"
 
 # Defaults when the config is absent or a key is missing — all NEUTRAL (no real
 # project/node). The real values live in .macp/remote_gate.json (vault data).
@@ -548,6 +566,16 @@ _STOP_TIMEOUT_S = 180           # teardown gets its OWN fixed timeout, like scre
 _SSH_PREP_TIMEOUT_S = 900       # clone+fetch+checkout on a fresh node
 _JUNIT_SEP = "===RG-JUNIT==="   # per-file separator for the harvest ssh call
 _REMOTE_REPO_DIR = "rg-src"     # the node-side checkout dir (under $HOME)
+_LOCK_MARGIN_S = 120            # same slack screen_check / beta_smoke add to their lock TTL
+
+
+def _lock_ttl_s(cmd_timeout: int) -> int:
+    """Node-lock TTL: the longest the locked body can take (up + prepare + the
+    command + harvest + teardown, each at its own timeout) plus a margin. Only the
+    backstop for a holder that dies without releasing — a crashed holder on this
+    host is reclaimed sooner by ``lease``'s dead-PID check."""
+    return (_STOP_TIMEOUT_S + _SSH_PREP_TIMEOUT_S + int(cmd_timeout)
+            + _STOP_TIMEOUT_S + _STOP_TIMEOUT_S + _LOCK_MARGIN_S)
 
 
 class RemoteGateError(RuntimeError):
@@ -783,7 +811,8 @@ def run_remote_gate(slug: str, repo_url: str, sha: str, cmd: str, *,
                     budget_path: Path | str = BUDGET_PATH,
                     now: dt.datetime | None = None,
                     progress: Callable[[str], None] | None = None,
-                    index: int | None = None) -> dict:
+                    index: int | None = None,
+                    lock_path: Path | str | None = None) -> dict:
     """Run ``cmd`` on the remote node and return/record the gate result.
 
     Structure mirrors ``screen_check._run_locked``: the body (node up → checkout
@@ -794,11 +823,22 @@ def run_remote_gate(slug: str, repo_url: str, sha: str, cmd: str, *,
     ``fell_back_local=True`` + one progress line and NEVER re-raised; the gate
     COMMAND's own non-zero rc is a verdict and is reported as-is.
 
+    The shared emulator-node lock (``lock_path``, default :data:`NODE_LOCK_PATH`
+    — the file screen_check and beta_smoke lock) is taken after the budget check
+    and before ``_node_up``, and released in an outermost ``finally`` AFTER
+    ``_node_down`` — on success, gate failure, timeout and any exception, even
+    one that is not absorbed. It does NOT wait: if another driver holds it, this
+    returns at once with ``fell_back_local=True``, one progress line and ZERO
+    node calls, like screen_check's "노드 사용 중" skip. A wait would rarely help
+    (a beta smoke holds the node for tens of minutes) and only stretch the
+    detached job; the caller's local fallback is the bounded path.
+
     Writes ``Worker/jobs/<slug>-remote-<n>.{json,rc,log}`` and returns the result
     dict. Over the monthly cap it tears NOTHING up: it alerts once and returns
-    ``fell_back_local=True`` without touching a node (don't spend when over cap).
-    Every external effect flows through ``run=`` so the unit suite never shells
-    out; ``notify``/``jobs_dir``/``budget_path``/``now`` are injectable too."""
+    ``fell_back_local=True`` without touching a node or the lock (don't spend
+    when over cap). Every external effect flows through ``run=`` so the unit
+    suite never shells out; ``notify``/``jobs_dir``/``budget_path``/``now``/
+    ``lock_path`` are injectable too."""
     now = now or dt.datetime.now().astimezone()
     progress = progress or (lambda _m: None)
     notify = notify or _default_notify
@@ -824,6 +864,20 @@ def run_remote_gate(slug: str, repo_url: str, sha: str, cmd: str, *,
         progress(f"remote gate: over monthly cap — {cmd!r} falls back to local")
         return result
 
+    # One node, one driver — serialize with screen_check / beta_smoke (module
+    # docstring). No wait: busy → local fallback with zero node calls.
+    lock = lease.Lease(str(lock_path if lock_path is not None else NODE_LOCK_PATH),
+                       ttl=_lock_ttl_s(cmd_timeout))
+    if not lock.acquire():
+        cur = lock.current()
+        holder = cur.holder if cur else "unreadable lock"
+        result = {**base, "rc": None, "duration_s": 0.0, "junit": aggregate_junit_xml([]),
+                  "tail": "", "fell_back_local": True, "cost_usd": 0.0,
+                  "reason": f"emulator node busy — node lock held by {holder}"}
+        _write_job_files(jobs_dir, handle, result, "")
+        progress(f"remote gate: node lock held by {holder} — {cmd!r} falls back to local")
+        return result
+
     started = time.monotonic()
     rc: int | None = None
     log_text = ""
@@ -832,21 +886,24 @@ def run_remote_gate(slug: str, repo_url: str, sha: str, cmd: str, *,
     error: str | None = None
     try:
         try:
-            _node_up(run, mode, params, ttl_s, timeout=_STOP_TIMEOUT_S, progress=progress)
-            _remote_prepare(run, params, repo_url, sha, timeout=_SSH_PREP_TIMEOUT_S)
-            rc, log_text = _remote_exec(run, params, cmd, timeout=cmd_timeout)
-            junit = _harvest_junit(run, params, timeout=_STOP_TIMEOUT_S)
-        finally:
-            _node_down(run, mode, params, progress)
-    except Exception as e:      # noqa: BLE001 — a remote gate can only ever fall
-        # back to local, never crash the caller (screen_check's absorb-everything
-        # pattern). RemoteGateError (infra non-zero rc), a TimeoutExpired cap
-        # breach, an OSError, or any other node fault all land here; the inner
-        # finally has already torn the node down.
-        fell_back = True
-        rc = None
-        error = type(e).__name__
-        progress(f"remote gate: {cmd!r} could not run remotely ({error}) — local fallback")
+            try:
+                _node_up(run, mode, params, ttl_s, timeout=_STOP_TIMEOUT_S, progress=progress)
+                _remote_prepare(run, params, repo_url, sha, timeout=_SSH_PREP_TIMEOUT_S)
+                rc, log_text = _remote_exec(run, params, cmd, timeout=cmd_timeout)
+                junit = _harvest_junit(run, params, timeout=_STOP_TIMEOUT_S)
+            finally:
+                _node_down(run, mode, params, progress)
+        except Exception as e:      # noqa: BLE001 — a remote gate can only ever fall
+            # back to local, never crash the caller (screen_check's absorb-everything
+            # pattern). RemoteGateError (infra non-zero rc), a TimeoutExpired cap
+            # breach, an OSError, or any other node fault all land here; the inner
+            # finally has already torn the node down.
+            fell_back = True
+            rc = None
+            error = type(e).__name__
+            progress(f"remote gate: {cmd!r} could not run remotely ({error}) — local fallback")
+    finally:
+        lock.release()              # only after _node_down — every exit path
 
     duration = round(time.monotonic() - started, 1)
     cost = round(estimate_cost_usd(duration, params["hourly_rate_usd"]), 6)
