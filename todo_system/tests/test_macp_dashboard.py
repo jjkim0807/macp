@@ -1299,8 +1299,7 @@ class WorkerRunningDetection(unittest.TestCase):
     2026-10-25: scoped to THIS vault. pgrep sees every `claude -p` on the host, so an
     empty scratch vault read "worker running — 3 claude stage(s)" from other vaults'
     stages. A process now counts only if its argv carries this vault's absolute
-    run_dir prefix (or the legacy `vault_root:` line). Hermetic: VAULT/RUNS point at
-    a temp dir.
+    run_dir prefix. Hermetic: VAULT/RUNS point at a temp dir.
     """
 
     # What `pgrep -fl "claude -p"` printed instead — name only, no flags, no prompt.
@@ -1409,13 +1408,13 @@ class WorkerRunningDetection(unittest.TestCase):
         found, _ = self._run_with(multi + "\n")
         self.assertEqual(found, [])
 
-    def test_legacy_vault_root_marker_counts(self):
+    def test_v1_vault_root_line_alone_does_not_count(self):
+        # The v1 worker.py stage metadata (relative run_dir + "- vault_root:" line)
+        # has no live writer since the v1 worker was deleted (D6); only the absolute
+        # run_dir prefix ties a stage to this vault now.
         legacy = (f"1696592 claude -p You are the Implement agent. - run_dir: "
                   f"`Worker/runs/{self.RUN_ID}` - vault_root: `{self.vault}` - stage: `implement`")
         found, _ = self._run_with(legacy + "\n")
-        self.assertEqual(found, ["claude -p"])
-        sibling = legacy.replace(f"`{self.vault}`", f"`{self.vault}2`")
-        found, _ = self._run_with(sibling + "\n")
         self.assertEqual(found, [])
 
     def test_markers_include_resolved_form(self):
@@ -1423,11 +1422,10 @@ class WorkerRunningDetection(unittest.TestCase):
         self.addCleanup(shutil.rmtree, link_parent, True)
         link = link_parent / "vault-link"
         link.symlink_to(self.vault)
-        markers = M._vault_stage_markers(link, link / "Worker" / "runs")
+        markers = M._vault_stage_markers(link / "Worker" / "runs")
         self.assertIn(f"{link}/Worker/runs/", markers)
         self.assertIn(f"{self.vault.resolve()}/Worker/runs/", markers)
-        self.assertIn(f"vault_root: `{link}`", markers)
-        self.assertIn(f"vault_root: `{self.vault.resolve()}`", markers)
+        self.assertEqual(len(markers), 2)
         self.assertEqual(len(markers), len(set(markers)))
 
     def test_name_only_output_does_not_count(self):
