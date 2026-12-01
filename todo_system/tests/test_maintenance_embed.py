@@ -439,6 +439,39 @@ def test_dry_run_prints_the_plan_and_writes_nothing(tick_vault, capsys):
         con.close()
 
 
+def test_dry_run_prints_the_active_embedder_dim(tick_vault, monkeypatch, capsys):
+    tick_vault.write(DOC_A, "---\ntitle: 노트 A\n---\n\n사과\n")
+    tick_vault.connect().close()
+    monkeypatch.setitem(gm._EMBEDDER_BACKENDS, "fake384", lambda: (lambda t: [0.0] * 384, 384))
+    monkeypatch.setenv("MACP_EMBEDDER", "fake384")
+
+    assert me.main(["--dry-run"]) == 0
+
+    assert "dim=384" in capsys.readouterr().out
+
+
+def test_dry_run_default_embedder_still_prints_256(tick_vault, monkeypatch, capsys):
+    tick_vault.connect().close()
+    monkeypatch.setenv("MACP_EMBEDDER", "hash")
+    assert me.main(["--dry-run"]) == 0
+    assert "dim=256" in capsys.readouterr().out
+
+
+def test_dry_run_unavailable_backend_is_one_line_exit_0(tick_vault, monkeypatch, capsys):
+    def _boom():
+        raise gm.EmbedderUnavailable("onnxruntime missing")
+
+    tick_vault.connect().close()
+    monkeypatch.setitem(gm._EMBEDDER_BACKENDS, "broken", _boom)
+    monkeypatch.setenv("MACP_EMBEDDER", "broken")
+
+    assert me.main(["--dry-run"]) == 0
+
+    out = capsys.readouterr().out
+    assert "onnxruntime missing" in out
+    assert "dim=256" not in out
+
+
 def _py_vec_snapshot(tick_vault):
     con = tick_vault.connect()
     try:

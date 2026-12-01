@@ -261,7 +261,18 @@ def main(argv: list[str] | None = None) -> int:
                   f"pure-Python 폴백({gm.PY_VEC_TABLE})에 반영할 계획")
         to_embed, unchanged, to_remove = gm.plan_embedding(
             con, gm.iter_embed_corpus(root), table=table)
-        gm._print_embed_plan(to_embed, unchanged, to_remove, dim=gm.EMBED_DIM)
+        # Same resolution the tick's embed_vault does, so the dim shown is the
+        # configured embedder's, not the hash constant. An unusable backend is
+        # reported in one line (the tick's skip reason) instead of a wrong dim.
+        try:
+            _fn, dim, _name = gm.resolve_embedder()
+        except gm.EmbedderUnavailable as exc:
+            print(f"embedder backend unavailable — a tick would skip embedding ({exc})")
+            return 0
+        except ValueError as exc:
+            print(f"embedder config invalid — a tick would skip embedding ({exc})")
+            return 0
+        gm._print_embed_plan(to_embed, unchanged, to_remove, dim=dim)
     finally:
         con.close()
     return 0
