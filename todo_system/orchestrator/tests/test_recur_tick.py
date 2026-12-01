@@ -217,6 +217,65 @@ def test_a_tick_over_tasks_without_recur_is_byte_identical(tmp_path, enter, caps
     assert "candidates=1 dispatched=1 " in out_with
 
 
+def test_a_tick_reads_recur_written_with_a_space_before_the_colon(tmp_path, enter, capsys):
+    """`recur : weekly` passes `cli validate`; the tick must repeat it too."""
+    vault = enter(_make_vault(tmp_path, {
+        "weekly-audit-20261127": _task(recur_line="recur : weekly\n")}))
+
+    out = _tick(capsys)
+
+    assert ("[orchestrator] recur: created weekly-audit-20261204 from "
+            "weekly-audit-20261127 (not_before 2026-12-04T10:00)") in out
+    text = (vault / "Todo" / "items" / "weekly-audit-20261204.md").read_text(encoding="utf-8")
+    assert "\nrecur : weekly\n" in text
+    assert _db_row(vault, "weekly-audit-20261204") == ("open", "2026-12-04 10:00", "2026-12-06")
+
+
+def test_a_tick_drops_run_state_keys_from_the_next_round(tmp_path, enter, capsys):
+    """The newest round carries what an engine run stamped on it; its copy is a
+    fresh round the dispatcher can see (`is_parent=0`) once its time comes."""
+    task = _task(worker_mode="delegate\nauto_rescoped: true\nis_parent: true\nneeds_decision: true")
+    vault = enter(_make_vault(tmp_path, {"weekly-audit-20261127": task}))
+
+    out = _tick(capsys)
+
+    assert "[orchestrator] recur: created weekly-audit-20261204 from weekly-audit-20261127" in out
+    text = (vault / "Todo" / "items" / "weekly-audit-20261204.md").read_text(encoding="utf-8")
+    for key in ("auto_rescoped", "is_parent", "needs_decision"):
+        assert f"\n{key}:" not in text
+    assert "\nworker_mode: delegate\n" in text
+    con = sqlite3.connect(f"file:{vault / 'Todo' / 'todo.db'}?mode=ro", uri=True)
+    try:
+        rows = dict(con.execute(
+            "SELECT slug, is_parent FROM tasks WHERE slug LIKE 'weekly-audit-%'").fetchall())
+    finally:
+        con.close()
+    assert rows == {"weekly-audit-20261127": 1, "weekly-audit-20261204": 0}
+
+    # when its time comes, the new round is dispatched like any other
+    orchestrator_now = dt.datetime(2026, 12, 4, 10, 3)
+    with mock.patch.object(not_before, "_now", lambda: orchestrator_now):
+        later = _tick(capsys)
+    assert "  dispatched weekly-audit-20261204 -> worker-default" in later
+
+
+def test_a_tick_names_an_auto_split_round_it_will_not_copy(tmp_path, enter, capsys):
+    """An auto-split bundle (`worker_mode: off`) keeps no record of its mode
+    before the split: no round is guessed into being, and the tick says why."""
+    task = _task(worker_mode="off\nauto_rescoped: true\nis_parent: true")
+    vault = enter(_make_vault(tmp_path, {"weekly-audit-20261127": task}))
+    before = _items(vault)
+
+    out = _tick(capsys)
+
+    assert _items(vault) == before
+    skipped = [line for line in out.splitlines() if line.startswith("[orchestrator] recur skipped ")]
+    assert len(skipped) == 1
+    assert skipped[0].startswith("[orchestrator] recur skipped weekly-audit-20261127: ")
+    assert "worker_mode: off" in skipped[0]
+    assert "recur: created" not in out
+
+
 # --- auto_recur itself -----------------------------------------------------------
 
 
