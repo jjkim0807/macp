@@ -11,7 +11,12 @@ It answers the four call shapes lite mode makes, told apart by the prompt:
   names a file that does not exist (the CLI must leave it out)
 * a worker stage (prompt ends in the "Run metadata" block)   -> for ``quick``:
   commits one README line in ``working_dir``, pushes ``branch`` to origin and
-  writes ``<run_dir>/quick.md`` with ``overall_status: pass``
+  writes ``<run_dir>/quick.md`` with ``overall_status: pass`` and a ``checks``
+  line; for the ``auto`` pipeline: ``implement`` commits the same line and
+  writes ``implementation_plan.md``, ``verify`` writes ``verify.md`` with a
+  per-criterion table, ``report`` writes ``report.md`` with a TL;DR. The
+  metadata is read only after the "Run metadata" marker: the report prompt's
+  own body carries example lines of the same shape.
 
 Test-only knobs (environment): FAKE_CLAUDE_LOG — append one line per call;
 FAKE_CLAUDE_CALLS — append one JSON line per call with the argv after the
@@ -19,7 +24,9 @@ prompt, the cwd and the cwd's entries; FAKE_CLAUDE_ADD_REPLY — the literal tex
 to print for ``macp add``; FAKE_CLAUDE_ADD_RC — its exit code;
 FAKE_CLAUDE_PROPOSE_REPLY — the literal text to print for the proposal call;
 FAKE_CLAUDE_STAGE_STATUS=fail — the quick stage commits nothing and writes
-``overall_status: fail`` with a reason. No output ever mentions a usage limit:
+``overall_status: fail`` with a reason; FAKE_CLAUDE_VERIFY_STATUS=fail — the
+verify stage judges the first criterion FAIL and writes ``overall_status: fail``.
+No output ever mentions a usage limit:
 the runner would read that as a capacity hold.
 """
 
@@ -57,7 +64,8 @@ def prompt_of(argv: list) -> str:
 
 
 def meta(prompt: str, key: str) -> str:
-    m = re.search(r"^- " + re.escape(key) + r": `([^`]*)`", prompt, re.M)
+    block = prompt[prompt.find(META_MARK):] if META_MARK in prompt else prompt
+    m = re.search(r"^- " + re.escape(key) + r": `([^`]*)`", block, re.M)
     return m.group(1) if m else ""
 
 
@@ -118,13 +126,94 @@ def answer_propose() -> int:
     return 0
 
 
+def criteria_of(run_dir: Path, slug: str) -> list:
+    """The task's acceptance_criteria, read from the vault the run dir is in
+    (``<vault>/Worker/runs/<run-id>``)."""
+    md = run_dir.parents[2] / "Todo" / "items" / f"{slug}.md"
+    out, inside = [], False
+    for line in md.read_text(encoding="utf-8").splitlines():
+        if line.startswith("acceptance_criteria:"):
+            inside = True
+        elif inside and line.startswith("  - "):
+            out.append(line[4:].strip().strip('"'))
+        elif inside:
+            break
+    return out
+
+
+def frontmatter(stage: str, prompt: str, slug: str, branch: str, status: str) -> str:
+    return ("---\n"
+            f"stage: {stage}\nrun_id: {meta(prompt, 'run_id')}\nslug: {slug}\nbranch: {branch}\n"
+            f"generated: 2026-01-01T00:00:00\noverall_status: {status}\n"
+            "---\n\n")
+
+
+def commit_line(work: str, slug: str) -> None:
+    readme = Path(work) / "README.md"
+    with readme.open("a", encoding="utf-8") as f:
+        f.write("\nInstall: `pip install example`\n")
+    git(work, "add", "README.md")
+    git(work, "-c", "user.name=fake-worker", "-c", "user.email=fake@example.invalid",
+        "commit", "-q", "-m", f"chore(worker): {slug} — add an install line")
+
+
+def answer_pipeline(stage: str, prompt: str, slug: str, run_dir: Path, work: str,
+                    branch: str) -> int:
+    """The implement -> verify -> report lane of an ``auto`` task."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if stage == "implement":
+        commit_line(work, slug)
+        (run_dir / "implementation_plan.md").write_text(
+            frontmatter("plan", prompt, slug, branch, "pass")
+            + f"# Implementation Plan — {slug}\n\n### Phase 1: add the line\n",
+            encoding="utf-8")
+        print(f"implement complete: {run_dir / 'run.log'} branch={branch}")
+        return 0
+    if stage == "verify":
+        failing = os.environ.get("FAKE_CLAUDE_VERIFY_STATUS") == "fail"
+        rows = []
+        for i, crit in enumerate(criteria_of(run_dir, slug), 1):
+            bad = failing and i == 1
+            rows.append(f"| {i} | \"{crit}\" | #1 | {'FAIL' if bad else 'PASS'} | "
+                        f"{'README.md has no such line' if bad else 'README.md L3'} |")
+        (run_dir / "verify.md").write_text(
+            frontmatter("verify", prompt, slug, branch, "fail" if failing else "pass")
+            + f"# Verification — {slug}\n\n## Checks Run\n\n"
+            "| # | Command | Tree (sha) | Exit | Decisive output |\n"
+            "|---|---------|------------|------|-----------------|\n"
+            f"| 1 | `grep -n Install README.md` | {branch} | 0 | 1 match |\n\n"
+            "## Acceptance Criteria\n\n"
+            "| # | Criterion | Check | Status | Evidence |\n"
+            "|---|-----------|-------|--------|----------|\n"
+            + "\n".join(rows) + "\n\n## Branch State\n\n- working tree clean: yes\n",
+            encoding="utf-8")
+        print(f"verify complete: status={'fail' if failing else 'pass'}")
+        return 0
+    if stage == "report":
+        git(work, "push", "-q", "origin", branch)
+        (run_dir / "report.md").write_text(
+            frontmatter("report", prompt, slug, branch, "pass")
+            + f"# Report — {slug}\n\n## TL;DR (한 줄)\n\nAdded the install line.\n\n"
+            f"- PR: none (local branch {branch})\n",
+            encoding="utf-8")
+        print(f"report complete: {branch}")
+        return 0
+    print(f"fake claude: stage {stage!r} is not supported")
+    return 1
+
+
 def answer_stage(prompt: str) -> int:
     stage = meta(prompt, "stage")
     slug = meta(prompt, "slug")
     run_dir = Path(meta(prompt, "run_dir"))
     work = meta(prompt, "working_dir")
     branch = meta(prompt, "branch")
-    if stage != "quick" or not (work and branch and slug):
+    if not (work and branch and slug):
+        print(f"fake claude: stage {stage!r} without its run metadata")
+        return 1
+    if stage in ("implement", "verify", "report"):
+        return answer_pipeline(stage, prompt, slug, run_dir, work, branch)
+    if stage != "quick":
         print(f"fake claude: stage {stage!r} is not supported")
         return 1
     if os.environ.get("FAKE_CLAUDE_STAGE_STATUS") == "fail":
@@ -139,12 +228,7 @@ def answer_stage(prompt: str) -> int:
             encoding="utf-8")
         print(f"quick complete: {branch} status=fail")
         return 0
-    readme = Path(work) / "README.md"
-    with readme.open("a", encoding="utf-8") as f:
-        f.write("\nInstall: `pip install example`\n")
-    git(work, "add", "README.md")
-    git(work, "-c", "user.name=fake-worker", "-c", "user.email=fake@example.invalid",
-        "commit", "-q", "-m", f"chore(worker): {slug} — add an install line")
+    commit_line(work, slug)
     git(work, "push", "-q", "origin", branch)
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "quick.md").write_text(
@@ -153,7 +237,9 @@ def answer_stage(prompt: str) -> int:
         "generated: 2026-01-01T00:00:00\noverall_status: pass\nno_op: false\n"
         "---\n\n"
         f"# Quick — {slug}\n\n- change: one README line\n"
-        f"- PR: none (local branch {branch})\n- merged: no (auto_merge=false)\n",
+        f"- PR: none (local branch {branch})\n"
+        "- checks: `grep -n Install README.md` → 1 match\n"
+        "- merged: no (auto_merge=false)\n",
         encoding="utf-8")
     print(f"quick complete: {branch} status=pass")
     return 0

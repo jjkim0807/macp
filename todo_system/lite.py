@@ -1464,6 +1464,156 @@ def read_run_record(run_dir: Path | None) -> dict:
     return {}
 
 
+def task_criteria(vault: Path, slug: str) -> list[str]:
+    """The task's ``acceptance_criteria`` — what was written down before the work
+    (docs/design/lite-first-run.md §5, the "완료 조건" line)."""
+    from .orchestrator import repos
+    raw = repos._frontmatter(vault / "Todo" / "items" / f"{slug}.md").get("acceptance_criteria")
+    items = raw if isinstance(raw, list) else []
+    return [c for c in (_clip(x) for x in items if isinstance(x, (str, int, float))) if c]
+
+
+def read_checks(run_dir: Path | None) -> str | None:
+    """The ``- checks:`` line of ``quick.md`` — what the worker ran on its own
+    work. None when the run was not a quick one; "" when it left no such line."""
+    p = run_dir / "quick.md" if run_dir is not None else None
+    if p is None or not p.is_file():
+        return None
+    m = re.search(r"^- checks:\s*(.+)$", p.read_text(encoding="utf-8", errors="replace"), re.M)
+    return _meaningful(m.group(1)) if m else ""
+
+
+def _table_cells(line: str) -> list[str]:
+    cells = re.split(r"(?<!\\)\|", line.strip().strip("|"))
+    return [c.strip().replace("\\|", "|") for c in cells]
+
+
+def read_verify(run_dir: Path | None) -> dict | None:
+    """What ``verify.md`` — the separate verify session — said: ``status``
+    (overall_status) and ``rows``, one ``(criterion, verdict, evidence)`` per row
+    of its "Acceptance Criteria" table (todo_system/prompts/worker-verify.md).
+    None when the run had no verify stage."""
+    p = run_dir / "verify.md" if run_dir is not None else None
+    if p is None or not p.is_file():
+        return None
+    text = p.read_text(encoding="utf-8", errors="replace")
+    status = re.search(r"^overall_status:\s*(\w+)", text, re.M)
+    rows: list[tuple[str, str, str]] = []
+    section = re.search(r"^##\s*Acceptance Criteria[^\n]*\n(.*?)(?=^#|\Z)", text, re.M | re.S)
+    table = [ln for ln in (section.group(1) if section else "").splitlines()
+             if ln.strip().startswith("|")]
+    if table:
+        head = [c.lower() for c in _table_cells(table[0])]
+        col = {name: head.index(name) for name in ("criterion", "status", "evidence")
+               if name in head}
+        for ln in table[1:]:
+            cells = _table_cells(ln)
+            if not cells or all(set(c) <= set("-: ") for c in cells):
+                continue                       # the |---| separator
+
+            def cell(name: str) -> str:
+                i = col.get(name)
+                return cells[i] if i is not None and i < len(cells) else ""
+
+            crit = _clip(cell("criterion").strip('"“”'))
+            if crit:
+                rows.append((crit, cell("status").upper(), _meaningful(cell("evidence"))))
+    return {"status": status.group(1).lower() if status else "", "rows": rows}
+
+
+def run_stats(run_dir: Path | None) -> dict:
+    """``stages`` (how many stages finished, from ``stages.json`` ``completed``)
+    and, only when every one of them has a usage record, ``seconds`` and
+    ``turns``. A missing or partial record leaves them out rather than show a
+    zero or an undercount (stages.record_stage_usage writes ``unavailable``
+    when it could not read the CLI's transcript)."""
+    if run_dir is None:
+        return {}
+    try:
+        data = json.loads((run_dir / "stages.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    done = data.get("completed") if isinstance(data, dict) else None
+    if not isinstance(done, list) or not done:
+        return {}
+    out: dict = {"stages": len(done)}
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    recs = [usage.get(s) for s in done]
+
+    def total(key: str) -> int | None:
+        vals = [r.get(key) if isinstance(r, dict) else None for r in recs]
+        ok = all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in vals)
+        return sum(vals) if ok else None
+
+    ms, turns = total("duration_ms"), total("num_turns")
+    if ms is not None:
+        out["seconds"] = ms / 1000.0
+        if turns is not None:
+            out["turns"] = turns
+    return out
+
+
+def _verdict_word(verdict: str) -> str:
+    key = f"lite.verdict.{verdict.lower()}"
+    word = _t(key)
+    return verdict if word == key else word
+
+
+def evidence_lines(vault: Path, slug: str, run_dir: Path | None, kind: str) -> list[str]:
+    """The lines docs/design/lite-first-run.md §5 adds to a result block: the
+    criteria written before the work, how the work was checked — the worker's
+    own ``quick`` checks and the separate verify session's per-criterion table
+    in different words — or, when verify held it back, that it did not pass and
+    on which criteria; then the run's stage count and, when recorded, its time."""
+    lines: list[str] = []
+    verify = read_verify(run_dir)
+    if kind == "failed":
+        if verify is not None and verify["status"] == "fail":
+            lines.append(_t("lite.result.verify_failed"))
+            held = [r for r in verify["rows"] if r[1] != "PASS"]
+            if held:
+                lines.append(_t("lite.result.held_on"))
+                lines.extend(_verdict_row(r) for r in held)
+    elif kind in ("review", "done"):
+        criteria = task_criteria(vault, slug)
+        if criteria:
+            lines.append(_t("lite.result.criteria", n=len(criteria)))
+            lines.extend(f"    · {c}" for c in criteria)
+        checks = read_checks(run_dir)
+        if verify is not None and verify["rows"]:
+            lines.append(_t("lite.result.verified"))
+            lines.extend(_verdict_row(r) for r in verify["rows"])
+        elif checks:
+            lines.append(_t("lite.result.self_check", text=checks))
+        elif checks is not None:
+            lines.append(_t("lite.result.self_check_none"))
+    stats = run_stats(run_dir)
+    if stats:
+        lines.append(_t("lite.result.stages", n=stats["stages"]))
+        if "seconds" in stats:
+            took = _elapsed(stats["seconds"])
+            lines.append(_t("lite.result.time_turns", elapsed=took, turns=stats["turns"])
+                         if "turns" in stats else _t("lite.result.time", elapsed=took))
+    return lines
+
+
+def _verdict_row(row: tuple[str, str, str]) -> str:
+    crit, verdict, evidence = row
+    line = f"    · {_verdict_word(verdict)}: {crit}"
+    return f"{line} — {evidence}" if evidence else line
+
+
+def proposals_left_line(vault: Path, repo_value: str | None) -> str | None:
+    """"N proposal(s) not picked yet — macp add <numbers>" for the repository,
+    from the vault's proposal file; None when nothing is left."""
+    if not repo_value:
+        return None
+    items, _ = load_proposals(proposals_path(vault, repo_value))
+    if not items:
+        return None
+    return _t("lite.pick.left", n=len(items), numbers=_pick_hint(items))
+
+
 def classify(a, record: dict) -> tuple[str, str]:
     """``(kind, reason)`` for one ledger row, in the words a person reads.
 
@@ -1575,6 +1725,7 @@ def result_block(vault: Path, eng: Engine, a, *, retry: bool = False,
                 lines.append("    " + _t("lite.result.more", n=len(files) - RESULT_FILES_MAX))
         if record.get("summary"):
             lines.append(_t("lite.result.summary", text=record["summary"]))
+        lines.extend(evidence_lines(vault, slug, run_dir, kind))
         if kind == "review":
             lines.append(_t("lite.result.next"))
             if url:
@@ -1588,10 +1739,17 @@ def result_block(vault: Path, eng: Engine, a, *, retry: bool = False,
                     lines.append(f"    git diff {changes[0]} FETCH_HEAD")
             lines.append(f"    macp complete {slug}")
         return lines
+    evidence = evidence_lines(vault, slug, run_dir, kind)
+    # A verify FAIL says so in its own lines (evidence_lines); the runner's note
+    # ("verify FAIL — not merged") would only repeat it in the engine's words.
+    held_by_verify = kind == "failed" and bool(evidence) \
+        and evidence[0] == _t("lite.result.verify_failed") \
+        and not (record.get("notes") or record.get("summary"))
     if kind == "question":
         lines.append(_t("lite.result.question", text=reason or "-"))
-    elif reason:
+    elif reason and not held_by_verify:
         lines.append(_t("lite.result.why", text=reason))
+    lines.extend(evidence)
     if run_dir is not None:
         lines.append(_t("lite.result.record", path=run_dir))
     if retry:
@@ -1619,6 +1777,13 @@ def print_results(vault: Path, slugs: list[str], after_run: dict, final: dict, *
         _say("")
         for line in result_block(vault, eng, a, retry=retry):
             _say(line)
+    # proposals not picked yet, once per repository (the list is per repository)
+    repos_seen = list(dict.fromkeys(eng.task_repo(s) for s in slugs if s in after_run or s in final))
+    left = [ln for ln in (proposals_left_line(vault, r) for r in repos_seen) if ln]
+    if left:
+        _say("")
+        for ln in left:
+            _say(ln)
     return failed
 
 
