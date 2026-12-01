@@ -80,18 +80,18 @@ RC=""
 _t0=$(date +%s)
 SID=$(python3 -c 'import uuid;print(uuid.uuid4())' 2>/dev/null || true)
 if [ -n "$SID" ]; then
-  claude -p "$PROMPT" \
+  printf '%s' "$PROMPT" | claude -p \
     --model "$MODEL" --effort high --max-turns 30 \
     --session-id "$SID" \
     --allowed-tools Read Write Edit Glob Grep Bash 2>&1 | tail -40
-  RC=${PIPESTATUS[0]}
+  RC=${PIPESTATUS[1]}
   "$PY" -m todo_system.orchestrator.usage_probe record \
     --source planner_tick --dest "$DEST" \
     --session-id "$SID" --rc "$RC" \
     --duration-ms $(( ($(date +%s) - _t0) * 1000 )) --model "$MODEL" \
     >/dev/null 2>&1 || true
 else
-  claude -p "$PROMPT" \
+  printf '%s' "$PROMPT" | claude -p \
     --model "$MODEL" --effort high --max-turns 30 \
     --allowed-tools Read Write Edit Glob Grep Bash 2>&1 | tail -40
 fi
@@ -287,7 +287,9 @@ class ScriptWiringStructureTest(unittest.TestCase):
     def test_planner_tick_is_wired_to_the_seam(self):
         t = PLANNER.read_text(encoding="utf-8")
         self.assertIn('--session-id "$SID"', t)
-        self.assertIn("${PIPESTATUS[0]}", t)
+        # prompt on stdin (argv overflow, 2026-11-27..12-01): claude is pipe element 1
+        self.assertIn("${PIPESTATUS[1]}", t)
+        self.assertIn('printf \'%s\' "$PROMPT" | claude -p', t)
         self.assertIn("usage_probe record", t)
         self.assertIn("--source planner_tick", t)
         self.assertIn("Worker/_state/planner_usage.jsonl", t)

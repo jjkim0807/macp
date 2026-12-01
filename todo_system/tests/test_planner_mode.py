@@ -360,8 +360,10 @@ def test_tick_normal_path_lines_unchanged(tick_text):
         'PROMPT="$PROMPT"$\'\\n\\n\'"$DCTX"',
     ):
         assert line in tick_text, line
-    # both planner invocations keep their flags
-    assert tick_text.count('claude -p "$PROMPT" \\\n'
+    # both planner invocations keep their flags; the prompt goes in on stdin
+    # (argv overflow killed every planner call 2026-11-27..12-01)
+    assert 'claude -p "$PROMPT"' not in tick_text
+    assert tick_text.count('printf \'%s\' "$PROMPT" | claude -p \\\n'
                            '    --model "$MODEL" --effort high --max-turns 30 \\\n') == 2
 
 

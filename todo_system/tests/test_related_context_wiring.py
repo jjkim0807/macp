@@ -118,7 +118,8 @@ if mod == "{_RC_MODULE}" and "emit-context" in argv and os.environ.get("SEAM_RC_
 _FAKE_CLAUDE_PLANNER = f'''#!{sys.executable}
 import json, os, sys
 with open(os.environ["SEAM_TEST_LOG"], "a", encoding="utf-8") as fh:
-    fh.write(json.dumps({{"tool": "claude", "argv": sys.argv[1:]}}) + "\\n")
+    fh.write(json.dumps({{"tool": "claude", "argv": sys.argv[1:],
+                          "stdin": "" if sys.stdin.isatty() else sys.stdin.read()}}) + "\\n")
 '''
 
 _FAKE_CLAUDE_BRIEF = r'''#!/usr/bin/env python3
@@ -207,7 +208,10 @@ class _Harness:
         return [r for r in rows if r["tool"] == tool]
 
     def prompts(self) -> list[str]:
-        return [c["argv"][c["argv"].index("-p") + 1] for c in self.calls("claude")]
+        # planner_tick pipes the prompt on stdin (argv is capped at 128 KiB);
+        # other callers (brief) still pass it after -p.
+        return [c.get("stdin") or c["argv"][c["argv"].index("-p") + 1]
+                for c in self.calls("claude")]
 
     def rc_calls(self) -> list[dict]:
         return [c for c in self.calls("py") if _RC_MODULE in c["argv"]]

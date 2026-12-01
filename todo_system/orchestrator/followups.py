@@ -48,6 +48,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -285,6 +286,16 @@ def render_context(open_recs: list[dict]) -> str:
     recs = [r for r in (open_recs or []) if r.get("status") == "open"]
     if not recs:
         return ""
+    # Cap the block. 2026-11-27..12-01 every planner call died with
+    # `claude: Argument list too long`: 431 open rows rendered ~117 KB, which with
+    # the planner prompt passed Linux's 128 KiB single-argument limit, so the
+    # planner never ran and never got the chance to settle any of them. Show the
+    # newest `context_limit()` rows; the rest stay open and surface as these are
+    # resolved (the durable contract is unchanged).
+    limit = context_limit()
+    hidden = max(0, len(recs) - limit)
+    if hidden:
+        recs = recs[-limit:]
     lines = [
         "## 미처리 report 후속 (durable — 이전 run report에서 이월)",
         "",
@@ -303,7 +314,23 @@ def render_context(open_recs: list[dict]) -> str:
         "",
     ]
     lines.extend(_context_line(r) for r in recs)
+    if hidden:
+        lines.append("")
+        lines.append(f"(오래된 미처리 후속 {hidden}개는 생략 — 위 항목이 처리되면 다음 tick에 보인다)")
     return "\n".join(lines)
+
+
+CONTEXT_LIMIT_ENV = "MACP_PLANNER_FOLLOWUPS_MAX"
+DEFAULT_CONTEXT_LIMIT = 40
+
+
+def context_limit() -> int:
+    """How many open follow-ups one planner call sees (env override, min 1)."""
+    try:
+        n = int(os.environ.get(CONTEXT_LIMIT_ENV, "") or DEFAULT_CONTEXT_LIMIT)
+    except ValueError:
+        n = DEFAULT_CONTEXT_LIMIT
+    return max(1, n)
 
 
 _FROM_FOLLOWUP_RE = re.compile(r"^from_followup:[ \t]*(.+)$", re.M)

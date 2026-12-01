@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -341,6 +342,25 @@ class FollowupsTest(unittest.TestCase):
         self.assertEqual(sum(ln.startswith("- [") for ln in ctx.splitlines()), 3)
         self.assertNotIn("dddddddddddd", ctx)
         self.assertNotIn("eeeeeeeeeeee", ctx)
+
+    def test_render_caps_to_newest_and_counts_the_rest(self):
+        # 2026-11-27..12-01: 431 open rows (~117 KB) pushed the planner prompt past
+        # the 128 KiB single-argv limit and every planner call died.
+        rows = [{"id": f"{i:012d}", "status": "open", "text": f"후속 {i} " + "가" * 200,
+                 "source_task": "t"} for i in range(431)]
+        with mock.patch.dict(os.environ, {followups.CONTEXT_LIMIT_ENV: ""}):
+            ctx = followups.render_context(rows)
+        listed = [ln for ln in ctx.splitlines() if ln.startswith("- [")]
+        self.assertEqual(len(listed), followups.DEFAULT_CONTEXT_LIMIT)
+        self.assertIn(f"{430:012d}", ctx)          # newest kept
+        self.assertNotIn(f"{0:012d}", ctx)          # oldest left for later ticks
+        self.assertIn(f"{431 - followups.DEFAULT_CONTEXT_LIMIT}개", ctx)
+        self.assertLess(len(ctx.encode()), 64 * 1024)
+        with mock.patch.dict(os.environ, {followups.CONTEXT_LIMIT_ENV: "5"}):
+            ctx5 = followups.render_context(rows)
+        self.assertEqual(sum(ln.startswith("- [") for ln in ctx5.splitlines()), 5)
+        with mock.patch.dict(os.environ, {followups.CONTEXT_LIMIT_ENV: "bad"}):
+            self.assertEqual(followups.context_limit(), followups.DEFAULT_CONTEXT_LIMIT)
 
     def test_main_emit_context_and_unknown(self):
         self._append_both()

@@ -56,7 +56,8 @@ if mod == "todo_system.orchestrator.keep_alive":
 _FAKE_CLAUDE = f'''#!{sys.executable}
 import json, os, sys
 with open(os.environ["SEAM_TEST_LOG"], "a", encoding="utf-8") as fh:
-    fh.write(json.dumps({{"tool": "claude", "argv": sys.argv[1:]}}) + "\\n")
+    fh.write(json.dumps({{"tool": "claude", "argv": sys.argv[1:],
+                          "stdin": "" if sys.stdin.isatty() else sys.stdin.read()}}) + "\\n")
 '''
 
 _FAKE_SQLITE = "#!/bin/sh\nexit 0\n"
@@ -116,7 +117,10 @@ class _Tick:
         return [r for r in rows if r["tool"] == tool]
 
     def prompts(self) -> list[str]:
-        return [c["argv"][c["argv"].index("-p") + 1] for c in self.calls("claude")]
+        # planner_tick pipes the prompt on stdin (argv is capped at 128 KiB);
+        # other callers (brief) still pass it after -p.
+        return [c.get("stdin") or c["argv"][c["argv"].index("-p") + 1]
+                for c in self.calls("claude")]
 
     def asked_keep_alive(self) -> bool:
         return any("todo_system.orchestrator.keep_alive" in c["argv"] and "emit-context" in c["argv"]

@@ -352,18 +352,21 @@ WORKER_TIPS_BEFORE="$(_worker_tips)"
 _t0=$(date +%s)
 SID=$(python3 -c 'import uuid;print(uuid.uuid4())' 2>/dev/null || true)
 if [ -n "$SID" ]; then
-  claude -p "$PROMPT" \
+  printf '%s' "$PROMPT" | claude -p \
     --model "$MODEL" --effort high --max-turns 30 \
     --session-id "$SID" \
     --allowed-tools Read Write Edit Glob Grep Bash 2>&1 | tail -40
-  RC=${PIPESTATUS[0]}
+  # The prompt goes in on stdin, not argv: argv is capped at 128 KiB per argument
+  # and an argv overflow killed every planner call 2026-11-27..12-01. claude is
+  # therefore pipe element 1 (printf is 0).
+  RC=${PIPESTATUS[1]}
   $PY -m todo_system.orchestrator.usage_probe record \
     --source planner_tick --dest Worker/_state/planner_usage.jsonl \
     --session-id "$SID" --rc "$RC" \
     --duration-ms $(( ($(date +%s) - _t0) * 1000 )) --model "$MODEL" \
     >/dev/null 2>&1 || true
 else
-  claude -p "$PROMPT" \
+  printf '%s' "$PROMPT" | claude -p \
     --model "$MODEL" --effort high --max-turns 30 \
     --allowed-tools Read Write Edit Glob Grep Bash 2>&1 | tail -40
 fi
