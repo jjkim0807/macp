@@ -108,7 +108,10 @@ GitHub 원격과 `gh`가 있으면 브랜치 대신 풀 리퀘스트 링크가 �
 상태)도 함께 찍습니다.
 
 `macp up`은 포그라운드에서 루프를 계속 돌리며 Claude 구독 사용량에 맞춰 페이스를 조절합니다.
-`macp up --once`는 쌓인 태스크를 바로 처리합니다. `macp up --service`는 루프를 systemd
+`macp up --once`는 쌓인 태스크를 바로 처리합니다. 그 결과 끝에는 사용량 한 줄이 붙습니다.
+루프의 사용량 가드가 읽는 것과 같은 스냅숏을 `~/.claude/.credentials.json`의 로그인으로 읽어
+Claude 로그인의 5시간·주간 사용률과 `macp up`이 새 일을 멈출 페이스 선을 보여 줍니다. 표시만
+하고 `--once`는 이 줄 때문에 기다리지 않으며, 로그인 파일이 없으면 줄을 뺍니다. `macp up --service`는 루프를 systemd
 사용자 유닛 하나로 설치합니다.
 
 워커는 내 사용자 권한으로 도는 헤드리스 에이전트입니다. 먼저 [SECURITY.md](SECURITY.md)를
