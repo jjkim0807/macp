@@ -349,13 +349,18 @@ WORKER_TIPS_BEFORE="$(_worker_tips)"
 # no new parser) into an untracked JSONL (Worker/_state/, git-ignored). Without
 # python3 (no SID) the else branch is the plain call and no probe
 # runs. Recording is best-effort (|| true): a token count never fails the tick.
+#
+# The call's full output is also kept in PLANNER_OUT (untracked, overwritten per
+# call) so the health check below can read the error line; tee sits between
+# claude and the unchanged `tail -40` display, so claude stays pipe element 1.
 _t0=$(date +%s)
+PLANNER_OUT="Worker/_state/planner_last_output.txt"
 SID=$(python3 -c 'import uuid;print(uuid.uuid4())' 2>/dev/null || true)
 if [ -n "$SID" ]; then
   printf '%s' "$PROMPT" | claude -p \
     --model "$MODEL" --effort high --max-turns 30 \
     --session-id "$SID" \
-    --allowed-tools Read Write Edit Glob Grep Bash 2>&1 | tail -40
+    --allowed-tools Read Write Edit Glob Grep Bash 2>&1 | tee "$PLANNER_OUT" | tail -40
   # The prompt goes in on stdin, not argv: argv is capped at 128 KiB per argument
   # and an argv overflow killed every planner call 2026-11-27..12-01. claude is
   # therefore pipe element 1 (printf is 0).
@@ -368,13 +373,30 @@ if [ -n "$SID" ]; then
 else
   printf '%s' "$PROMPT" | claude -p \
     --model "$MODEL" --effort high --max-turns 30 \
-    --allowed-tools Read Write Edit Glob Grep Bash 2>&1 | tail -40
+    --allowed-tools Read Write Edit Glob Grep Bash 2>&1 | tee "$PLANNER_OUT" | tail -40
+  RC=${PIPESTATUS[1]}
 fi
 
 # claude is done — the window where the planner could self-commit is closed, so
 # release the checkout lease NOW (before the post-run bookkeeping below) to unblock
 # the orchestrator's vault branch prep. The EXIT trap is the backstop.
 _release_checkout_lease
+
+# Planner health (todo_system/orchestrator/planner_health.py): keep the claude RC
+# in Worker/_state/planner_health.json and page through the same $KAKAO_SEND as
+# the worker/* post-verify below when calls keep failing (3 in a row) or
+# Worker/planner_state.json last_run stays >24h old across this call — once per
+# 6h, with the last error line. 2026-11-27..12-01 every call died on an argv
+# overflow and only print lines said so. Fail-open: no output = no page.
+HEALTH=$($PY -m todo_system.orchestrator.planner_health record --rc "${RC:-1}" \
+  --output "$PLANNER_OUT" 2>/dev/null)
+_health_status="$(printf '%s\n' "$HEALTH" | sed -n 's/^STATUS=//p' | head -1)"
+[ -n "$_health_status" ] && echo "[planner-tick] health: $_health_status"
+HEALTH_ALERT="$(printf '%s\n' "$HEALTH" | sed -n 's/^ALERT=//p' | head -1)"
+if [ -n "$HEALTH_ALERT" ]; then
+  echo "[planner-tick] ALERT planner unhealthy: $HEALTH_ALERT"
+  bash "$KAKAO_SEND" "$HEALTH_ALERT" >/dev/null 2>&1 || true
+fi
 
 # Post-verify: worker/* tips must be UNCHANGED by the run. Lease + branch pin
 # should guarantee it; if a worker branch gained or moved a commit anyway, alert

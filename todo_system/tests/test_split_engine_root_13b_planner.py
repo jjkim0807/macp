@@ -159,6 +159,8 @@ _ENGINE_MODULES = {
     # tools are unchanged — the ENGINE runs the query, which is why the module
     # shows up in this set at all.
     "todo_system.orchestrator.related_context",
+    # Silent-failure alert (2026-12-01): RC + output after every planner call.
+    "todo_system.orchestrator.planner_health",
 }
 
 # The four the AC names, with their exact installed argv.
