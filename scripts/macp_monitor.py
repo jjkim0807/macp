@@ -74,7 +74,6 @@ LATEST_FILE = STATE_DIR / "latest.json"     # newest report, for `scan --daemon`
 QUEUE = ROOT / "Worker" / "queue.json"
 ASSIGN_DIR = ROOT / "Worker" / "assignments"
 LOG_DIR = ROOT / "logs"
-STALL = ROOT / "Worker" / "stall.json"
 SNAPSHOT = ROOT / "Todo" / "Snapshots" / "latest.json"
 SNAPSHOT_STALE_H = 48                               # latest.json older than this = stuck
 RELEASE_CHANNELS = ROOT / "Worker" / "release_channels.json"   # human-updated release watermark (tracked)
@@ -853,18 +852,6 @@ def check_usage_guard(findings: list) -> None:
             })
 
 
-def check_stall(findings: list) -> None:
-    s = _read_json(STALL)
-    if isinstance(s, dict) and s.get("consecutive_count", 0) >= 3 and not s.get("notified"):
-        findings.append({
-            "fingerprint": "stall:" + ",".join(sorted(s.get("files", []))),
-            "severity": "triage",
-            "title": f"planner stall {s.get('consecutive_count')}회 연속 (동일 파일 재제안)",
-            "evidence": s,
-            "detail": "플래너가 같은 파일 세트를 반복 제안(진전 없음). 루프/막힘 가능성.",
-        })
-
-
 def _reflog_last_epoch(repo_dir: str, branch: str) -> dt.datetime | None:
     """Last-line epoch of `<repo>/.git/logs/refs/heads/<branch>`, as a naive
     local datetime (consistent with `_now()`/`_parse_ts`).
@@ -1034,7 +1021,6 @@ def scan(show_all: bool = False, baseline: bool = False, daemon: bool = False) -
     check_orchestrator_noop(findings, assigns)
     check_usage_guard(findings)
     check_snapshot_staleness(findings)
-    check_stall(findings)
     check_release_freshness(findings)
     check_log_deltas(findings, state, baseline)
     check_log_growth(findings)

@@ -724,15 +724,13 @@ def _default_worktree_parent() -> Path:
 # Live runs execute in a linked git worktree at `<paths.worker_root()>/wt-<slug>`
 # so that a concurrent daemon `restore_main` cannot yank HEAD out from under a
 # running stage. Nothing removes them once the PR merges, so they accumulate —
-# 22 linked worktrees on this host when this was written.
-#
-# The reporter only *reports* candidates. Removal stays a human decision: a worktree
-# can hold the only copy of work that never made it into a commit, and a
-# false positive that merely prints a line costs nothing.
+# 22 linked worktrees on this host when this was written. `reclaim_stale_worktrees`
+# removes them on the todo-sync pass, and only when all four safety conditions
+# hold: a worktree can hold the only copy of work that never made it into a commit.
 
 WORKTREE_PREFIX = "wt-"
-# Detail lines are capped so a 22-candidate host costs 6 log lines per
-# todo-sync pass instead of 22 (same reasoning as the reconcile skip tally).
+# Removals (and so detail lines) are capped so a 22-candidate host costs 6 log
+# lines per todo-sync pass instead of 22 (same reasoning as the reconcile skip tally).
 MAX_STALE_WORKTREE_ACTIONS = 5
 # Bounds how many records are looked at: each one costs up to 4 git subprocesses
 # (`status --porcelain`, `merge-base --is-ancestor`, `merge-tree --write-tree`,
@@ -1641,20 +1639,18 @@ def _removable_candidates(
 ) -> tuple[list[tuple[str, str]], int, int]:
     """Merged + clean `<parent>/wt-*` worktrees as `(path, branch)` pairs.
 
-    The shared detection engine behind both `stale_worktree_actions` (report)
-    and `reclaim_stale_worktrees` (remove). It applies only safety conditions
-    1–2 — the branch's content is already in the base ref (real- or
-    squash-merged, via `_is_contained_in_base`) and the worktree is clean
-    (`_worktree_is_clean`). The two *removal-only* gates (unpushed work, live
-    process) are deliberately the caller's, so the reporter keeps naming exactly
-    what the reclaimer would consider before those gates.
+    The detection engine behind `reclaim_stale_worktrees`. It applies only
+    safety conditions 1–2 — the branch's content is already in the base ref
+    (real- or squash-merged, via `_is_contained_in_base`) and the worktree is
+    clean (`_worktree_is_clean`) — and is read-only. The two *removal-only*
+    gates (unpushed work, live process) are deliberately the caller's.
 
     Bounded in count (`MAX_SCANNED_WORKTREES`) and wall-clock
     (`STALE_WORKTREE_BUDGET_S`); the over-cap / over-budget tallies are returned
     so the caller can declare what it skipped rather than let a truncated scan
     read as "nothing to clean". `parent` must already be resolved.
 
-    Not fail-open on its own — every caller wraps it in `try/except → []`, so a
+    Not fail-open on its own — the caller wraps it in `try/except → []`, so a
     git that breaks (missing binary, timeout, not a repo) surfaces there. The
     budget deadline is anchored on entry, ahead of the two fixed git calls
     below, so a slow `worktree list` / base lookup eats into the same budget.
@@ -1666,7 +1662,6 @@ def _removable_candidates(
     (a superseded, still-unmerged worktree left no log trace at all). It fires
     only after the prefix/parent filter so unrelated worktrees (the main
     checkout, non-`wt-` siblings, out-of-root paths) never flood the tick log.
-    The reporter passes no callback, so its output is unchanged.
     """
     deadline = _monotonic() + STALE_WORKTREE_BUDGET_S
 
@@ -1756,63 +1751,6 @@ def _branch_has_no_unpushed_work(worktree_path: Path) -> bool:
     return counted.returncode == 0 and counted.stdout.strip() == "0"
 
 
-def stale_worktree_actions(repo_root: Path = ROOT,
-                           worktree_parent: Path | None = None) -> list[str]:
-    """Report merged, clean `wt-*` worktrees as removal *candidates*.
-
-    Read-only by construction: this never runs `worktree remove`, `worktree
-    prune`, or `branch -d`, and never touches the queue. The returned strings
-    carry the command for a human to run.
-
-    Scope is worktrees attached to `repo_root` only. A worker task on an
-    external repo puts its `wt-<slug>` on *that* clone, which this repo's
-    `git worktree list` cannot see — those are out of scope here.
-
-    Fail-open: any git failure (missing binary, timeout, not a repo) returns
-    `[]`.
-
-    Bounded in *time* as well as in count: the scan stops once
-    `STALE_WORKTREE_BUDGET_S` is spent, because fail-open catches a git that
-    breaks and not a git that merely crawls. Whatever the two limits skip is
-    declared in the summary rather than dropped, so a truncated run never reads
-    as "nothing to clean".
-    """
-    try:
-        parent = (Path(worktree_parent) if worktree_parent is not None
-                  else _default_worktree_parent()).resolve()
-        candidates, over_cap, over_budget = _removable_candidates(repo_root, parent)
-        paths = [raw_path for raw_path, _branch in candidates]
-
-        actions = [
-            f"정리 후보: {p} (git worktree remove {p})"
-            for p in paths[:MAX_STALE_WORKTREE_ACTIONS]
-        ]
-        overflow = len(paths) - MAX_STALE_WORKTREE_ACTIONS
-        if overflow > 0:
-            actions.append(
-                f"정리 후보 {overflow}개 더 있음 "
-                f"(git worktree list --porcelain으로 확인)"
-            )
-        # One line, counts summed, but the parenthetical names which limit fired:
-        # "the host has more worktrees than we look at" and "we ran out of time"
-        # call for different fixes. The count-cap-only wording is byte-identical
-        # to what it was before the budget existed.
-        unscanned = over_cap + over_budget
-        if unscanned > 0:
-            if over_cap and over_budget:
-                reason = (f"상한 {MAX_SCANNED_WORKTREES}개 + "
-                          f"시간 예산 {STALE_WORKTREE_BUDGET_S}초 초과")
-            elif over_budget:
-                reason = f"시간 예산 {STALE_WORKTREE_BUDGET_S}초 초과"
-            else:
-                reason = f"상한 {MAX_SCANNED_WORKTREES}개"
-            actions.append(f"worktree {unscanned}개는 검사하지 않음 ({reason})")
-        return actions
-    except Exception:
-        # Never raise into the caller.
-        return []
-
-
 def _delete_local_branch(repo_root: Path, branch: str) -> None:
     """Delete the local branch behind a just-removed worktree — best effort.
 
@@ -1836,11 +1774,14 @@ def reclaim_stale_worktrees(repo_root: Path = ROOT,
                             worktree_parent: Path | None = None) -> list[str]:
     """Remove merged, clean `wt-*` worktrees and their local branches.
 
-    The active counterpart to `stale_worktree_actions`: same detection
-    (conditions 1–2 via `_removable_candidates`) plus two removal-only gates, and
-    it actually runs `git worktree remove` + `git branch -d/-D` when — and only
-    when — all four safety conditions hold. Any candidate failing a gate is
-    logged and left completely untouched.
+    Detection (conditions 1–2) is `_removable_candidates`; this adds the two
+    removal-only gates, and runs `git worktree remove` + `git branch -d/-D` when
+    — and only when — all four safety conditions hold. Any candidate failing a
+    gate is logged and left completely untouched.
+
+    Scope is worktrees attached to `repo_root` only. A worker task on an
+    external repo puts its `wt-<slug>` on *that* clone, which this repo's
+    `git worktree list` cannot see — `orchestrator.worktree_sweep` covers those.
 
     All four are required to remove:
       1. content already in the base ref     — `_is_contained_in_base`  (cond 1)
@@ -1848,9 +1789,10 @@ def reclaim_stale_worktrees(repo_root: Path = ROOT,
       3. no unpushed commits                  — `_branch_has_no_unpushed_work`
       4. no live process using the worktree   — `_worktree_process_free`
 
-    Fail-open and count/time-bounded exactly like the reporter — it runs in the
-    todo-sync pass (`scan_queue`), so a git that breaks *or* merely crawls must
-    never stall that pass. `git worktree remove` is deliberately
+    Fail-open and count/time-bounded — it runs in the todo-sync pass
+    (`scan_queue`), so a git that breaks *or* merely crawls must never stall
+    that pass; whatever the two limits skip is declared in one summary line
+    rather than dropped, so a truncated run never reads as "nothing to clean". `git worktree remove` is deliberately
     `--force`-free: if the tree turned dirty between the clean check and here
     (TOCTOU) git aborts the remove and we log a hold rather than destroy the
     change. At most `MAX_STALE_WORKTREE_ACTIONS` are reclaimed per tick (each is
@@ -1870,12 +1812,11 @@ def reclaim_stale_worktrees(repo_root: Path = ROOT,
         # Exclusions first: a `wt-*` dropped on cond 1 (unmerged) or cond 2
         # (dirty) never reaches the gate loop below, so before this it left no
         # trace — the silent [] this run diagnosed (wt-macp-orphan-superseded,
-        # a still-unmerged branch). The reporter passes no callback, so its
-        # byte-identical output (PR #146 contract) is untouched.
+        # a still-unmerged branch).
         actions: list[str] = list(excluded)
         for raw_path, branch in candidates[:MAX_STALE_WORKTREE_ACTIONS]:
             path = Path(raw_path)
-            # Cond 3 then cond 4, both removal-only gates the reporter skips.
+            # Cond 3 then cond 4, the removal-only gates.
             if not _branch_has_no_unpushed_work(path):
                 actions.append(f"정리 보류: {raw_path} (unpushed)")
                 continue
@@ -1896,6 +1837,9 @@ def reclaim_stale_worktrees(repo_root: Path = ROOT,
                 f"정리 후보 {overflow}개 더 있음 "
                 f"(git worktree list --porcelain으로 확인)"
             )
+        # One line, counts summed, but the parenthetical names which limit fired:
+        # "the host has more worktrees than we look at" and "we ran out of time"
+        # call for different fixes.
         unscanned = over_cap + over_budget
         if unscanned > 0:
             if over_cap and over_budget:

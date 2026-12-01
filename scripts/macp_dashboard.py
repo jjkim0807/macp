@@ -137,15 +137,14 @@ def _iso_age(ts: str) -> str:
 _PGREP_RECORD_RE = re.compile(r"^\d+ ")
 
 
-def _vault_stage_markers(vault: Path, runs: Path) -> tuple[str, ...]:
+def _vault_stage_markers(runs: Path) -> tuple[str, ...]:
     """Substrings that tie a stage argv to THIS vault: the orchestrator's absolute
-    run_dir prefix (stages.py run metadata "- run_dir: `<RUNS>/<run-id>`") and the
-    legacy worker.py "- vault_root: `<VAULT>`" line (its run_dir is relative).
+    run_dir prefix (stages.py run metadata "- run_dir: `<RUNS>/<run-id>`").
 
-    The trailing separator / closing backtick keep a sibling vault whose path only
-    adds a suffix (`/x/vault2`) from matching `/x/vault`. The resolved forms are
-    added when they differ, so a symlinked MACP_VAULT_ROOT resolved on one side
-    only still matches.
+    The trailing separator keeps a sibling vault whose path only adds a suffix
+    (`/x/vault2`) from matching `/x/vault`. The resolved form is added when it
+    differs, so a symlinked MACP_VAULT_ROOT resolved on one side only still
+    matches.
     """
     def _resolved(p: Path) -> Path:
         try:
@@ -153,9 +152,7 @@ def _vault_stage_markers(vault: Path, runs: Path) -> tuple[str, ...]:
         except OSError:
             return p
 
-    cands = [f"{runs}{os.sep}", f"vault_root: `{vault}`",
-             f"{_resolved(runs)}{os.sep}", f"vault_root: `{_resolved(vault)}`"]
-    return tuple(dict.fromkeys(cands))
+    return tuple(dict.fromkeys([f"{runs}{os.sep}", f"{_resolved(runs)}{os.sep}"]))
 
 
 def _count_vault_stages(out: str, markers: tuple[str, ...]) -> int:
@@ -191,7 +188,7 @@ def _worker_running() -> list[str]:
     Scoped to this dashboard's VAULT: pgrep sees every `claude -p` on the host, so
     an empty scratch vault read "worker running — 3 claude stage(s)" from other
     vaults' processes (discovery 2026-10-25 smoke 2). A process counts only if its
-    argv carries one of `_vault_stage_markers(VAULT, RUNS)`. Brief runs and model
+    argv carries one of `_vault_stage_markers(RUNS)`. Brief runs and model
     probes (`claude -p ok`) carry no run_dir, so they are deliberately NOT counted —
     the badge means "a worker stage of this vault is running". Counting is per
     process record, not per line (see `_count_vault_stages`).
@@ -205,7 +202,7 @@ def _worker_running() -> list[str]:
                              text=True, timeout=5).stdout
     except Exception:
         return []
-    return ["claude -p"] * _count_vault_stages(out, _vault_stage_markers(VAULT, RUNS))
+    return ["claude -p"] * _count_vault_stages(out, _vault_stage_markers(RUNS))
 
 
 # ---- worker-state derivation (why "idle"?) ---------------------------------

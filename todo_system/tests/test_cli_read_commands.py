@@ -467,3 +467,24 @@ def test_queue_resolves_vault_relative_task_paths_from_any_cwd(
     assert rc == 0
     assert json.loads(out)["queue"][0]["checkout"] == "app"   # md read via the vault
     assert Path.cwd() == elsewhere                            # cwd restored
+
+
+# ---------------------------------------------------------------- worker activity (dashboard)
+
+
+def test_worker_activity_pending_section_names_the_orchestrator(tmp_path, monkeypatch):
+    """`render_dashboard_markdown` renders this block; the v1 `run-next` that once
+    drained `pending` rows is gone, so the heading must not point at it."""
+    import json
+
+    (tmp_path / "Worker").mkdir()
+    (tmp_path / "Worker" / "queue.json").write_text(json.dumps({"runs": [
+        {"slug": "waiting-task", "status": "pending", "run_id": "r1"},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+
+    out = cli.render_worker_activity_markdown()
+
+    assert "### 🟡 대기 중 (오케스트레이터 디스패치 대기)" in out
+    assert "`waiting-task`" in out
+    assert "run-next" not in out
