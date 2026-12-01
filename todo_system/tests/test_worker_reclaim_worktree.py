@@ -1,9 +1,8 @@
 """`reclaim_stale_worktrees` removes merged, clean `wt-*` worktrees — and only those.
 
-The active counterpart to `stale_worktree_actions`. Detection (conds 1–2) is
-shared via `_removable_candidates` and already pinned by
-`test_worker_stale_worktree.py`; this file pins the two *removal-only* gates and
-the removal itself, against a real git repo with a **bare origin** so branches
+Detection (conds 1–2, scope filters, count/time bounds) is `_removable_candidates`,
+pinned by `test_worker_stale_worktree.py`; this file pins the two *removal-only*
+gates, the removal itself, the per-tick cap and the summary lines, against a real git repo with a **bare origin** so branches
 can carry upstreams and `origin/main` is the base ref (the one the production
 sweep judges against).
 
@@ -40,6 +39,7 @@ from todo_system import worker
 from todo_system.tests.test_worker_stale_worktree import (
     _HAS_WRITE_TREE,
     _TIMEOUT,
+    _clock_tripping_on_record,
     _Fixture,
 )
 
@@ -313,6 +313,75 @@ class ReclaimPreservationTest(unittest.TestCase):
         )
 
 
+class ReclaimSummaryTest(unittest.TestCase):
+    """The per-tick cap and the scan limits are declared, never silently dropped."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.fx = _ReclaimFixture(Path(self._tmp.name))
+
+    def test_overflow_is_summarised_and_left_for_next_tick(self):
+        """22 candidates must not mean 22 removals (and log lines) in one tick."""
+        paths = [self.fx.merged_into_origin(f"task-{i}") for i in range(3)]
+
+        with mock.patch.object(worker, "MAX_STALE_WORKTREE_ACTIONS", 2):
+            actions = self.fx.reclaim()
+
+        self.assertEqual(len(actions), 3)
+        for line in actions[:2]:
+            self.assertRegex(line, r"^정리 완료: .+ \(worktree\+branch 제거\)$")
+        self.assertEqual(actions[-1],
+                         "정리 후보 1개 더 있음 (git worktree list --porcelain으로 확인)")
+        self.assertEqual(sum(p.is_dir() for p in paths), 1,
+                         "exactly the overflow worktree must survive this tick")
+
+    def test_count_cap_is_declared(self):
+        """Truncating the scan must say so, or it reads as "nothing to clean"."""
+        path = self.fx.merged_into_origin("clean-task")
+
+        # Record 1 of 2 is the main checkout, so nothing is reclaimed.
+        with mock.patch.object(worker, "MAX_SCANNED_WORKTREES", 1):
+            actions = self.fx.reclaim()
+
+        self.assertEqual(actions, ["worktree 1개는 검사하지 않음 (상한 1개)"])
+        self.assertTrue(path.is_dir(), "an unscanned worktree was removed")
+
+    def test_time_budget_is_declared_and_found_work_still_reclaimed(self):
+        paths = [self.fx.merged_into_origin(s) for s in ("task-a", "task-b", "task-c")]
+
+        # Records are [main checkout, wt-*, wt-*, wt-*]; trip entering record 2.
+        with mock.patch.object(worker, "_monotonic", _clock_tripping_on_record(2)):
+            actions = self.fx.reclaim()
+
+        self.assertEqual(len(actions), 2)
+        self.assertRegex(actions[0], r"^정리 완료: ")
+        self.assertEqual(
+            actions[-1],
+            f"worktree 2개는 검사하지 않음 (시간 예산 {worker.STALE_WORKTREE_BUDGET_S}초 초과)",
+        )
+        self.assertEqual(sum(p.is_dir() for p in paths), 2)
+
+    def test_cap_and_budget_causes_are_summed_in_one_line(self):
+        """Both limits firing stays one line — summed count, both causes named.
+
+        A second line per cause would defeat the reason the cap exists (log
+        volume on the 5-minute tick), and a single cause would misdirect the fix.
+        """
+        for slug in ("task-a", "task-b", "task-c"):
+            self.fx.merged_into_origin(slug)
+
+        with mock.patch.object(worker, "MAX_SCANNED_WORKTREES", 2), \
+                mock.patch.object(worker, "_monotonic", _clock_tripping_on_record(1)):
+            actions = self.fx.reclaim()
+
+        self.assertEqual(
+            actions,
+            [f"worktree 3개는 검사하지 않음 "
+             f"(상한 2개 + 시간 예산 {worker.STALE_WORKTREE_BUDGET_S}초 초과)"],
+        )
+
+
 class ReclaimFailOpenTest(unittest.TestCase):
     """The 5-minute tick must survive a broken git: remove nothing, return []."""
 
@@ -339,6 +408,37 @@ class ReclaimFailOpenTest(unittest.TestCase):
         self.assertTrue(path.is_dir(), "timeout removed a worktree")
         self.assertIn("worker/clean-task", fx.branch_names())
         self.assertIn("wt-clean-task", fx.worktree_names())
+
+    def test_missing_git_binary_removes_nothing(self):
+        fx = _ReclaimFixture(self.tmp)
+        path = fx.merged_into_origin("clean-task")
+        self.assertTrue(fx.is_candidate("clean-task"))   # control
+
+        with mock.patch(
+            "todo_system.worker.subprocess.run",
+            side_effect=FileNotFoundError("git"),
+        ):
+            self.assertEqual(fx.reclaim(), [])
+
+        self.assertTrue(path.is_dir(), "a missing git removed a worktree")
+        self.assertIn("wt-clean-task", fx.worktree_names())
+
+    def test_repo_without_a_base_ref_removes_nothing(self):
+        """No base ref to judge "merged" against — reclaim nothing rather than guess.
+
+        Plain `_Fixture` (no origin), so renaming `main` leaves no base at all.
+        """
+        fx = _Fixture(self.tmp)
+        path = fx.add_worktree("clean-task", fx.merged_branch("clean-task"))
+        # Control: while `main` exists this worktree is a candidate.
+        self.assertEqual(len(fx.candidates()), 1)
+        fx.git("branch", "-m", "main", "trunk")
+
+        self.assertEqual(
+            worker.reclaim_stale_worktrees(repo_root=fx.repo, worktree_parent=fx.worker_root),
+            [],
+        )
+        self.assertTrue(path.is_dir(), "a worktree was removed with no base ref")
 
     def test_non_repo_returns_empty(self):
         self.assertEqual(

@@ -1,35 +1,39 @@
-"""`stale_worktree_actions` reports merged, clean `wt-*` worktrees — and removes nothing.
+"""`_removable_candidates` finds merged, clean `wt-*` worktrees — and removes nothing.
 
 Live runs execute in a linked worktree at `<worker root>/wt-<slug>`; nothing
 cleans them up when the PR merges, so they pile up (22 on the host that
-prompted this). The reporter names the ones that look safe to drop, and stops
-there — removal is a human call, because a worktree can hold the only copy of
-uncommitted work.
+prompted this). `_removable_candidates` is the read-only detection engine
+(safety conditions 1–2, the scope filters and the count/time bounds) behind
+`reclaim_stale_worktrees`, which adds the removal-only gates and does the
+removal; those, the summary lines and the fail-open wrapper are pinned in
+`test_worker_reclaim_worktree.py`. The read-only reporter that used to share
+this engine (`stale_worktree_actions`) had no production caller and was
+deleted; its detection tests moved here, aimed at the engine itself.
 
 Three things these tests exist to stop.
 
 **The vacuous pass.** Worker PRs close with `gh pr merge --squash`, so a merged
 branch's tip is *not* an ancestor of main. A `merge-base --is-ancestor`-only
-implementation passes a test built on a real merge commit while reporting
+implementation passes a test built on a real merge commit while finding
 almost nothing in production — measured on the real vault, signal A alone found
 1 of the 8 actual candidates and `merge-tree --write-tree` found the other 7.
-`test_squash_merged_worktree_is_reported` is the one that fails if signal B is
-dropped.
+`test_squash_merged_worktree_is_a_candidate` is the one that fails if signal B
+is dropped.
 
 **The all-empty pass.** A helper that returned `[]` unconditionally would
-satisfy every "not reported" assertion here. So each exclusion test also plants
-a clean merged worktree as a positive control and asserts *exactly* it comes
-back.
+satisfy every "not a candidate" assertion here. So each exclusion test also
+plants a clean merged worktree as a positive control and asserts *exactly* it
+comes back.
 
 **The over-suppressed scan.** `STALE_WORKTREE_BUDGET_S` stops a scan that would
 otherwise outlast the 5-minute maintenance tick, and a budget that trips too
-early reports nothing while every budget assertion still passes.
+early finds nothing while every budget assertion still passes.
 `test_default_budget_does_not_suppress_a_fast_scan` is the control that fails if
 the deadline fires on an ordinary host.
 
 Everything runs against a throwaway repo whose layout mirrors production —
 the main checkout sits *inside* the worktree parent (`~/Worker/MaestroACP`
-next to `~/Worker/wt-*`), so `test_main_checkout_is_never_reported` exercises
+next to `~/Worker/wt-*`), so `test_main_checkout_is_never_a_candidate` exercises
 the real reason it is excluded: the `wt-` prefix, not its parent directory.
 """
 
@@ -138,14 +142,13 @@ class _Fixture:
                 return path
         raise AssertionError(f"wt-{slug} missing from worktree list")
 
-    def expected_action(self, slug: str) -> str:
-        path = self.reported_path(slug)
-        return f"정리 후보: {path} (git worktree remove {path})"
+    def scan(self, **kwargs) -> tuple[list[tuple[str, str]], int, int]:
+        """The detection engine's raw result: (candidates, over_cap, over_budget)."""
+        return worker._removable_candidates(self.repo, self.worker_root.resolve(), **kwargs)
 
-    def actions(self) -> list[str]:
-        return worker.stale_worktree_actions(
-            repo_root=self.repo, worktree_parent=self.worker_root
-        )
+    def candidates(self) -> list[str]:
+        """Candidate worktree paths, as git reports them."""
+        return [raw_path for raw_path, _branch in self.scan()[0]]
 
 
 class _StepClock:
@@ -171,7 +174,7 @@ class _StepClock:
 def _clock_tripping_on_record(index: int) -> _StepClock:
     """A clock whose budget runs out exactly as record `index` (0-based) is entered.
 
-    `stale_worktree_actions` reads the clock once to anchor the deadline and then
+    `_removable_candidates` reads the clock once to anchor the deadline and then
     once per record on loop entry, so the step size alone decides where the scan
     breaks — the test never has to know how many git subprocesses a record costs.
     Reading n (1-based) is `n * step`; with `step = BUDGET / (index + 0.5)` that
@@ -180,21 +183,24 @@ def _clock_tripping_on_record(index: int) -> _StepClock:
     return _StepClock(worker.STALE_WORKTREE_BUDGET_S / (index + 0.5))
 
 
-class StaleWorktreeReportTest(unittest.TestCase):
+class RemovableCandidatesTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.fx = _Fixture(Path(self._tmp.name))
 
-    def test_merged_clean_worktree_is_reported(self):
-        """Pins the `if_then` string verbatim: name plus the removal command."""
+    def test_merged_clean_worktree_is_a_candidate(self):
+        """Pins the full shape: (path as git reports it, porcelain branch ref)."""
         branch = self.fx.merged_branch("done-task")
         self.fx.add_worktree("done-task", branch)
 
-        self.assertEqual(self.fx.actions(), [self.fx.expected_action("done-task")])
+        self.assertEqual(
+            self.fx.scan(),
+            ([(self.fx.reported_path("done-task"), f"refs/heads/{branch}")], 0, 0),
+        )
 
     @unittest.skipUnless(_HAS_WRITE_TREE, f"git {_GIT_VERSION} has no merge-tree --write-tree")
-    def test_squash_merged_worktree_is_reported(self):
+    def test_squash_merged_worktree_is_a_candidate(self):
         """The case that actually occurs in production, and that signal A misses."""
         branch = self.fx.squashed_branch("squashed-task")
         self.fx.add_worktree("squashed-task", branch)
@@ -207,63 +213,84 @@ class StaleWorktreeReportTest(unittest.TestCase):
         )
         self.assertNotEqual(ancestor.returncode, 0, "premise broken: branch is an ancestor")
 
-        self.assertEqual(self.fx.actions(), [self.fx.expected_action("squashed-task")])
+        self.assertEqual(self.fx.candidates(), [self.fx.reported_path("squashed-task")])
 
-    def test_dirty_worktree_is_not_reported(self):
+    def test_dirty_worktree_is_not_a_candidate(self):
         """Uncommitted work outranks a merged branch — it may be the only copy."""
         self.fx.add_worktree("clean-task", self.fx.merged_branch("clean-task"))
         dirty = self.fx.add_worktree("dirty-task", self.fx.merged_branch("dirty-task"))
         (dirty / "scratch.txt").write_text("unsaved\n", encoding="utf-8")
 
-        self.assertEqual(self.fx.actions(), [self.fx.expected_action("clean-task")])
+        self.assertEqual(self.fx.candidates(), [self.fx.reported_path("clean-task")])
 
-    def test_worktree_with_modified_tracked_file_is_not_reported(self):
+    def test_worktree_with_modified_tracked_file_is_not_a_candidate(self):
         self.fx.add_worktree("clean-task", self.fx.merged_branch("clean-task"))
         modified = self.fx.add_worktree("edited-task", self.fx.merged_branch("edited-task"))
         (modified / "base.txt").write_text("locally edited\n", encoding="utf-8")
 
-        self.assertEqual(self.fx.actions(), [self.fx.expected_action("clean-task")])
+        self.assertEqual(self.fx.candidates(), [self.fx.reported_path("clean-task")])
 
-    def test_unmerged_worktree_is_not_reported(self):
+    def test_unmerged_worktree_is_not_a_candidate(self):
         self.fx.add_worktree("clean-task", self.fx.merged_branch("clean-task"))
         self.fx.add_worktree("wip-task", self.fx.unmerged_branch("wip-task"))
 
-        self.assertEqual(self.fx.actions(), [self.fx.expected_action("clean-task")])
+        self.assertEqual(self.fx.candidates(), [self.fx.reported_path("clean-task")])
 
-    def test_detached_worktree_is_not_reported(self):
+    def test_exclusion_reasons_reach_the_callback(self):
+        """`on_exclude` names cond 2 (`dirty`) and cond 1 (`unmerged`) drops only."""
+        self.fx.add_worktree("clean-task", self.fx.merged_branch("clean-task"))
+        dirty = self.fx.add_worktree("dirty-task", self.fx.merged_branch("dirty-task"))
+        (dirty / "scratch.txt").write_text("unsaved\n", encoding="utf-8")
+        self.fx.add_worktree("wip-task", self.fx.unmerged_branch("wip-task"))
+        sibling = self.fx.worker_root / "scratch-checkout"
+        self.fx.git("worktree", "add", "-q", str(sibling), self.fx.merged_branch("scratch"))
+
+        excluded: list[tuple[str, str]] = []
+        cands, _, _ = self.fx.scan(
+            on_exclude=lambda raw, reason: excluded.append((raw, reason)))
+
+        self.assertEqual([p for p, _b in cands], [self.fx.reported_path("clean-task")])
+        # The main checkout and the non-`wt-` sibling are out of scope, not
+        # exclusions — they must never reach the callback (tick-log flood).
+        self.assertEqual(sorted(excluded), sorted([
+            (self.fx.reported_path("dirty-task"), "dirty"),
+            (self.fx.reported_path("wip-task"), "unmerged"),
+        ]))
+
+    def test_detached_worktree_is_not_a_candidate(self):
         """No branch to judge "merged" against, so it can never be a candidate."""
         self.fx.add_worktree("clean-task", self.fx.merged_branch("clean-task"))
         path = self.fx.worker_root / "wt-detached-task"
         self.fx.git("worktree", "add", "-q", "--detach", str(path), "main")
 
-        self.assertEqual(self.fx.actions(), [self.fx.expected_action("clean-task")])
+        self.assertEqual(self.fx.candidates(), [self.fx.reported_path("clean-task")])
 
-    def test_locked_worktree_is_not_reported(self):
-        """`locked` means a human deliberately pinned it; do not suggest removal."""
+    def test_locked_worktree_is_not_a_candidate(self):
+        """`locked` means a human deliberately pinned it; never a removal candidate."""
         self.fx.add_worktree("clean-task", self.fx.merged_branch("clean-task"))
         locked = self.fx.add_worktree("locked-task", self.fx.merged_branch("locked-task"))
         self.fx.git("worktree", "lock", str(locked))
 
-        self.assertEqual(self.fx.actions(), [self.fx.expected_action("clean-task")])
+        self.assertEqual(self.fx.candidates(), [self.fx.reported_path("clean-task")])
 
-    def test_main_checkout_is_never_reported(self):
+    def test_main_checkout_is_never_a_candidate(self):
         """It sits in the worktree parent too — only the `wt-` prefix excludes it."""
         self.fx.add_worktree("clean-task", self.fx.merged_branch("clean-task"))
 
         self.assertEqual(self.fx.repo.parent, self.fx.worker_root)
-        actions = self.fx.actions()
-        self.assertEqual(actions, [self.fx.expected_action("clean-task")])
-        self.assertNotIn(str(self.fx.repo), " ".join(actions))
+        cands = self.fx.candidates()
+        self.assertEqual(cands, [self.fx.reported_path("clean-task")])
+        self.assertNotIn(str(self.fx.repo), " ".join(cands))
 
-    def test_non_wt_sibling_worktree_is_not_reported(self):
+    def test_non_wt_sibling_worktree_is_not_a_candidate(self):
         """A linked worktree that is not a worker run stays out of scope."""
         self.fx.add_worktree("clean-task", self.fx.merged_branch("clean-task"))
         sibling = self.fx.worker_root / "scratch-checkout"
         self.fx.git("worktree", "add", "-q", str(sibling), self.fx.merged_branch("scratch"))
 
-        self.assertEqual(self.fx.actions(), [self.fx.expected_action("clean-task")])
+        self.assertEqual(self.fx.candidates(), [self.fx.reported_path("clean-task")])
 
-    def test_worktree_outside_the_worker_root_is_not_reported(self):
+    def test_worktree_outside_the_worker_root_is_not_a_candidate(self):
         """Scope is `<worker root>/wt-*`, not "any wt-* anywhere"."""
         self.fx.add_worktree("clean-task", self.fx.merged_branch("clean-task"))
         elsewhere = self.fx.worker_root.parent / "elsewhere" / "wt-stray-task"
@@ -271,36 +298,32 @@ class StaleWorktreeReportTest(unittest.TestCase):
         self.fx.git("worktree", "add", "-q", str(elsewhere),
                     self.fx.merged_branch("stray-task"))
 
-        self.assertEqual(self.fx.actions(), [self.fx.expected_action("clean-task")])
+        self.assertEqual(self.fx.candidates(), [self.fx.reported_path("clean-task")])
 
-    def test_overflow_is_summarised(self):
-        """22 candidates must not mean 22 log lines every 5-minute tick."""
+    def test_every_candidate_is_returned_uncapped(self):
+        """The per-tick removal cap is the caller's; detection names all of them."""
         count = worker.MAX_STALE_WORKTREE_ACTIONS + 2
         for i in range(count):
             self.fx.add_worktree(f"task-{i}", self.fx.merged_branch(f"task-{i}"))
 
-        actions = self.fx.actions()
+        cands, over_cap, over_budget = self.fx.scan()
 
-        self.assertEqual(len(actions), worker.MAX_STALE_WORKTREE_ACTIONS + 1)
-        for line in actions[:worker.MAX_STALE_WORKTREE_ACTIONS]:
-            self.assertRegex(line, r"^정리 후보: .+ \(git worktree remove .+\)$")
         self.assertEqual(
-            actions[-1],
-            "정리 후보 2개 더 있음 (git worktree list --porcelain으로 확인)",
+            sorted(p for p, _b in cands),
+            sorted(self.fx.reported_path(f"task-{i}") for i in range(count)),
         )
+        self.assertEqual((over_cap, over_budget), (0, 0))
 
-    def test_unscanned_worktrees_are_declared_not_silently_dropped(self):
+    def test_unscanned_worktrees_are_counted_not_silently_dropped(self):
         """Truncating the scan must say so, or it reads as "nothing to clean"."""
         self.fx.add_worktree("clean-task", self.fx.merged_branch("clean-task"))
 
+        # Record 1 of 2 is the main checkout, so nothing is found — but the
+        # skipped worktree is still counted.
         with mock.patch.object(worker, "MAX_SCANNED_WORKTREES", 1):
-            actions = self.fx.actions()
+            self.assertEqual(self.fx.scan(), ([], 1, 0))
 
-        # Record 1 of 2 is the main checkout, so nothing is reported — but the
-        # skipped worktree is still announced.
-        self.assertEqual(actions, ["worktree 1개는 검사하지 않음 (상한 1개)"])
-
-    def test_time_budget_breaks_scan_and_is_declared(self):
+    def test_time_budget_breaks_scan_and_is_counted(self):
         """The count cap bounds records, not seconds; this bounds seconds.
 
         50 records x 4 git subprocesses x the 10s per-call timeout is ~33
@@ -310,33 +333,29 @@ class StaleWorktreeReportTest(unittest.TestCase):
         """
         for slug in ("task-a", "task-b", "task-c"):
             self.fx.add_worktree(slug, self.fx.merged_branch(slug))
-        expected = {self.fx.expected_action(s) for s in ("task-a", "task-b", "task-c")}
+        expected = {self.fx.reported_path(s) for s in ("task-a", "task-b", "task-c")}
 
-        # Control: on a real clock this same fixture reports all three, so the
+        # Control: on a real clock this same fixture finds all three, so the
         # single candidate below is the break, not a fixture that found nothing.
-        self.assertEqual(set(self.fx.actions()), expected)
+        self.assertEqual(set(self.fx.candidates()), expected)
 
         # Records are [main checkout, wt-*, wt-*, wt-*]; trip entering record 2,
         # i.e. after exactly one candidate has been confirmed.
         with mock.patch.object(worker, "_monotonic", _clock_tripping_on_record(2)):
-            actions = self.fx.actions()
+            cands, over_cap, over_budget = self.fx.scan()
 
-        # Work already done survives the break — a truncated report still names
-        # what it found, and it is the *rest* that gets declared unscanned.
-        self.assertEqual(len(actions), 2)
-        self.assertIn(actions[0], expected)
-        self.assertEqual(
-            actions[-1],
-            f"worktree 2개는 검사하지 않음 (시간 예산 {worker.STALE_WORKTREE_BUDGET_S}초 초과)",
-        )
-        self.assertNotIn("상한", actions[-1], "count cap did not fire; do not blame it")
+        # Work already done survives the break — a truncated scan still names
+        # what it found, and it is the *rest* that gets counted as unscanned.
+        self.assertEqual(len(cands), 1)
+        self.assertIn(cands[0][0], expected)
+        self.assertEqual(over_budget, 2)
+        self.assertEqual(over_cap, 0, "count cap did not fire; do not blame it")
 
-    def test_cap_and_budget_causes_are_summed_in_one_line(self):
-        """Both limits firing stays one line — summed count, both causes named.
+    def test_cap_and_budget_are_counted_separately(self):
+        """Both limits firing are tallied apart, so the caller can name both causes.
 
-        A second line per cause would defeat the reason the cap exists (log
-        volume on the 5-minute tick), and a single cause would misdirect the fix:
-        raising `MAX_SCANNED_WORKTREES` does nothing about a budget overrun.
+        Raising `MAX_SCANNED_WORKTREES` does nothing about a budget overrun, so
+        one merged count would misdirect the fix.
         """
         for slug in ("task-a", "task-b", "task-c"):
             self.fx.add_worktree(slug, self.fx.merged_branch(slug))
@@ -345,35 +364,44 @@ class StaleWorktreeReportTest(unittest.TestCase):
         # of the scanned slice left untouched.
         with mock.patch.object(worker, "MAX_SCANNED_WORKTREES", 2), \
                 mock.patch.object(worker, "_monotonic", _clock_tripping_on_record(1)):
-            actions = self.fx.actions()
-
-        self.assertEqual(
-            actions,
-            [f"worktree 3개는 검사하지 않음 "
-             f"(상한 2개 + 시간 예산 {worker.STALE_WORKTREE_BUDGET_S}초 초과)"],
-        )
-        self.assertEqual(len([a for a in actions if "검사하지 않음" in a]), 1)
+            self.assertEqual(self.fx.scan(), ([], 2, 1))
 
     def test_default_budget_does_not_suppress_a_fast_scan(self):
         """Over-suppression control: an ordinary scan finishes inside the budget.
 
         Without this, a deadline of 0 — or one anchored at the wrong moment —
-        would pass every assertion above while reporting nothing in production.
+        would pass every assertion above while finding nothing in production.
         """
         self.fx.add_worktree("task-a", self.fx.merged_branch("task-a"))
         self.fx.add_worktree("task-b", self.fx.merged_branch("task-b"))
 
-        actions = self.fx.actions()  # real clock, unpatched constants
+        cands, over_cap, over_budget = self.fx.scan()  # real clock, unpatched constants
 
-        self.assertNotIn("검사하지 않음", "\n".join(actions))
+        self.assertEqual((over_cap, over_budget), (0, 0))
         self.assertEqual(
-            sorted(actions),
-            sorted([self.fx.expected_action("task-a"), self.fx.expected_action("task-b")]),
+            sorted(p for p, _b in cands),
+            sorted([self.fx.reported_path("task-a"), self.fx.reported_path("task-b")]),
         )
+
+    def test_non_repo_is_no_candidates(self):
+        not_repo = Path(self._tmp.name) / "not-a-repo"
+        not_repo.mkdir()
+        self.assertEqual(worker._removable_candidates(not_repo, not_repo.resolve()),
+                         ([], 0, 0))
+
+    def test_repo_without_a_main_branch_is_no_candidates(self):
+        """No base ref to judge against — find nothing rather than guess."""
+        self.fx.add_worktree("clean-task", self.fx.merged_branch("clean-task"))
+        # Control: the same fixture has a candidate while `main` exists.
+        self.assertEqual(len(self.fx.candidates()), 1)
+        self.fx.git("branch", "-m", "main", "trunk")
+
+        self.assertEqual(self.fx.scan(), ([], 0, 0))
 
 
 class ReadOnlyGuaranteeTest(unittest.TestCase):
-    """The acceptance criterion is explicitly "reports, does not remove"."""
+    """Detection never mutates — every removal must pass the reclaimer's gates,
+    and the reclaim tests call detection as a side-effect-free premise check."""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -392,7 +420,7 @@ class ReadOnlyGuaranteeTest(unittest.TestCase):
             return real_run(cmd, *args, **kwargs)
 
         with mock.patch("todo_system.worker.subprocess.run", side_effect=spy):
-            self.fx.actions()
+            self.fx.scan()
 
         self.assertTrue(issued, "helper issued no git commands at all")
         # `merge-tree --write-tree` writes unreachable objects and no ref, index
@@ -407,62 +435,14 @@ class ReadOnlyGuaranteeTest(unittest.TestCase):
             self.assertNotIn("-D", cmd, f"mutating command issued: {cmd}")
         self.assertEqual([c for c in issued if c[3] == "worktree"][0][4], "list")
 
-    def test_every_worktree_survives_the_report(self):
+    def test_every_worktree_survives_detection(self):
         clean = self.fx.add_worktree("clean-task", self.fx.merged_branch("clean-task"))
         before = self.fx.git("worktree", "list", "--porcelain").stdout
 
-        self.assertEqual(self.fx.actions(), [self.fx.expected_action("clean-task")])
+        self.assertEqual(self.fx.candidates(), [self.fx.reported_path("clean-task")])
 
-        self.assertTrue(clean.is_dir(), "a reported worktree was removed")
+        self.assertTrue(clean.is_dir(), "a detected worktree was removed")
         self.assertEqual(self.fx.git("worktree", "list", "--porcelain").stdout, before)
-
-
-class FailOpenTest(unittest.TestCase):
-    """The caller must survive a broken git."""
-
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.tmp = Path(self._tmp.name)
-
-    def test_non_repo_returns_empty(self):
-        self.assertEqual(
-            worker.stale_worktree_actions(
-                repo_root=self.tmp, worktree_parent=self.tmp / "worker"
-            ),
-            [],
-        )
-
-    def test_timeout_returns_empty(self):
-        fx = _Fixture(self.tmp)
-        fx.add_worktree("clean-task", fx.merged_branch("clean-task"))
-        # Control: this same fixture reports a candidate when git behaves, so
-        # the [] below is the timeout being swallowed, not an empty fixture.
-        self.assertEqual(len(fx.actions()), 1)
-
-        with mock.patch(
-            "todo_system.worker.subprocess.run",
-            side_effect=subprocess.TimeoutExpired(cmd="git", timeout=1),
-        ):
-            self.assertEqual(fx.actions(), [])
-
-    def test_missing_git_binary_returns_empty(self):
-        fx = _Fixture(self.tmp)
-        fx.add_worktree("clean-task", fx.merged_branch("clean-task"))
-
-        with mock.patch(
-            "todo_system.worker.subprocess.run",
-            side_effect=FileNotFoundError("git"),
-        ):
-            self.assertEqual(fx.actions(), [])
-
-    def test_repo_without_a_main_branch_returns_empty(self):
-        """No base ref to judge against — report nothing rather than guess."""
-        fx = _Fixture(self.tmp)
-        fx.add_worktree("clean-task", fx.merged_branch("clean-task"))
-        fx.git("branch", "-m", "main", "trunk")
-
-        self.assertEqual(fx.actions(), [])
 
 
 class PorcelainParserTest(unittest.TestCase):
