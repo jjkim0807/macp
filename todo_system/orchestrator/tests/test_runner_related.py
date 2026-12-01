@@ -23,6 +23,7 @@ here writes to the real `Worker/runs/`.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import shutil
 import subprocess
 import tempfile
@@ -36,7 +37,7 @@ from todo_system.orchestrator import related_context as rc
 from todo_system.orchestrator import repos, stages
 from todo_system.orchestrator import runner as runner_mod
 from todo_system.orchestrator.registry import Agent
-from todo_system.orchestrator.runner import StagedExecutor
+from todo_system.orchestrator.runner import ExecOutcome, StagedExecutor
 
 SLUG = "sample-task-alpha"
 SUMMARY = "샘플 태스크 A의 제목"
@@ -62,6 +63,16 @@ def _item(slug: str = RELATED_SLUG, *, vector: float = 0.0) -> gm.RelatedItem:
         edge_type="depends_on",
         hops=1,
     )
+
+
+def _without_run_id(out: ExecOutcome) -> ExecOutcome:
+    """`out` with the run_id dropped from `payload["run_dir"]` (kept: its parent
+    and the `-<slug>` suffix): the run_id is a to-the-second wall-clock stamp,
+    so two runs straddling a second boundary differ there and nowhere else."""
+    run_dir = Path(out.payload["run_dir"])
+    assert run_dir.name.endswith(f"-{SLUG}"), run_dir
+    payload = dict(out.payload, run_dir=str(run_dir.parent / f"<run_id>-{SLUG}"))
+    return dataclasses.replace(out, payload=payload)
 
 
 def _prepared(rc_code: int = 0) -> subprocess.CompletedProcess:
@@ -163,7 +174,8 @@ class RunnerRelatedTest(unittest.TestCase):
         with mock.patch.object(rc, "related_items", _boom):
             out, _lines = self._run()
 
-        self.assertEqual(out, baseline)
+        self.assertEqual(Path(out.payload["run_dir"]), self._run_dir())
+        self.assertEqual(_without_run_id(out), _without_run_id(baseline))
         self.assertFalse((self._run_dir() / rc.RELATED_FILENAME).exists())
 
     def test_a_raising_writer_also_costs_only_the_file(self):

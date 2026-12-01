@@ -316,10 +316,15 @@ class TickRerouteTest(_Base):
 
     def test_accept_timeout_reroutes_to_default(self):
         row = self._dispatch_remote()
-        res = _tick(self.orch, [self.heavy_task()], now=dt.datetime.now().timestamp() + 599)
+        # One reference instant: the dispatch time the sweep itself measures
+        # from (`updated_ts`, truncated to the second). A fresh `now()` here
+        # would drift past it whenever a second boundary fell after the dispatch.
+        t0 = dt.datetime.fromisoformat(row.updated_ts).timestamp()
+        res = _tick(self.orch, [self.heavy_task()], now=t0 + 599)
         self.assertEqual(res["rerouted"], [])
         self.assertEqual(self.ledger.load("app-build").agent_id, REMOTE)
-        res = _tick(self.orch, [self.heavy_task()], now=dt.datetime.now().timestamp() + 601)
+        self.assertEqual(self.ledger.load("app-build").updated_ts, row.updated_ts)
+        res = _tick(self.orch, [self.heavy_task()], now=t0 + 601)
         self.assertEqual([a.task_id for a in res["rerouted"]], ["app-build"])
         self.assertEqual(res["dispatched"], [])          # same tick: row is busy
         self._assert_rerouted(row, "accept-timeout")
