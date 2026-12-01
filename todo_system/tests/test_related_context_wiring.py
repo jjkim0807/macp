@@ -76,7 +76,9 @@ def _allowed_tools_lines(script: str) -> list[str]:
 
 
 @pytest.mark.parametrize("script,line,count", [
-    (_PLANNER, "--allowed-tools Read Write Edit Glob Grep Bash 2>&1 | tail -40", 2),
+    # `tee "$PLANNER_OUT"` (2026-12-01, planner_health) keeps the call's output
+    # for the silent-failure alert; the whitelist itself is unchanged.
+    (_PLANNER, '--allowed-tools Read Write Edit Glob Grep Bash 2>&1 | tee "$PLANNER_OUT" | tail -40', 2),
     (_BRIEF, '--allowed-tools "Read" "Write" "Edit" "Bash(git log:*)" '
              '"Bash(git diff:*)" "Bash(git status:*)" \\', 2),
 ])
