@@ -746,7 +746,7 @@ def render_worker_activity_markdown() -> str:
         out.append("\n")
 
     if pending:
-        out.append("### 🟡 대기 중 (다음 run-next에서 처리)\n\n")
+        out.append("### 🟡 대기 중 (오케스트레이터 디스패치 대기)\n\n")
         out.extend(_fmt(e) for e in pending)
         out.append("\n")
 
