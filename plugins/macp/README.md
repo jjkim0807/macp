@@ -5,8 +5,10 @@ Type the [macp](../../README.md) commands as slash commands in any Claude Code s
 | Slash command | Runs |
 |---|---|
 | `/macp init` | `macp init`: makes the vault under `~/.macp`; the repository is registered by its first `macp add` |
+| `/macp add` | `macp add`: reads the repository (read-only) and lists a few small tasks, each with the `file:line` it is based on. A slash command cannot type numbers back, so the list ends with the pick hint |
+| `/macp add 2` | `macp add 2`: turns proposal 2 into a validated task, with no model call |
 | `/macp add "<one sentence>"` | `macp add "<one sentence>"`: turns the sentence into a validated task |
-| `/macp up --once` | `macp up --once`: one pass, dispatch → worker → result |
+| `/macp up --once` | `macp up --once`: runs what is queued until it is done — dispatch → worker → result with its conditions and checks |
 | `/macp status` | `macp status`: the vault, this repository, the login, and each task's state |
 
 `/macp up`, `/macp up --service`, `/macp dashboard` and `/macp memory …` pass through the

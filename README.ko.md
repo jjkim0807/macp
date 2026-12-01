@@ -47,8 +47,10 @@ macp는 **특정 코딩 에이전트에 묶이지 않는 운영 계층**을 지�
 
 ## 5분 체험
 
-실제 Claude Code 워커가 내 저장소에서 작은 태스크 하나를 끝내고 풀 리퀘스트를 남깁니다.
-저장소에 GitHub 원격이 없으면 로컬 브랜치를 남깁니다. 머지는 하지 않습니다.
+macp가 내 저장소를 읽고 작은 할 일 몇 개를 제안합니다. 하나를 고르면 실제 Claude Code
+워커가 그것을 끝내고 풀 리퀘스트를 남깁니다. 저장소에 GitHub 원격이 없으면 로컬 브랜치를
+남깁니다. 결과에는 일하기 전에 적어 둔 완료 조건과 그것을 어떻게 확인했는지가 함께 실립니다.
+고르기 전에는 아무것도 바꾸지 않고, 머지는 하지 않습니다.
 
 Linux 또는 macOS, Python ≥ 3.12, [`uv`](https://docs.astral.sh/uv/), `git`, 그리고
 로그인된 [Claude Code](https://code.claude.com) CLI가 필요합니다. 저장소 원격이 GitHub이면
@@ -61,29 +63,57 @@ Linux 또는 macOS, Python ≥ 3.12, [`uv`](https://docs.astral.sh/uv/), `git`, 
 그다음 내 git 저장소 안에서:
 
 ```bash
-macp init                                   # ~/.macp/vault 를 만든다. 저장소는 그대로
-macp add "README에 설치 방법 절을 추가"
-macp up --once                              # 디스패치 → 워커 → 결과, 그리고 종료
+macp init          # ~/.macp/vault 를 만든다. 저장소는 그대로
+macp add           # 저장소를 읽고 작은 할 일 몇 개를 제안한다. 번호로 고른다
+macp up --once     # 고른 것을 돌리고 결과를 근거와 함께 보여 준 뒤 끝낸다
 ```
 
 - `macp init`은 `~/.macp/` 아래에 볼트(태스크·실행 기록·메모리)를 만들고 Claude Code가
   응답하는지 확인합니다. 설정할 환경변수도, 따로 만들 볼트 저장소도 없습니다. 저장소에는
   아무것도 쓰지 않습니다.
-- `macp add`는 문장을 검증된 태스크 파일로 바꿉니다. frontmatter를 손으로 쓰지 않습니다.
-  저장소의 첫 태스크를 만들 때 이 저장소를 관리 대상으로 표시합니다: 저장소의 `.macp/`
-  (그리고 `CLAUDE.md`·`AGENTS.md`)만 바꾸고 아무것도 커밋하지 않습니다. 이 변경을 커밋하면
-  워커가 프로젝트 메모리도 읽습니다. 커밋하지 않아도 다음 `macp add`는 '커밋하지 않은 변경'
-  안내만 찍고 진행합니다.
+- 문장 없이 친 `macp add`는 저장소를 읽고 작은 할 일을 몇 개(많아야 다섯) 작은 것부터
+  제안합니다. 항목마다 근거가 된 `파일:줄`이 붙습니다. 읽는 것은 워커가 볼 것과 같습니다 —
+  `~/.macp/work` 아래 워커 자신의 클론에 있는 기본 브랜치의 커밋된 끝을, 읽기 전용 도구로,
+  모델 호출 한 번에 읽습니다. 고르기 전에는 아무것도 바뀌지 않고 태스크도 생기지 않습니다.
+  목록 아래에서 번호를 치거나 `macp add 2`처럼 고릅니다(입력을 받을 수 없는 곳 — 스크립트,
+  Claude Code 플러그인 — 에서는 목록 끝에 그 안내가 나옵니다). 처음에는 하나만 골라 보세요.
+  파일을 한 번 읽는 것이지 테스트를 돌려 보거나 24시간 운영의 플래너를 돌리는 것이 아니라서,
+  제안의 질은 파일에 보이는 만큼입니다.
+- 직접 맡기려면 한 문장으로 줍니다: `macp add "README에 설치 방법 절을 추가"`.
+- 어느 쪽이든 태스크는 검증된 태스크 파일이 됩니다. frontmatter를 손으로 쓰지 않고, 고르기는
+  모델을 더 부르지 않습니다. 저장소의 첫 태스크를 만들 때 이 저장소를 관리 대상으로
+  표시합니다: 저장소의 `.macp/`(그리고 `CLAUDE.md`·`AGENTS.md`)만 바꾸고 아무것도 커밋하지
+  않습니다. 이 변경을 커밋하면 워커가 프로젝트 메모리도 읽습니다. 커밋하지 않아도 다음
+  `macp add`는 '커밋하지 않은 변경' 안내만 찍고 진행합니다.
   워커는 커밋된 것만 봅니다. 원격이 있는 저장소라면 push된 것만 봅니다.
-- `macp up --once`는 24시간 운영과 같은 오케스트레이터와 러너를 한 번 돌립니다. 워커는
-  `~/.macp/work` 아래 자기 클론에서 `worker/<slug>` 브랜치로 일합니다. 내 체크아웃은
-  건드리지 않습니다.
+- `macp up --once`는 24시간 운영과 같은 오케스트레이터와 러너를, 쌓아 둔 것이 모두 끝날
+  때까지 돌리고 끝납니다. 여러 개를 골랐으면 차례로 돕니다. 워커는 자기 클론에서
+  `worker/<slug>` 브랜치로 일합니다. 내 체크아웃은 건드리지 않습니다.
 
-도는 동안에는 워커가 무엇을 하는지, 끝나면 무엇이 바뀌었고 다음에 무엇을 치면 되는지
-보여 줍니다. GitHub 원격이 없는 저장소라면 이렇게 나옵니다(볼트의 `.macp/config.toml`에
-`language = "ko"`를 두거나 `MACP_LANGUAGE=ko`일 때; 기본은 영어):
+GitHub 원격이 없는 저장소라면 이렇게 나옵니다(볼트의 `.macp/config.toml`에
+`language = "ko"`를 두거나 `MACP_LANGUAGE=ko`일 때; 기본은 영어. 저장소와 숫자는 지어낸
+것입니다):
 
 ```text
+$ macp add
+리포를 읽고 작은 할 일을 찾는 중… (읽기만 하고 아무것도 바꾸지 않아요)
+이 리포에서 찾은 작은 할 일 — 아직 아무것도 바꾸지 않았어요
+  1. README에 설치 방법 절 추가 — quick · 약 10m · README.md
+     근거: README.md:1 — 제목만 있고 설치 방법이 없다
+     이유: 처음 온 사람이 설치 방법을 짐작해야 한다
+  2. main()이 이름 인자를 받게 — quick · 약 15m · src/app.py, tests/test_app.py
+     근거: src/app.py:2 — "TODO: accept a name argument"
+     이유: 인사말이 고정돼 있다
+  모델 호출: 24.3초
+고를 번호 (여러 개는 띄어 쓰기, 엔터 = 고르지 않음): 1
+첫 태스크라 리포를 등록했어요: /home/you/my-project
+  리포에서 바뀐 파일(커밋하지 않음): .macp/config.toml, .macp/memory/index.md, AGENTS.md
+  워커는 커밋된 것만 봐요 — .macp/를 커밋하면 프로젝트 메모리도 함께 읽어요
+태스크 추가: readme-install-section (quick) — README.md에 설치 방법 절이 있다
+  파일: /home/you/.macp/vault/Todo/items/readme-install-section.md
+아직 고르지 않은 제안 1개 — macp add 2
+다음: macp up --once
+
 $ macp up --once
 태스크 1개를 워커에 보냈어요
 워커가 “README에 설치 방법 절 추가” 작업 중… (41초)
@@ -95,11 +125,32 @@ $ macp up --once
   바뀐 파일: 1 file changed, 6 insertions(+)
     README.md | 6 ++++++
   요약: README에 uv tool install 한 줄로 된 설치 절을 추가함
+  완료 조건: 일하기 전에 적어 둔 것 2개
+    · README.md에 "설치" 절이 있다
+    · 그 절에 uv tool install 줄이 있다
+  확인: 스스로 확인 — 워커가 직접 돌림: `grep -n "^## 설치" README.md` → 1 match
+  이 실행: 스테이지 1개
+  걸린 시간: 41초 · 14턴
   다음에 칠 명령:
     git -C /home/you/my-project diff 3f2c1a9 worker/readme-install-section
     git -C /home/you/my-project merge worker/readme-install-section
     macp complete readme-install-section
+
+사용량: 5시간 창 12% · 주간 31% — `macp up`으로 계속 돌리면 페이스 선(5시간 창 64% · 주간 47%)을 넘을 때 새 일을 멈춰요
+아직 고르지 않은 제안 1개 — macp add 2
 ```
+
+결과가 "브랜치가 하나 생겼다"에 더하는 것:
+
+- **완료 조건** — 일을 시작하기 전에 태스크에 적어 둔 조건.
+- **확인** — 누가 확인했는지를 드러내는 말로 적은 확인 방법. 이 예처럼 작은(`quick`) 태스크는
+  워커가 스스로 확인하고, 줄이 그렇게 말합니다. 큰 태스크는 따로 띄운 검증 세션을 거치고,
+  블록이 조건마다 그 판정과 근거를 보여 줍니다(`확인: 독립 검증`). 검증 세션이 걸러 내면
+  통과하지 못했다는 말과 걸린 조건이 나오므로, 실패한 브랜치가 성공처럼 보이지 않습니다.
+- **이 실행** — 스테이지 수와, 런이 기록했으면 걸린 시간과 턴 수.
+- **사용량** — 구독 사용량, 표시만 합니다(다음 문단).
+- **남은 제안** — 고르지 않은 것. 저장소가 아니라 볼트에 남습니다. 나중에 `macp add 2`로
+  고르고, 문장 없는 `macp add`를 다시 치면 저장소를 새로 읽어 목록을 바꿉니다.
 
 GitHub 원격과 `gh`가 있으면 브랜치 대신 풀 리퀘스트 링크가 나오고, 다음 할 일은 그 PR을
 검토하고 머지하는 것입니다. 워커가 실패하거나 물어볼 것이 있으면 그 이유와 런 기록 경로가
@@ -116,8 +167,10 @@ Claude 로그인의 5시간·주간 사용률과 `macp up`이 새 일을 멈출 
 
 워커는 내 사용자 권한으로 도는 헤드리스 에이전트입니다. 먼저 [SECURITY.md](SECURITY.md)를
 읽으세요. [시작하기](docs/getting-started.md)가 각 단계를 설명하고, 수동 루프도 그대로
-안내합니다. `bash scripts/check_engine_isolation.sh`가 이 세 명령을 깨끗한 HOME에서 `claude`
-대역으로 돌립니다. 명령이나 위의 결과가 하나라도 바뀌면 실패합니다.
+안내합니다. `bash scripts/check_engine_isolation.sh`가 이 흐름(`macp init`, `macp add`,
+`macp add 1`, `macp up --once`, `macp status`)을 깨끗한 HOME에서 `claude` 대역으로 돌립니다.
+위의 명령 블록이 바뀌거나, 고르기 전에 저장소가 바뀌거나, 고르기가 모델을 부르거나, 결과
+블록에 브랜치·완료 조건·확인·스테이지 수·남은 제안 중 하나라도 없으면 실패합니다.
 
 이 문서들이 말하는 `macp`는 위 설치 줄로 설치한 명령입니다. 개발 체크아웃의 `scripts/macp`
 래퍼는 다른 프로그램(프로젝트/프로필 CLI)입니다.
@@ -129,8 +182,9 @@ Claude 로그인의 5시간·주간 사용률과 `macp up`이 새 일을 멈출 
     /plugin marketplace add jjkim0807/macp
     /plugin install macp@macp
 
-그다음부터는 모든 세션에서 같은 명령을 슬래시 명령으로 씁니다: `/macp init`,
-`/macp add "<한 문장>"`, `/macp up --once`, `/macp status`. 플러그인에는 자체 코드가
+그다음부터는 모든 세션에서 같은 명령을 슬래시 명령으로 씁니다: `/macp init`, `/macp add`
+(제안 목록을 보여 줍니다 — `/macp add 2`로 고릅니다), `/macp add "<한 문장>"`,
+`/macp up --once`, `/macp status`. 플러그인에는 자체 코드가
 없습니다. 슬래시 명령은 `macp` 명령을 실행하고 그 출력을 보여 주며, `/macp up`은 세션의
 백그라운드에서 실행됩니다. 이 저장소처럼 다른 `/macp` 명령이 이미 있는 곳에서는
 `/macp:macp`로 부르세요. 자세한 내용은 [plugins/macp](plugins/macp/README.md)에 있습니다.
