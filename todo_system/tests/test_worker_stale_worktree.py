@@ -6,9 +6,9 @@ prompted this). `_removable_candidates` is the read-only detection engine
 (safety conditions 1–2, the scope filters and the count/time bounds) behind
 `reclaim_stale_worktrees`, which adds the removal-only gates and does the
 removal; those, the summary lines and the fail-open wrapper are pinned in
-`test_worker_reclaim_worktree.py`. The read-only reporter that used to share
-this engine (`stale_worktree_actions`) had no production caller and was
-deleted; its detection tests moved here, aimed at the engine itself.
+`test_worker_reclaim_worktree.py`. A read-only reporter used to share this
+engine; it had no production caller and was deleted (v1-worker D6 follow-up),
+and its detection tests moved here, aimed at the engine itself.
 
 Three things these tests exist to stop.
 
