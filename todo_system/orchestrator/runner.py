@@ -19,6 +19,7 @@ stdlib-only so this same loop can later run on a bare remote host.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import subprocess
 import threading
@@ -633,6 +634,87 @@ class StagedExecutor(ClaudeCodeExecutor):
                     and vault_pr_rebuild.looks_like_conflict(merge_note))
         except Exception:       # noqa: BLE001
             return False
+
+    @staticmethod
+    def _vault_pr_mergeable(branch: str, repo: str | None = None,
+                            cwd=None) -> str | None:
+        """GitHub's `mergeable` for `branch`'s PR (`"CONFLICTING"`, `"MERGEABLE"`,
+        `"UNKNOWN"`), or None when gh cannot say. Read-only. Never raises."""
+        args = ["gh", "pr", "view", branch, "--json", "mergeable"]
+        if repo:
+            args += ["--repo", repo]
+        try:
+            r = subprocess.run(args, cwd=cwd, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=30)
+            if r.returncode != 0:
+                return None
+            v = (json.loads(r.stdout) or {}).get("mergeable")
+            return str(v).upper() if v else None
+        except Exception:       # noqa: BLE001 — unknown, the caller keeps today's path
+            return None
+
+    def _vault_report_rebuild(self, vault_wt: Path, branch: str, run_dir: Path,
+                              last_stage: str, sink: dict,
+                              progress: ProgressFn) -> tuple[bool, str] | None:
+        """The Report path's half of the delegate rebuild (runner `finally`).
+
+        A vault auto task's Report stage opens the PR and merges it itself; when
+        the vault daemons' commits ride the branch, the merge is refused and the
+        report says `merged: no` with `rebase_conflict: true` (or the PR reads
+        CONFLICTING). Until now the run then closed `done` on a still-open PR
+        (macp-recur-migrate-existing-chains, PR #433, 2026-11-27). Here the same
+        gate (_vault_pr_rebuild_applies) and the same
+        vault_pr_rebuild.rebuild_and_merge as the delegate path run once.
+
+        Returns None when it does not apply (the run's outcome stays as it was),
+        else `(merged, merge_note)`. When not merged it parks through the same
+        sink channel as the delegate path, with vault_pr_rebuild.park_note, so a
+        sync-only conflict is picked up by reconcile_vault_conflicts. Never raises."""
+        try:
+            # The Report stage only: a delegate run has its own rebuild in the
+            # `finally`, and quick self-merges with semantics of its own.
+            if last_stage != "report":
+                return None
+            art = Path(run_dir) / stages.STAGE_ARTIFACT["report"]
+            text = art.read_text(encoding="utf-8", errors="replace") if art.exists() else ""
+            if (not text or stages.parse_report_merged(text) is not False
+                    or stages.parse_verify_verdict(text) == "FAIL"
+                    or stages.parse_report_worker_mode(text) == "review"
+                    or stages.parse_no_op(text)):
+                return None
+            live_wt = self._is_worktree(vault_wt)
+            if not live_wt:
+                return None
+            gh_repo = self._origin_repo_arg(vault_wt)
+            if stages.parse_report_rebase_conflict(text):
+                why = "report: rebase_conflict: true (merge conflict with main)"
+            elif self._vault_pr_mergeable(branch, repo=gh_repo, cwd=vault_wt) == "CONFLICTING":
+                why = "PR mergeable: CONFLICTING (merge conflict with main)"
+            else:
+                return None
+            if stages.gh_pr_state(branch, repo=gh_repo, cwd=vault_wt) == "MERGED":
+                return None         # it landed after all; the artifact is stale
+            if not self._vault_pr_rebuild_applies(None, live_wt, why):
+                return None
+            progress(f"rebuild: report path — {why}")
+            rb = vault_pr_rebuild.rebuild_and_merge(
+                vault_wt, branch, repo=gh_repo, progress=progress)
+            if rb.get("note"):
+                progress(f"rebuild: {rb['note']}")
+            if rb.get("merged"):
+                return True, f" — {rb.get('note') or 'rebuilt and merged'}"
+            pr_url = stages.parse_report_pr_url(text)
+            note = vault_pr_rebuild.park_note(pr_url or branch,
+                                              rb.get("note") or "merge not confirmed")
+            sink["review_required"] = True
+            sink["review_note"] = note
+            return False, f" — {note}"
+        except Exception as e:      # noqa: BLE001 — never alter the run on a bug here
+            try:
+                progress(f"rebuild: report path skipped ({type(e).__name__})")
+            except Exception:       # noqa: BLE001
+                pass
+            return None
 
     @staticmethod
     def _origin_repo_arg(checkout) -> str | None:
@@ -1970,6 +2052,18 @@ class StagedExecutor(ClaudeCodeExecutor):
                     # never reverts the merge or flips the outcome to review.
                     merge_note = self._publish_beta(
                         repo, repo_url, branch, run_dir, payload, msg.task_id, progress)
+            elif auto_merge and not repo_url and vault_wt is not None:
+                # Vault auto task whose Report stage could not merge because the
+                # vault daemons' commits ride the branch (`merged: no` +
+                # `rebase_conflict: true`, or a CONFLICTING PR): the delegate
+                # path's rebuild, run once from here while the worktree still
+                # exists. None = not that case, the run ends as it always did.
+                rebuilt = self._vault_report_rebuild(
+                    vault_wt, branch, run_dir, completed[-1] if completed else "report",
+                    sink, progress)
+                if rebuilt is not None:
+                    landed, merge_note = rebuilt
+                    review = not landed
             # The report's own verdict was never read — only verify's. So a report
             # that said `overall_status: fail` still produced "staged pipeline
             # complete", and the human was pinged to merge a PR the same report
