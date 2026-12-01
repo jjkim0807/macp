@@ -3,8 +3,8 @@
 Design: ``docs/design/lite-mode.md``. Three commands take a newcomer from an
 existing git repository to a branch a real Claude Code worker committed to::
 
-    macp init                     # vault under ~/.macp, register this repository
-    macp add "<one sentence>"     # sentence -> validated task file
+    macp init                     # vault under ~/.macp; the repository is untouched
+    macp add "<one sentence>"     # sentence -> validated task file (registers the repo)
     macp up --once                # dispatch -> worker -> collect, then exit
 
 Everything here is glue around the engine calls the HQ setup already runs —
@@ -312,24 +312,30 @@ def login_check() -> None:
         _say(_t("lite.init.claude_unknown"))
 
 
+def _project_repo(vault: Path) -> Path | None:
+    """The git repository around the cwd, unless it is the vault itself."""
+    repo = repo_root()
+    if repo is not None and repo.resolve() == vault.resolve():
+        return None                                  # the vault is not a project
+    return repo
+
+
 def cmd_init(argv: list[str]) -> int:
+    """Vault and login check only. Nothing is written to the repository: it is
+    registered when its first task is created (:func:`ensure_registered`), so a
+    person who has not handed anything over yet still has a clean checkout
+    (docs/design/lite-first-run.md §5 ②)."""
     argparse.ArgumentParser(prog="macp init", description=_t("lite.help.init")).parse_args(argv)
     vault = bind_vault(resolve_vault())
     created = ensure_vault(vault)
     _say(_t("lite.init.vault_created" if created else "lite.init.vault_exists", path=vault))
-    repo = repo_root()
-    if repo is not None and repo.resolve() == vault.resolve():
-        repo = None                                  # the vault is not a project
+    repo = _project_repo(vault)
     if repo is None:
         _say(_t("lite.init.no_repo"))
+    elif _registered(repo):
+        _say(_t("lite.init.already_registered", repo=repo))
     else:
-        changed = register_repo(repo, vault)
-        if changed:
-            _say(_t("lite.init.registered", repo=repo))
-            _say(_t("lite.init.changed", files=", ".join(changed)))
-            _say(_t("lite.init.commit_hint"))
-        else:
-            _say(_t("lite.init.already_registered", repo=repo))
+        _say(_t("lite.init.repo_untouched", repo=repo))
     login_check()
     if repo is not None:
         _say(_t("lite.init.next"))
@@ -352,6 +358,20 @@ def _registered(repo: Path) -> bool:
     from .macp import config as C
     cfg = C.load_project(repo)
     return bool(cfg and cfg.vault_root)
+
+
+def ensure_registered(repo: Path, vault: Path) -> None:
+    """Register ``repo`` the first time a task is created for it — the files
+    ``macp init`` used to write (:func:`register_repo`), at the moment the person
+    has actually handed something over. A repository that already names a vault
+    is left as it is, so a `MACP_VAULT_ROOT` override never rewrites its marker."""
+    if _registered(repo):
+        return
+    changed = register_repo(repo, vault)
+    _say(_t("lite.add.registered", repo=repo))
+    if changed:
+        _say(_t("lite.add.changed", files=", ".join(changed)))
+        _say(_t("lite.add.commit_hint"))
 
 
 def _check_clone_slot(repo_value: str) -> None:
@@ -586,9 +606,9 @@ def cmd_add(argv: list[str]) -> int:
         _say(_t("lite.add.usage"))
         return 2
     vault = _require_vault()
-    repo = repo_root()
-    if repo is None or not _registered(repo):
-        raise LiteError(_t("lite.add.not_registered"))
+    repo = _project_repo(vault)
+    if repo is None:
+        raise LiteError(_t("lite.add.no_repo"))
     repo_value = repo_spec(repo)
     _check_clone_slot(repo_value)
     _note_unpublished(repo, repo_value)
@@ -598,6 +618,9 @@ def cmd_add(argv: list[str]) -> int:
     fields = check_task(ask_claude(build_add_prompt(sentence, repo)))
     took = time.monotonic() - started
 
+    # A task is about to exist: register now (before rendering, so the task's
+    # "Read first" line names the same files as when `init` registered).
+    ensure_registered(repo, vault)
     items_dir = vault / "Todo" / "items"
     slug = unique_slug(fields["slug"], items_dir)
     text = render_task(fields, slug=slug, repo_value=repo_value, request=sentence,
