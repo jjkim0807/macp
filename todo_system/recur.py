@@ -28,7 +28,14 @@ one line. That is the only moment a round is created:
 What moves in the copy: the slug date and ``not_before`` become the new time,
 and the dates in ``due`` and ``scheduled`` move by the same number of days (a
 ``HH:MM~HH:MM`` block keeps its clock times, hence its length). What one round
-owns alone does not travel: ``completed`` and any external-system link.
+owns alone does not travel: ``completed``, any external-system link, and what an
+engine run stamped on it (``auto_rescoped``, ``is_parent``, ``needs_decision``).
+A round the auto-split turned into a ``worker_mode: off`` bundle is not copied
+at all — the mode it had before is not recorded anywhere — and the tick names it
+on every pass until someone sets its ``worker_mode`` back.
+
+Keys are read the way the engine's line parsers read them, so ``recur : weekly``
+(a space before the colon) repeats exactly as ``cli validate`` says it will.
 
 The time the next round is counted from is the current round's ``not_before``;
 a round without one falls back to its ``scheduled`` date, then the date in its
@@ -86,6 +93,23 @@ _MAX_TAKEN_SLOTS = 400
 # calendar's stamp of when that round was closed, and any link to an external
 # system's issue (a copy must never claim the original round's external identity).
 _ROUND_ONLY_KEYS = ("completed", "external_ref", "external_updated_at")
+
+# What an engine run stamps on one round and a fresh round must not inherit: an
+# auto-split parent's markers (`rescope.flip_parent_to_bundle`) and a parked
+# decision. Each one keeps a task out of dispatch, so a copy carrying them would
+# never run.
+_RUN_STATE_KEYS = ("auto_rescoped", "is_parent", "needs_decision")
+
+_TRUTHY = ("true", "1", "yes", "on")
+
+# Why an auto-split round gets no next round (the tick prints it after the slug).
+_AUTO_SPLIT_SKIP = (
+    "newest round was auto-split (auto_rescoped, worker_mode: off) and the mode it "
+    "had before the split is not recorded — set its worker_mode by hand to continue "
+    "the series")
+
+# The fast check for a `recur` key, spaced (`recur : weekly`) or not.
+_RECUR_KEY_RE = re.compile(r"^recur[ \t]*:", re.M)
 
 
 @dataclass(frozen=True)
@@ -214,15 +238,31 @@ def _frontmatter(text: str) -> tuple[list[str], str] | None:
     return head.split("\n")[1:], body
 
 
+def _key_end(line: str, key: str) -> int | None:
+    """Where the value of the top-level `key` starts on `line` (just past its
+    colon), or None when the line is not that key. Whitespace before the colon
+    is allowed — `recur : weekly` is valid YAML, and the engine's line parsers
+    (`worker.parse_frontmatter`, which `cli validate` uses) strip the key — so
+    this module reads every key the way they do."""
+    if not line.startswith(key):
+        return None
+    rest = len(key)
+    while rest < len(line) and line[rest] in " \t":
+        rest += 1
+    if rest < len(line) and line[rest] == ":":
+        return rest + 1
+    return None
+
+
 def _value(lines: list[str], key: str) -> str | None:
     """A top-level scalar as the line parsers read it — trimmed, surrounding
     quotes stripped, and the last one when the key is written twice. None when
     the key is absent."""
-    prefix = f"{key}:"
     found = None
     for line in lines:
-        if line.startswith(prefix):
-            found = line[len(prefix):].strip().strip('"').strip("'")
+        start = _key_end(line, key)
+        if start is not None:
+            found = line[start:].strip().strip('"').strip("'")
     return found
 
 
@@ -236,14 +276,13 @@ def _replace(lines: list[str], key: str, rendered: str | None) -> list[str]:
     a block list under it, a second definition further down — dropped, so the
     readers that take the last definition see this one. `rendered` None removes
     the key."""
-    prefix = f"{key}:"
     out: list[str] = []
     done = False
     i = 0
     while i < len(lines):
         line = lines[i]
         i += 1
-        if not line.startswith(prefix):
+        if _key_end(line, key) is None:
             out.append(line)
             continue
         if not done and rendered is not None:
@@ -260,10 +299,10 @@ def _shift_date(lines: list[str], key: str, days: int) -> list[str]:
     """Move the first date in the top-level `key:` value by `days`. The rest of
     the line — quotes, a `HH:MM~HH:MM` block — stays as written, and a value
     without a date (`-`, a bare time block) is left alone."""
-    prefix = f"{key}:"
     out: list[str] = []
     for line in lines:
-        m = _DATE_RE.search(line, len(prefix)) if line.startswith(prefix) else None
+        start = _key_end(line, key)
+        m = _DATE_RE.search(line, start) if start is not None else None
         if m:
             try:
                 moved = dt.date.fromisoformat(m.group(0)) + dt.timedelta(days=days)
@@ -328,7 +367,7 @@ def build_next_round(text: str, *, prev_slug: str, new_slug: str,
     lines = _shift_date(lines, "due", shift)
     lines = _shift_date(lines, "scheduled", shift)
     lines = _replace(lines, "updated", today.isoformat())
-    for key in _ROUND_ONLY_KEYS:
+    for key in _ROUND_ONLY_KEYS + _RUN_STATE_KEYS:
         lines = _replace(lines, key, None)
     if _value(lines, "worker_branch") == f"worker/{prev_slug}":
         lines = _replace(lines, "worker_branch", f'"worker/{new_slug}"')
@@ -362,12 +401,22 @@ def _holds_back(path: Path, *, undated: bool) -> bool:
     return not is_closed(_value(lines, "status"))
 
 
+def _auto_split(lines: list[str]) -> bool:
+    """Whether the round is an auto-split bundle: `rescope.flip_parent_to_bundle`
+    set `worker_mode: off` over whatever mode it had and wrote no record of the
+    old one, so a copy has no mode it could be dispatched under."""
+    return (str(_value(lines, "auto_rescoped") or "").strip().lower() in _TRUTHY
+            and str(_value(lines, "worker_mode") or "").strip().lower() == "off")
+
+
 def _next_round(items: Path, series: str, rounds: list[tuple[dt.date, str]],
-                now: dt.datetime) -> Created | None:
-    """Write the round after `series`'s newest one if it is due; None otherwise."""
+                now: dt.datetime,
+                warn: Callable[[str], None] | None = None) -> Created | None:
+    """Write the round after `series`'s newest one if it is due; None otherwise.
+    A due round that cannot be copied is named through `warn`."""
     latest_date, latest = rounds[-1]
     text = (items / f"{latest}.md").read_text(encoding="utf-8")
-    if "\nrecur:" not in text:
+    if _RECUR_KEY_RE.search(text) is None:
         return None                 # the common case: read once, parse nothing
     parsed = _frontmatter(text)
     if parsed is None:
@@ -383,7 +432,13 @@ def _next_round(items: Path, series: str, rounds: list[tuple[dt.date, str]],
     for date, slug in reversed(rounds[:-1]):
         if _holds_back(items / f"{slug}.md", undated=date == dt.date.min):
             return None
-    anchor = (_nb.parse_not_before(not_before)
+    if _auto_split(lines):
+        # Guessing the mode back could dispatch a person's task to a worker, or
+        # park a worker's for good: create nothing and say so on every tick.
+        if warn is not None:
+            warn(f"{latest}: {_AUTO_SPLIT_SKIP}")
+        return None
+    anchor =(_nb.parse_not_before(not_before)
               or _midnight(_leading_date(_value(lines, "scheduled")))
               or _midnight(latest_date if latest_date != dt.date.min else None)
               or _midnight(now.date()))
@@ -439,7 +494,7 @@ def generate_due(items_dir: str | Path, *, now: dt.datetime | None = None,
     for key in sorted(series):
         rounds = sorted(series[key])
         try:
-            made = _next_round(items, key, rounds, now)
+            made = _next_round(items, key, rounds, now, warn)
         except Exception as e:  # noqa: BLE001 — one bad series must not stop the rest
             if warn is not None:
                 warn(f"{rounds[-1][1]}: {type(e).__name__}: {e}")

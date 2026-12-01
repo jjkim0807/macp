@@ -337,6 +337,32 @@ def test_a_file_without_frontmatter_is_refused():
         _build("# no frontmatter\n")
 
 
+def test_run_state_keys_do_not_travel():
+    # What the engine stamps on one round while running it — a split parent's
+    # markers, a parked decision — would keep the copy from ever being dispatched.
+    text = ("---\nstatus: open\nauto_rescoped: true\nis_parent: true\n"
+            "needs_decision: true\nworker_mode: delegate\nrecur: weekly\n---\nbody\n")
+    out = _build(text)
+    for key in ("auto_rescoped", "is_parent", "needs_decision"):
+        assert f"\n{key}:" not in out
+    assert "\nworker_mode: delegate\n" in out
+    assert out.startswith("---\nstatus: open\nworker_mode: delegate\nrecur: weekly\nnot_before: ")
+
+
+def test_keys_written_with_a_space_before_the_colon_are_rewritten_in_place():
+    # Valid YAML, and the line parsers strip the key: `status : done` is a status.
+    text = ('---\nstatus : done\nnot_before : "2026-11-27 10:00"\ndue : 2026-11-29\n'
+            'completed : "2026-11-27 10:40"\nis_parent : true\nrecur : weekly\n---\nbody\n')
+    out = _build(text)
+    fm = W.parse_frontmatter(out)[0]
+    assert fm["status"] == "open"
+    assert fm["not_before"] == "2026-12-04 10:00"
+    assert fm["due"] == "2026-12-06"
+    assert "completed" not in fm and "is_parent" not in fm
+    assert out.count("status") == 1 and out.count("not_before") == 1
+    assert "\nrecur : weekly\n" in out
+
+
 @pytest.mark.parametrize("text", [
     "---\nrecur: weekly fri 09:00\n---\n",
     '---\nstatus: open\nrecur: "every 3d"\n---\n',
@@ -641,3 +667,104 @@ def test_cli_validate_exits_nonzero_on_a_bad_recur(tmp_path, monkeypatch, capsys
 
     assert cli.cmd_validate(cli.build_parser().parse_args(["validate", "weekly-review"])) == 0
     assert "worker contract OK" in capsys.readouterr().out
+
+
+# --- a space before the colon -------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [
+    "---\nrecur : weekly\n---\n",
+    "---\nstatus: open\nrecur\t: every 3d\n---\n",
+    "---\nrecur: daily\nrecur  : weekly\n---\n",             # written twice: the last one
+])
+def test_the_sweep_reads_a_spaced_key_exactly_as_validate_does(text):
+    lines, _body = recur._frontmatter(text)
+    assert recur._value(lines, "recur") == W.parse_frontmatter(text)[0]["recur"]
+
+
+def test_a_longer_key_is_not_read_as_recur():
+    lines, _body = recur._frontmatter("---\nrecurrence : weekly\nrecur_note: x\n---\n")
+    assert recur._value(lines, "recur") is None
+
+
+@pytest.mark.parametrize("spaced", ["recur : weekly", "recur  :  weekly", "recur\t: weekly"])
+def test_a_space_before_the_colon_is_read_the_same_by_validate_and_the_sweep(tmp_path, spaced):
+    """`cli validate` accepted it while the sweep never saw it: the series stopped
+    without a word. Both now read it, so the next round is written."""
+    path = _write(tmp_path, "weekly-audit-20261127", recur_value=None, extra=spaced)
+    assert _levels(tv.validate_file(path), "recur") == []
+    assert W.parse_frontmatter(path.read_text(encoding="utf-8"))[0]["recur"] == "weekly"
+    made = recur.generate_due(tmp_path, now=NOW)
+    assert [c.slug for c in made] == ["weekly-audit-20261204"]
+    text = (tmp_path / "weekly-audit-20261204.md").read_text(encoding="utf-8")
+    assert f"\n{spaced}\n" in text
+    assert '\nnot_before: "2026-12-04 10:00"\n' in text
+
+
+def test_a_spaced_bad_value_is_refused_by_both(tmp_path):
+    path = _write(tmp_path, "weekly-audit-20261127", recur_value=None, extra="recur : monthly")
+    assert _levels(tv.validate_file(path), "recur") == [tv.ERROR]
+    assert recur.generate_due(tmp_path, now=NOW) == []
+
+
+def test_a_spaced_first_round_holds_the_series_back_while_open(tmp_path):
+    _write(tmp_path, "weekly-audit", recur_value=None, extra="recur : weekly", not_before=None)
+    _write(tmp_path, "weekly-audit-20261127")
+    assert recur.generate_due(tmp_path, now=NOW) == []
+
+
+# --- what an engine run left on the newest round ----------------------------------
+
+
+def test_run_state_keys_on_the_newest_round_do_not_reach_the_next(tmp_path):
+    _write(tmp_path, "weekly-audit-20261127",
+           extra="worker_mode: delegate\nauto_rescoped: true\nis_parent: true\nneeds_decision: true")
+    assert [c.slug for c in recur.generate_due(tmp_path, now=NOW)] == ["weekly-audit-20261204"]
+    fm = W.parse_frontmatter((tmp_path / "weekly-audit-20261204.md").read_text(encoding="utf-8"))[0]
+    assert fm["worker_mode"] == "delegate"
+    for key in ("auto_rescoped", "is_parent", "needs_decision"):
+        assert key not in fm
+
+
+def test_an_auto_split_round_is_named_and_creates_nothing(tmp_path):
+    """The split turned the round into a `worker_mode: off` bundle and kept no
+    record of the mode before it. Guessing one could dispatch a person's task, so
+    the series waits, and says why on every tick, until someone sets the mode."""
+    _write(tmp_path, "weekly-audit-20261127",
+           extra="worker_mode: off\nauto_rescoped: true\nis_parent: true")
+    before = _snapshot(tmp_path)
+    warned = []
+    assert recur.generate_due(tmp_path, now=NOW, warn=warned.append) == []
+    assert _snapshot(tmp_path) == before
+    assert len(warned) == 1
+    assert warned[0].startswith("weekly-audit-20261127: ")
+    assert "auto_rescoped" in warned[0] and "worker_mode: off" in warned[0]
+
+    # a person sets the mode back: the next tick continues the series, clean
+    path = tmp_path / "weekly-audit-20261127.md"
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "worker_mode: off", "worker_mode: delegate"), encoding="utf-8")
+    assert [c.slug for c in recur.generate_due(tmp_path, now=NOW, warn=warned.append)] == [
+        "weekly-audit-20261204"]
+    assert len(warned) == 1
+    fm = W.parse_frontmatter((tmp_path / "weekly-audit-20261204.md").read_text(encoding="utf-8"))[0]
+    assert fm["worker_mode"] == "delegate"
+    assert "auto_rescoped" not in fm and "is_parent" not in fm
+
+
+def test_an_auto_split_round_still_deferred_says_nothing(tmp_path):
+    _write(tmp_path, "weekly-audit-20261127", not_before='"2026-11-28 10:00"',
+           extra="worker_mode: off\nauto_rescoped: true")
+    warned = []
+    assert recur.generate_due(tmp_path, now=NOW, warn=warned.append) == []
+    assert warned == []
+
+
+def test_a_worker_mode_off_set_by_hand_is_copied_as_written(tmp_path):
+    _write(tmp_path, "weekly-audit-20261127", extra="worker_mode: off")
+    warned = []
+    assert [c.slug for c in recur.generate_due(tmp_path, now=NOW, warn=warned.append)] == [
+        "weekly-audit-20261204"]
+    assert warned == []
+    text = (tmp_path / "weekly-audit-20261204.md").read_text(encoding="utf-8")
+    assert "\nworker_mode: off\n" in text
