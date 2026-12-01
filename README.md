@@ -86,9 +86,9 @@ Install macp once:
 Then, inside a git repository you own:
 
 ```bash
-macp init                                   # makes ~/.macp/vault; your repository is untouched
-macp add "Add an install section to the README"
-macp up --once                              # dispatch → worker → result, then exit
+macp init          # makes ~/.macp/vault; your repository is untouched
+macp add           # reads the repository and proposes a few small tasks; pick by number
+macp up --once     # runs what you picked, shows the result with its evidence, then exits
 ```
 
 - `macp init` creates your vault (tasks, run records, memory) under `~/.macp/` and

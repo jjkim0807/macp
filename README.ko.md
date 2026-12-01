@@ -61,9 +61,9 @@ Linux 또는 macOS, Python ≥ 3.12, [`uv`](https://docs.astral.sh/uv/), `git`, 
 그다음 내 git 저장소 안에서:
 
 ```bash
-macp init                                   # ~/.macp/vault 를 만든다. 저장소는 그대로
-macp add "README에 설치 방법 절을 추가"
-macp up --once                              # 디스패치 → 워커 → 결과, 그리고 종료
+macp init          # ~/.macp/vault 를 만든다. 저장소는 그대로
+macp add           # 저장소를 읽고 작은 할 일 몇 개를 제안한다. 번호로 고른다
+macp up --once     # 고른 것을 돌리고 결과를 근거와 함께 보여 준 뒤 끝낸다
 ```
 
 - `macp init`은 `~/.macp/` 아래에 볼트(태스크·실행 기록·메모리)를 만들고 Claude Code가
