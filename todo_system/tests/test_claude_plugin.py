@@ -296,6 +296,8 @@ def test_console_script_macp_is_the_entry_point():
 
 @pytest.mark.parametrize("typed", [
     "init",
+    "add",
+    "add 2",
     'add "Add an install section to the README"',
     "add Add an install section to the README",
     "up --once",

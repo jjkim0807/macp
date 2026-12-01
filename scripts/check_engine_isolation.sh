@@ -230,7 +230,7 @@ TRY_FAIL=""
 TRY_STEPS=0
 TRY_EXPECTS=0
 TRY_STEP_TOTAL=8
-TRY_EXPECT_TOTAL=26
+TRY_EXPECT_TOTAL=27
 
 # try_step <n> <fixed|regex|empty|none> <needle> <cmd...>
 # `empty` passes only when the command printed nothing (needle unused); `none`
@@ -361,6 +361,7 @@ pushd "$TRY_REPO" >/dev/null
 try_step 1 fixed "vault created: $TRY_HOME/.macp/vault" \
   uv run --project "$ENGINE_TMP" macp init
 try_check 1 "the repository is untouched after macp init" same "$(repo_porcelain)" ""
+try_check 1 "the next step it names is the README's: macp add" out_has "next: macp add ("
 TRY_REFS_1="$(repo_refs)"
 TRY_MAIN_1="$(git -C "$TRY_REPO" rev-parse -q --verify refs/heads/main || true)"
 

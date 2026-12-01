@@ -5,10 +5,13 @@ and turns into a pull request. Part 1 needs no accounts; part 2 does.
 
 > **The short way.** If you only want to see a worker finish one task in a repository
 > of yours, the README's [Try it in five minutes](../README.md#try-it-in-five-minutes)
-> does it with three commands: `macp init`, `macp add "<one sentence>"`,
-> `macp up --once` (after `uv tool install git+https://github.com/jjkim0807/macp`).
-> They make the vault at `~/.macp/vault`, write and validate the task file, and run one
-> pass of the orchestrator and the runner for you. This guide does the same by hand,
+> does it with three commands: `macp init`, `macp add`, `macp up --once` (after
+> `uv tool install git+https://github.com/jjkim0807/macp`). They make the vault at
+> `~/.macp/vault`, read the repository and propose a few small tasks with the
+> `file:line` each is based on, turn the one you pick into a validated task file (or
+> take your own sentence: `macp add "<one sentence>"`), and run the orchestrator and
+> the runner until it is done, showing the conditions it was held to and how they were
+> checked. This guide does the same by hand,
 > piece by piece, and is the setup to follow for a separate vault repository and the
 > 24/7 units.
 
