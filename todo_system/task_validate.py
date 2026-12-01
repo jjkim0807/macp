@@ -288,6 +288,43 @@ def _check_human_time_block(fm: dict) -> list[Issue]:
     return issues
 
 
+def _check_repo_value(fm: dict) -> list[Issue]:
+    """An open task's `repo:` should be a hosted remote or a real git checkout.
+
+    The runner and `lite` split `repo:` on `stages.is_url_remote` alone: a URL
+    gets a clone and a PR, and *every other string* is read as a local path —
+    "local origin, no PR". A bare name (`repo: my-project`) or a typo'd path
+    therefore never fails; the task just quietly runs without opening a PR.
+    The runtime rule is reused as is (not narrowed) and only the authoring
+    mistake is flagged, as a WARN so dispatch is never blocked.
+    """
+    repo = fm.get("repo")
+    if not isinstance(repo, str) or not repo.strip():
+        return []
+    if str(fm.get("status", "open")).strip().lower() != "open":
+        return []
+    # The runtime's own predicate, not a copy, so this cannot drift from it.
+    # Lazy for the same cycle reason as task_deps above.
+    from .orchestrator.stages import is_url_remote
+
+    value = repo.strip()
+    if is_url_remote(value):
+        return []
+    path = Path(value).expanduser()
+    if path.is_dir() and (path / ".git").exists():
+        return []
+    return [
+        Issue(
+            WARN,
+            "repo",
+            f"{value!r} is neither a hosted remote (`scheme://…` or `git@…`) nor an "
+            "existing git checkout, so the runner treats it as a local path and "
+            "opens no PR — use the clone URL (e.g. `https://github.com/<owner>/<repo>.git`) "
+            "or the checkout's absolute path.",
+        )
+    ]
+
+
 def validate_frontmatter(fm: dict, body: str = "") -> list[Issue]:
     """Check the fields worker.py reads. Order: errors first, then warnings."""
     issues: list[Issue] = []
@@ -424,6 +461,7 @@ def validate_frontmatter(fm: dict, body: str = "") -> list[Issue]:
                 "(예: `src/feature/**`).",
             )
         )
+    issues.extend(_check_repo_value(fm))
 
     tier = fm.get("model_tier")
     if tier is not None:
