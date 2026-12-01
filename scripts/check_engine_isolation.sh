@@ -207,10 +207,11 @@ TRY_OK=1
 TRY_FAIL=""
 TRY_STEPS=0
 TRY_EXPECTS=0
-TRY_STEP_TOTAL=6
-TRY_EXPECT_TOTAL=6
+TRY_STEP_TOTAL=7
+TRY_EXPECT_TOTAL=7
 
-# try_step <n> <fixed|regex|none> <needle> <cmd...>
+# try_step <n> <fixed|regex|empty|none> <needle> <cmd...>
+# `empty` passes only when the command printed nothing (needle unused).
 try_step() {
   local n="$1" kind="$2" needle="$3"
   shift 3
@@ -242,6 +243,14 @@ try_step() {
         TRY_FAIL="step $n: missing /$needle/"
       fi
       ;;
+    empty)
+      if [ -z "$CAP_OUT" ]; then
+        TRY_EXPECTS=$((TRY_EXPECTS + 1))
+      else
+        TRY_OK=0
+        TRY_FAIL="step $n: expected no output"
+      fi
+      ;;
   esac
 }
 
@@ -271,6 +280,10 @@ try_readme_block
 pushd "$TRY_REPO" >/dev/null
 try_step 1 fixed "vault created: $TRY_HOME/.macp/vault" \
   uv run --project "$ENGINE_TMP" macp init
+# Step 1b: `macp init` wrote nothing to the user's repository — it is registered
+# when its first task is created (docs/design/lite-first-run.md §5 ②).
+try_step 1b empty "" \
+  git -C "$TRY_REPO" status --porcelain
 try_step 2 fixed "task added: readme-install-line (quick)" \
   uv run --project "$ENGINE_TMP" macp add "Add an install section to the README"
 # Steps 3-4 read the plain output a newcomer sees (todo_system/lite.py result_block):

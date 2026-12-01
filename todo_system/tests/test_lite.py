@@ -373,14 +373,69 @@ def test_add_failure_is_readable_and_saves_nothing(tmp_path):
     assert r.returncode == 1
     assert "was not a task (JSON)" in r.stderr and "Traceback" not in r.stderr
     assert list((home / ".macp" / "vault" / "Todo" / "items").glob("*.md")) == []
+    # no task was created, so the repository was not registered either
+    assert _git(repo, "status", "--porcelain") == ""
 
 
-def test_add_outside_a_registered_repo_says_init_first(tmp_path):
-    env, _ = _clean_env(tmp_path)
-    repo = _user_repo(tmp_path / "proj")
+def test_add_outside_a_git_repository_is_one_line(tmp_path):
+    env, _ = _clean_env(tmp_path, MACP_LANGUAGE="en")
     assert _macp(["init"], tmp_path, env).returncode == 0       # vault only
-    r = _macp(["add", "x"], repo, env)
-    assert r.returncode == 1 and "`macp init` there first" in r.stderr
+    plain = tmp_path / "not-a-repo"
+    plain.mkdir()
+    r = _macp(["add", "x"], plain, env)
+    assert r.returncode == 1 and "not inside a git repository" in r.stderr
+    assert "Traceback" not in r.stderr
+    assert "add" not in (tmp_path / "fake-claude.log").read_text().split("\n")
+
+
+def test_init_writes_nothing_then_the_first_add_registers_like_init_did(tmp_path, monkeypatch):
+    """docs/design/lite-first-run.md §6 leaf 1: after `macp init` the repository's
+    `git status --porcelain` is empty; the first `macp add "<sentence>"` leaves the
+    same files `macp init` used to (register_repo on a twin repository) and
+    creates the task; a second add and a second init change nothing more."""
+    env, home = _clean_env(tmp_path, MACP_LANGUAGE="en")
+    repo = _user_repo(tmp_path / "proj")
+    vault = home / ".macp" / "vault"
+
+    init = _macp(["init"], repo, env)
+    assert init.returncode == 0, init.stdout + init.stderr
+    assert f"vault created: {vault}" in init.stdout
+    assert "your repository is untouched" in init.stdout
+    assert _git(repo, "status", "--porcelain") == ""
+    assert not (repo / ".macp").exists() and not (repo / "AGENTS.md").exists()
+
+    add = _macp(["add", "Add an install line to the README"], repo, env)
+    assert add.returncode == 0, add.stdout + add.stderr
+    assert "first task here, so the repository is now registered" in add.stdout
+    assert "task added: readme-install-line (quick)" in add.stdout
+    task = vault / "Todo" / "items" / "readme-install-line.md"
+    assert task.is_file()
+    # the task names the context file registration made, exactly as before
+    assert "Read first: AGENTS.md (repository root)." in task.read_text(encoding="utf-8")
+
+    # the same files `macp init` wrote before this change
+    monkeypatch.setenv("HOME", str(home))
+    twin = _user_repo(tmp_path / "twin")
+    lite.register_repo(twin, vault)
+    for rel in lite.WATCHED_REPO_FILES:
+        a, b = repo / rel, twin / rel
+        assert a.is_file() == b.is_file(), rel
+        if a.is_file():
+            assert a.read_text(encoding="utf-8") == b.read_text(encoding="utf-8"), rel
+    dirty = {ln[3:] for ln in _git(repo, "status", "--porcelain").splitlines()}
+    assert dirty == {ln[3:] for ln in _git(twin, "status", "--porcelain").splitlines()}
+    assert dirty == {".macp/", "AGENTS.md"}
+
+    # registered once: neither a second task nor a second init writes again
+    before = {rel: (repo / rel).read_bytes() for rel in lite.WATCHED_REPO_FILES
+              if (repo / rel).is_file()}
+    again = _macp(["add", "Add an install line to the README"], repo, env)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert "now registered" not in again.stdout
+    reinit = _macp(["init"], repo, env)
+    assert reinit.returncode == 0 and f"repository already registered: {repo}" in reinit.stdout
+    assert before == {rel: (repo / rel).read_bytes() for rel in lite.WATCHED_REPO_FILES
+                      if (repo / rel).is_file()}
 
 
 # --- the path test (acceptance criterion 1) ------------------------------------------
@@ -394,13 +449,15 @@ def test_three_commands_take_a_fresh_repo_to_a_worker_branch(tmp_path):
 
     init = _macp(["init"], repo, env)
     assert init.returncode == 0, init.stdout + init.stderr
+    # init: nothing written to the repository (registration waits for a task)
+    assert _git(repo, "status", "--porcelain") == ""
     add = _macp(["add", "README에 설치 한 줄 추가"], repo, env)
     assert add.returncode == 0, add.stdout + add.stderr
     up = _macp(["up", "--once"], repo, env)
     assert up.returncode == 0, up.stdout + up.stderr
 
     vault = home / ".macp" / "vault"
-    # init: the marker points at the vault (no user name: `~`)
+    # add: the marker points at the vault (no user name: `~`)
     assert 'vault_root = "~/.macp/vault"' in (repo / ".macp" / "config.toml").read_text()
     # add: one task file, valid for `cli validate`
     tasks = sorted((vault / "Todo" / "items").glob("*.md"))
@@ -413,7 +470,7 @@ def test_three_commands_take_a_fresh_repo_to_a_worker_branch(tmp_path):
     subjects = _git(repo, "log", "--format=%s", f"main..{branch}")
     assert subjects == f"chore(worker): {slug} — add an install line"
     assert "Install:" in _git(repo, "show", f"{branch}:README.md")
-    # … whose checkout and branch did not move (init's own files are the only change)
+    # … whose checkout and branch did not move (the registration files are the only change)
     assert _git(repo, "branch", "--show-current") == "main"
     dirty = {ln[3:] for ln in _git(repo, "status", "--porcelain").splitlines()}
     assert dirty == {".macp/", "AGENTS.md"}

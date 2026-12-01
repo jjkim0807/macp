@@ -4,7 +4,7 @@ Type the [macp](../../README.md) commands as slash commands in any Claude Code s
 
 | Slash command | Runs |
 |---|---|
-| `/macp init` | `macp init`: makes the vault under `~/.macp`, registers this repository |
+| `/macp init` | `macp init`: makes the vault under `~/.macp`; the repository is registered by its first `macp add` |
 | `/macp add "<one sentence>"` | `macp add "<one sentence>"`: turns the sentence into a validated task |
 | `/macp up --once` | `macp up --once`: one pass, dispatch → worker → result |
 | `/macp status` | `macp status`: the vault, this repository, the login, and each task's state |

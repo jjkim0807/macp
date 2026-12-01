@@ -86,18 +86,19 @@ Install macp once:
 Then, inside a git repository you own:
 
 ```bash
-macp init                                   # makes ~/.macp/vault, registers this repository
+macp init                                   # makes ~/.macp/vault; your repository is untouched
 macp add "Add an install section to the README"
 macp up --once                              # dispatch → worker → result, then exit
 ```
 
 - `macp init` creates your vault (tasks, run records, memory) under `~/.macp/` and
-  marks this repository as managed. There are no environment variables to set and no
-  vault repository to create. It changes `.macp/` (and `CLAUDE.md` / `AGENTS.md`) in
-  your repository and commits nothing. Commit those changes and the worker reads the
-  project memory too; if you don't, `macp add` only prints an "uncommitted changes" note
-  and carries on.
+  checks that Claude Code answers. There are no environment variables to set and no
+  vault repository to create. It writes nothing to your repository.
 - `macp add` turns the sentence into a validated task file. You never edit frontmatter.
+  The first task for a repository also marks it as managed: it changes `.macp/` (and
+  `CLAUDE.md` / `AGENTS.md`) in your repository and commits nothing. Commit those changes
+  and the worker reads the project memory too; if you don't, the next `macp add` only
+  prints an "uncommitted changes" note and carries on.
   The worker sees committed work only — pushed work, when the repository has a remote.
 - `macp up --once` runs one pass of the same orchestrator and runner the 24/7 setup
   uses. The worker works in its own clone under `~/.macp/work`, on the branch
