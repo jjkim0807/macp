@@ -2620,7 +2620,18 @@ def _sync_vault_state_locked(paths: tuple[str, ...], _run) -> int:
         staged = git("diff", "--cached", "--name-only").stdout.strip()
         n = len(staged.splitlines()) if staged else 0
         if n:
-            if git("commit", "-m", f"chore: sync vault state ({n} files)").returncode != 0:
+            commit = git("commit", "-m", f"chore: sync vault state ({n} files)")
+            if commit.returncode != 0:
+                # A hook (the vault's pre-commit guard), identity or a stray
+                # index.lock can refuse the commit. Left staged, this tick's
+                # `add -A` would trip the index guard above on every later
+                # tick and stop the vault syncing — so it is undone like the
+                # two deferrals above: the guard proved the index was at HEAD
+                # before `add -A`, so `reset -q` touches only this tick's
+                # staging, never the disk or a person's.
+                git("reset", "-q")
+                print("vault-sync: commit failed — unstaged this tick's changes, "
+                      f"retrying next tick: {_git_detail(commit)}")
                 return 0
         elif not _ahead_of_origin(git):
             return 0

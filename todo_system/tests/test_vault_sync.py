@@ -468,6 +468,73 @@ class SyncVaultStateTest(unittest.TestCase):
         self.assertEqual(_git(self.repo, "show", f"HEAD:{rel}").stdout, "new\n")
         self.assertEqual(_git(self.repo, "diff", "--cached", "--quiet").returncode, 0)
 
+    # --- commit failure -------------------------------------------------------
+    # The vault carries a pre-commit guard (2026-11-17), and hooks, identity and
+    # a stray index.lock can all fail `git commit`. The commit-failure branch
+    # used to `return 0` with this tick's `add -A` still staged, so every later
+    # tick met "index is not at HEAD — deferring" and the vault stopped syncing.
+
+    def _failing_pre_commit_hook(self):
+        """A hooks dir of this test's own (core.hooksPath, so no host-wide hook
+        config can bypass it) whose pre-commit always exits 1."""
+        hooks = self.repo.parent / f"{self.repo.name}-hooks"
+        hooks.mkdir()
+        self.addCleanup(shutil.rmtree, hooks, True)
+        hook = hooks / "pre-commit"
+        hook.write_text("#!/bin/sh\necho 'pre-commit: blocked by test hook' >&2\nexit 1\n",
+                        encoding="utf-8")
+        hook.chmod(0o755)
+        _git(self.repo, "config", "core.hooksPath", str(hooks))
+        return hook
+
+    def test_a_failed_commit_leaves_nothing_staged(self):
+        hook = self._failing_pre_commit_hook()
+        p = self._write("Worker/assignments/t.json", '{"a": 1}\n')
+        before = p.read_bytes()
+        head = _git(self.repo, "rev-parse", "HEAD").stdout
+
+        n, out = self._sync_out()
+
+        self.assertEqual(n, 0)
+        self.assertEqual(_git(self.repo, "rev-parse", "HEAD").stdout, head)
+        # the index is back at HEAD, so the next tick's index guard passes
+        self.assertEqual(_git(self.repo, "diff", "--cached", "--quiet").returncode, 0)
+        line = [ln for ln in out.splitlines() if ln.startswith("vault-sync: commit failed")]
+        self.assertEqual(len(line), 1, out)
+        self.assertIn("pre-commit: blocked by test hook", line[0])
+        # the disk is untouched, byte for byte
+        self.assertEqual(p.read_bytes(), before)
+        self.assertTrue(hook.exists())
+
+    def test_the_change_syncs_once_the_commit_can_succeed(self):
+        hook = self._failing_pre_commit_hook()
+        self._write("Worker/assignments/t.json")
+        self.assertEqual(self._sync_out()[0], 0)          # commit refused
+
+        hook.unlink()                                      # whatever blocked it is fixed
+        n, out = self._sync_out()
+
+        self.assertEqual(n, 1)
+        self.assertNotIn("index is not at HEAD", out)
+        self.assertEqual(_git(self.repo, "log", "-1", "--format=%s").stdout.strip(),
+                         "chore: sync vault state (1 files)")
+        self.assertIn("Worker/assignments/t.json",
+                      _git(self.remote, "ls-tree", "-r", "--name-only", "main").stdout)
+
+    def test_a_persons_staging_is_still_deferred_and_kept(self):
+        # The undo belongs to the commit-failure branch only: staging that was
+        # already there when the tick began is a person's, and is left alone.
+        self._write("notes.md", "draft\n")
+        _git(self.repo, "add", "notes.md")
+        self._write("Worker/assignments/t.json")
+
+        n, out = self._sync_out()
+
+        self.assertEqual(n, 0)
+        self.assertIn("vault-sync: index is not at HEAD", out)
+        self.assertEqual(_git(self.repo, "diff", "--cached", "--name-only").stdout.strip(),
+                         "notes.md")
+
 
 class SyncVaultPushStallTest(unittest.TestCase):
     """The 2026-11-28 outage, end to end through `sync_vault_state()`.
