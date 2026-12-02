@@ -279,6 +279,8 @@ class GitMailbox(Mailbox):
                 encoding="utf-8",
                 errors="replace",
                 timeout=timeout,
+                # `_pull_live` parses git's dirty-refusal text: keep it untranslated.
+                env={**os.environ, "LC_ALL": "C"},
             )
         except subprocess.TimeoutExpired as e:
             # A return value, not a raise: every caller here judges git by
@@ -341,6 +343,11 @@ class GitMailbox(Mailbox):
     def _pull(self) -> None:
         if not self._has_origin():
             return
+        if os.environ.get(CACHE_CLONE_ENV) != "1":
+            self._pull_live()
+            return
+        # Cache clone only (a disposable relay copy): rebase with autostash, and
+        # reset to origin when that cannot be applied.
         # -c rebase.autoStash works on older gits (Ubuntu 18.04 / 2.17), unlike
         # the --autostash flag.
         r = self._git(
@@ -350,8 +357,47 @@ class GitMailbox(Mailbox):
         # and the next receive() pulls again.
         if r.returncode != 0:
             self._git("rebase", "--abort")  # leave a clean tree, use local state
-        if os.environ.get(CACHE_CLONE_ENV) == "1" and (r.returncode != 0 or self._unmerged()):
+        if r.returncode != 0 or self._unmerged():
             self._reset_to_origin()
+
+    def _pull_live(self) -> None:
+        """Catch up with origin in a checkout that holds a person's uncommitted
+        work (HQ's live vault): never stash it.
+
+        `-c rebase.autoStash=true pull --rebase` set the dirty files aside and
+        put them back after the rebase; when putting back conflicted, the edit
+        lived only in a stash (2026-11-13: 27 files; 2026-11-17 the same shape
+        in the tick's `merge --autostash`). The vault git lock keeps engine git
+        calls apart, but an interactive session's edits know no lock. So this
+        follows `_pull_main` (orchestrator.py): fetch, fast-forward, else a real
+        merge, both `--no-autostash`. Where a local edit overlaps the incoming
+        change git refuses before touching anything — one `dirty — deferring
+        pull` line, local state is used, and once the next vault sync commits the
+        edit the pull goes through. A failed fetch (offline, rc 124) is the old
+        silent "use local state"; `merge --abort` only when a merge started."""
+        # Lazy: orchestrator.py imports this module.
+        from .orchestrator import _merge_refused_dirty, _refused_paths
+
+        if self._git("fetch", "origin", self.branch).returncode != 0:
+            return
+        ff = self._git("merge", "--ff-only", "--no-autostash", "FETCH_HEAD")
+        if ff.returncode == 0:
+            return
+        if not _merge_refused_dirty(ff):
+            # ff-only refused for divergence (local mailbox commits not yet
+            # pushed): a merge commit, which the next push carries.
+            merged = self._git("merge", "--no-edit", "--no-autostash", "FETCH_HEAD")
+            if merged.returncode == 0:
+                return
+            ff = merged
+        if _merge_refused_dirty(ff):
+            print(f"mailbox: dirty — deferring pull ({_refused_paths(ff)})",
+                  file=sys.stderr)
+            return
+        if self._git("rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0:
+            self._git("merge", "--abort")
+        detail = " ".join((ff.stderr or ff.stdout or "").split())[:300]
+        print(f"mailbox: pull non-fatal — using local state: {detail}", file=sys.stderr)
 
     def _unmerged(self) -> bool:
         """Unmerged index entries left behind (e.g. an autostash pop that
@@ -388,7 +434,8 @@ class GitMailbox(Mailbox):
         self._git("commit", "-m", f"chore(mailbox): {path.stem}")
         if not self._has_origin():
             return
-        for _ in range(3):  # push with rebase-retry, like sync_push
+        # Push; a rejected push pulls (live vault: merge, no stash) and retries.
+        for _ in range(3):
             r = self._git("push", "origin", self.branch)
             if r.returncode == 0:
                 return

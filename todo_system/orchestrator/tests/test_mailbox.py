@@ -248,11 +248,137 @@ class GitMailboxTest(unittest.TestCase):
 
     def test_without_cache_clone_a_stuck_pull_is_left_alone(self):
         mb = self._stuck_cache_clone()
+        led = self.hostB / "Worker" / "assignments" / "t.json"
+        head = self._git(self.hostB, "rev-parse", "HEAD").stdout.strip()
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("MACP_MAILBOX_CACHE_CLONE", None)
             mb._pull()
-        # unchanged behaviour off the remote relay clones (HQ's live vault)
-        self.assertTrue(mb._unmerged())
+        # HQ's live vault: no reset, and since 2026-12-02 no autostash either —
+        # git refuses the overlapping merge up front, so nothing is unmerged and
+        # the local edit stays on disk instead of in a stash.
+        self.assertFalse(mb._unmerged())
+        self.assertEqual(led.read_text(encoding="utf-8"), '{"local": 1}')
+        self.assertEqual(self._git(self.hostB, "rev-parse", "HEAD").stdout.strip(), head)
+        self.assertEqual(self._git(self.hostB, "stash", "list").stdout.strip(), "")
+
+    # -- live vault: no autostash (2026-12-02) -----------------------------
+    def _live_env(self):
+        env = mock.patch.dict(os.environ, {}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("MACP_MAILBOX_CACHE_CLONE", None)
+
+    def _commit_on(self, d: Path, rel: str, text: str, msg: str) -> str:
+        p = d / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        self._git(d, "add", rel)
+        self._git(d, "commit", "-qm", msg)
+        self.assertEqual(self._git(d, "push", "-q", "origin", "main").returncode, 0)
+        return self._git(d, "rev-parse", "HEAD").stdout.strip()
+
+    def _no_op_in_progress(self, d: Path) -> None:
+        self.assertFalse((d / ".git" / "MERGE_HEAD").exists())
+        self.assertFalse((d / ".git" / "rebase-merge").exists())
+        self.assertFalse((d / ".git" / "rebase-apply").exists())
+
+    def test_live_receive_pulls_past_unrelated_dirty_file_without_stash(self):
+        """A tracked file edited (uncommitted) on host B, origin moved on another
+        file: receive() brings origin in and never touches the edited file — not
+        even a stash-and-restore round trip (same bytes AND same mtime/inode)."""
+        self._live_env()
+        self._commit_on(self.hostA, "Notes/draft.md", "v1\n", "draft")
+        self._git(self.hostB, "pull", "-q", "--rebase", "origin", "main")
+        draft = self.hostB / "Notes" / "draft.md"
+        draft.write_text("v1\nperson typing here\n", encoding="utf-8")    # dirty on B
+        before = draft.stat()
+        upstream = self._commit_on(self.hostA, "Todo/items/other.md", "x\n", "other")
+        assign = m.Envelope(to="b", type=m.TASK_ASSIGN, task_id="t-1")
+        GitMailbox(self.hostA / "Worker" / "agents").send(assign)
+        mb = GitMailbox(self.hostB / "Worker" / "agents")
+
+        got = mb.receive("b")
+
+        self.assertEqual([e.task_id for e in got], ["t-1"])
+        self.assertEqual(self._git(self.hostB, "merge-base", "--is-ancestor",
+                                   upstream, "HEAD").returncode, 0)
+        self.assertEqual(draft.read_text(encoding="utf-8"), "v1\nperson typing here\n")
+        after = draft.stat()
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns),
+                         "the dirty file was rewritten (stashed and restored)")
+        self.assertEqual(self._git(self.hostB, "stash", "list").stdout.strip(), "")
+        self._no_op_in_progress(self.hostB)
+
+    def test_live_pull_defers_when_dirty_file_overlaps_incoming_change(self):
+        """The same file edited locally and upstream: the pull is refused before
+        anything moves — tree, index and HEAD as they were, one `mailbox:` line."""
+        self._live_env()
+        self._commit_on(self.hostA, "Notes/draft.md", "v1\n", "draft")
+        self._git(self.hostB, "pull", "-q", "--rebase", "origin", "main")
+        draft = self.hostB / "Notes" / "draft.md"
+        draft.write_text("v1\nlocal edit\n", encoding="utf-8")
+        before = draft.stat()
+        self._commit_on(self.hostA, "Notes/draft.md", "v2 upstream\n", "draft v2")
+        head = self._git(self.hostB, "rev-parse", "HEAD").stdout.strip()
+        status = self._git(self.hostB, "status", "--porcelain").stdout
+        index = self._git(self.hostB, "ls-files", "-s").stdout
+        mb = GitMailbox(self.hostB / "Worker" / "agents")
+
+        err = io.StringIO()
+        with redirect_stderr(err):
+            mb.receive("b")
+
+        self.assertEqual(self._git(self.hostB, "rev-parse", "HEAD").stdout.strip(), head)
+        self.assertEqual(self._git(self.hostB, "status", "--porcelain").stdout, status)
+        self.assertEqual(self._git(self.hostB, "ls-files", "-s").stdout, index)
+        self.assertEqual(draft.read_text(encoding="utf-8"), "v1\nlocal edit\n")
+        self.assertEqual(draft.stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual(self._git(self.hostB, "stash", "list").stdout.strip(), "")
+        self._no_op_in_progress(self.hostB)
+        lines = [ln for ln in err.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("mailbox:"), lines)
+        self.assertIn("dirty — deferring pull", lines[0])
+        self.assertIn("Notes/draft.md", lines[0])
+
+    def test_live_send_push_rejected_then_pulled_and_delivered(self):
+        """Delivery: origin is ahead when B sends, so the first push is rejected;
+        _commit_push pulls (merge, no stash) and pushes again — the message file
+        reaches origin, and B's unrelated uncommitted edit is untouched."""
+        self._live_env()
+        self._commit_on(self.hostA, "Notes/draft.md", "v1\n", "draft")
+        self._git(self.hostB, "pull", "-q", "--rebase", "origin", "main")
+        draft = self.hostB / "Notes" / "draft.md"
+        draft.write_text("v1\nB is editing\n", encoding="utf-8")
+        before = draft.stat()
+        self._commit_on(self.hostA, "Todo/items/other.md", "x\n", "A moved on")
+        mb = GitMailbox(self.hostB / "Worker" / "agents")
+        pushes: list[int] = []
+        real = mb._git
+
+        def spy(*args, **kw):
+            r = real(*args, **kw)
+            if args and args[0] == "push":
+                pushes.append(r.returncode)
+            return r
+
+        mb._git = spy
+        reply = m.Envelope(to="orchestrator", type=m.RESULT, task_id="t-1")
+        path = mb.send(reply)
+
+        self.assertGreaterEqual(len(pushes), 2, pushes)
+        self.assertNotEqual(pushes[0], 0, "first push was expected to be rejected")
+        self.assertEqual(pushes[-1], 0, pushes)
+        rel = path.resolve().relative_to(mb.repo_dir).as_posix()
+        self._git(self.hostA, "fetch", "-q", "origin")
+        self.assertEqual(self._git(self.hostA, "cat-file", "-e", f"origin/main:{rel}").returncode, 0)
+        self.assertEqual(draft.read_text(encoding="utf-8"), "v1\nB is editing\n")
+        self.assertEqual(draft.stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual(self._git(self.hostB, "stash", "list").stdout.strip(), "")
+        self._no_op_in_progress(self.hostB)
+        # and A, a separate host, receives it
+        back = GitMailbox(self.hostA / "Worker" / "agents").receive("orchestrator")
+        self.assertEqual([e.msg_id for e in back], [reply.msg_id])
 
 
 class GitMailboxHelperTest(unittest.TestCase):
@@ -298,20 +424,103 @@ class GitMailboxHelperTest(unittest.TestCase):
                 self.gm._pull()
                 git.assert_not_called()
 
-    def test_pull_with_origin_success_does_not_abort(self):
+    def _live(self):
+        env = mock.patch.dict(os.environ, {}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop(mb_mod.CACHE_CLONE_ENV, None)
+
+    def test_pull_with_origin_success_fast_forwards(self):
+        self._live()
         with mock.patch.object(self.gm, "_has_origin", return_value=True):
             with mock.patch.object(self.gm, "_git", return_value=self._cp(0)) as git:
                 self.gm._pull()
-                git.assert_called_once_with(
-                    "-c", "rebase.autoStash=true", "pull", "--rebase", "origin", "main"
-                )
+                self.assertEqual([c.args for c in git.call_args_list], [
+                    ("fetch", "origin", "main"),
+                    ("merge", "--ff-only", "--no-autostash", "FETCH_HEAD"),
+                ])
 
-    def test_pull_with_origin_failure_aborts_rebase(self):
+    def test_pull_fetch_failure_uses_local_state(self):
+        self._live()
         with mock.patch.object(self.gm, "_has_origin", return_value=True):
+            for rc in (1, mb_mod.GIT_TIMEOUT_RC):
+                with mock.patch.object(self.gm, "_git", return_value=self._cp(rc)) as git:
+                    self.gm._pull()
+                    self.assertEqual([c.args for c in git.call_args_list],
+                                     [("fetch", "origin", "main")])
+
+    def test_pull_conflicting_merge_is_aborted_only_when_started(self):
+        self._live()
+
+        def fake_git(*args, **kwargs):
+            if args[0] == "fetch":
+                return self._cp(0)
+            if args[0] == "merge" and "--ff-only" in args:
+                return subprocess.CompletedProcess(args, 128, "", "fatal: Not possible to fast-forward, aborting.\n")
+            if args[0] == "merge" and "--no-edit" in args:
+                return subprocess.CompletedProcess(args, 1, "CONFLICT (content): Merge conflict in a\n", "")
+            if args[:2] == ("rev-parse", "-q"):
+                return self._cp(0, "abc\n")          # MERGE_HEAD exists
+            return self._cp(0)
+
+        err = io.StringIO()
+        with mock.patch.object(self.gm, "_has_origin", return_value=True), \
+                mock.patch.object(self.gm, "_git", side_effect=fake_git) as git, \
+                redirect_stderr(err):
+            self.gm._pull()
+        self.assertEqual(git.call_args_list[-1].args, ("merge", "--abort"))
+        self.assertIn("mailbox: pull non-fatal", err.getvalue())
+
+    def test_live_pull_and_push_argv_never_stash(self):
+        """Regression guard: on the live vault (no CACHE_CLONE_ENV) neither _pull
+        nor _commit_push — its rejected-push retry included — asks git to stash."""
+        self._live()
+        f = self.repo_dir / "msg.json"
+        f.write_text("{}")
+        argv: list[tuple[str, ...]] = []
+        dirty = subprocess.CompletedProcess(
+            ["git"], 1, "",
+            "error: Your local changes to the following files would be overwritten by merge:\n"
+            "\tNotes/a.md\nPlease commit your changes or stash them before you merge.\nAborting\n")
+
+        def fake_git(*args, **kwargs):
+            argv.append(args)
+            if args[0] == "remote":
+                return self._cp(0, "origin\n")
+            if args[0] == "diff":
+                return self._cp(1)
+            if args[0] == "push":
+                return self._cp(1)                  # always rejected
+            if args[0] == "merge" and "--ff-only" in args:
+                return subprocess.CompletedProcess(args, 128, "", "fatal: Not possible to fast-forward\n")
+            if args[0] == "merge":
+                return dirty
+            return self._cp(0)
+
+        with mock.patch.object(self.gm, "_git", side_effect=fake_git), \
+                redirect_stderr(io.StringIO()):
+            self.gm._pull()
+            self.gm._commit_push(f)
+        self.assertTrue(any(a[0] == "fetch" for a in argv), argv)   # the pull ran
+        self.assertEqual(sum(a[0] == "push" for a in argv), 3, argv)
+        flat = [tok for a in argv for tok in a]
+        for bad in ("stash", "--autostash", "rebase.autoStash=true", "--rebase", "rebase"):
+            self.assertNotIn(bad, flat, argv)
+
+    def test_cache_clone_pull_argv_unchanged(self):
+        """CACHE_CLONE_ENV=1 keeps the old rebase+autostash pull and its abort."""
+        with mock.patch.dict(os.environ, {mb_mod.CACHE_CLONE_ENV: "1"}), \
+                mock.patch.object(self.gm, "_has_origin", return_value=True), \
+                mock.patch.object(self.gm, "_reset_to_origin") as reset:
+            with mock.patch.object(self.gm, "_git", return_value=self._cp(0)) as git:
+                self.gm._pull()
+                self.assertEqual(git.call_args_list[0].args, (
+                    "-c", "rebase.autoStash=true", "pull", "--rebase", "origin", "main"))
+                reset.assert_not_called()
             with mock.patch.object(self.gm, "_git", return_value=self._cp(1)) as git:
                 self.gm._pull()
-                self.assertEqual(git.call_count, 2)
-                git.assert_called_with("rebase", "--abort")
+                self.assertEqual(git.call_args_list[1].args, ("rebase", "--abort"))
+                reset.assert_called_once()
 
     # -- _commit_push ----------------------------------------------------
     def test_commit_push_noop_when_nothing_staged(self):

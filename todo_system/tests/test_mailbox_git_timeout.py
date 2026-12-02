@@ -13,8 +13,10 @@ How the hang is simulated without a network
 Same approach as ``test_worker_git_timeout.py``: a shell-script ``git`` shim is
 prepended to ``PATH``. It sleeps (then exits 0) or fails for the subcommands under
 test and ``exec``s the real git for everything else. Unlike that file's shim, this
-one skips a leading ``-c <val>`` pair, because the mailbox pulls with
-``git -c rebase.autoStash=true pull …`` and ``$1`` there is ``-c``.
+one skips a leading ``-c <val>`` pair, because the cache-clone mailbox pulls
+with ``git -c rebase.autoStash=true pull …`` and ``$1`` there is ``-c``. The
+live-vault pull is ``fetch`` + ``merge --no-autostash`` (2026-12-02), so the
+pull tests hang or fail ``fetch`` as well as ``pull``.
 
 The discriminating axis is **wall clock** (and, for push, the attempt count): a
 shim that sleeps and then exits 0 makes the unbounded code return late rather
@@ -184,10 +186,13 @@ def test_timeout_normalizes_none_and_bytes_streams(tmp_path):
 
 
 def test_receive_survives_hung_pull(tmp_path, monkeypatch):
-    """The tick path: a hung pull must not wedge receive(); local state is used."""
+    """The tick path: a hung pull must not wedge receive(); local state is used.
+
+    The live-vault pull is `fetch` + `merge` since 2026-12-02 (no autostash),
+    the cache clone's is `pull`; hang both so whichever runs hits the ceiling."""
     mb = _mailbox(tmp_path)
     sent = mailbox.FileMailbox(mb.root).send(Envelope(to=_AGENT, type=PING))
-    _install_git_shim(tmp_path, monkeypatch, hang=("pull",))
+    _install_git_shim(tmp_path, monkeypatch, hang=("pull", "fetch"))
     _shrink(monkeypatch, "GIT_TIMEOUT_NETWORK_S")
 
     started = time.monotonic()
@@ -202,7 +207,7 @@ def test_send_survives_hung_push(tmp_path, monkeypatch):
     """A hung push returns at once: one attempt, no 3x(push+pull) retry burn."""
     mb = _mailbox(tmp_path)
     # `pull` fails instantly so the wall clock measures only the push ceiling.
-    _install_git_shim(tmp_path, monkeypatch, hang=("push",), fail=("pull",))
+    _install_git_shim(tmp_path, monkeypatch, hang=("push",), fail=("pull", "fetch"))
     _shrink(monkeypatch, "GIT_TIMEOUT_NETWORK_S")
     pushes = _count_pushes(mb, monkeypatch)
 
@@ -218,13 +223,13 @@ def test_send_survives_hung_push(tmp_path, monkeypatch):
 def test_plain_push_failure_still_retries(tmp_path, monkeypatch):
     """Preservation: only the timeout rc short-circuits; a rejected push retries 3x."""
     mb = _mailbox(tmp_path)
-    _install_git_shim(tmp_path, monkeypatch, fail=("push", "pull"))
+    _install_git_shim(tmp_path, monkeypatch, fail=("push", "pull", "fetch"))
     pushes = _count_pushes(mb, monkeypatch)
 
     path = mb.send(Envelope(to=_AGENT, type=PING))
 
     assert path.exists()
-    assert len(pushes) == 3, f"expected the 3-attempt rebase-retry loop, got {pushes}"
+    assert len(pushes) == 3, f"expected the 3-attempt pull-retry loop, got {pushes}"
 
 
 def test_toplevel_timeout_falls_back_to_root(tmp_path, monkeypatch):
