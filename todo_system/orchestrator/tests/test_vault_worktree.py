@@ -290,7 +290,7 @@ def test_branch_prep_on_the_worktree_continues_a_pushed_branch(vault, tmp_path):
 # --- what the stages are told ---------------------------------------------------------
 
 WT = "/w/vault.wt/t"                 # a vault worktree by shape; nothing reads the disk
-OVERRIDE = 'overrides every "vault root" git step'
+OVERRIDE = 'wins over any "vault root" git step'
 
 
 def _prompt(stage, **kw) -> str:
