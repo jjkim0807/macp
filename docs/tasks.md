@@ -108,6 +108,14 @@ A task with no `worker_mode` belongs to you.
 | `priority` | relative importance (0–100); higher sorts first in views and stale-task reminders |
 | `review_cycle` | `daily` · `weekly` · `-` |
 
+**Calendar (human tasks)**
+
+| Field | Meaning |
+|---|---|
+| `scheduled` | `"YYYY-MM-DD HH:MM~HH:MM"`: the time block a person sits down to. By default only timed blocks go on the calendar |
+| `reschedule` | `false` marks a fixed-time block (an interview, a visit): the overdue mover never moves it, and its event gets popup reminders 60 and 10 minutes before. Every other block has no reminders |
+| `location` | one line of text (an address, a meeting link). Written as the event location on create and on every update. Leaving it out never clears a place typed into the calendar |
+
 **Worker behaviour**
 
 | Field | Meaning |

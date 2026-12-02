@@ -234,6 +234,25 @@ _TIMED_SCHEDULED_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}\s+)?\d{1,2}:\d{2}~\d{1,2}
 HUMAN_BLOCK_MAX_MIN = 180
 
 
+def _check_location(fm: dict) -> list[Issue]:
+    """`location` is a known field: calendar_sync writes it as the event
+    location of the task's time block (`calendar_sync._location`). The sync
+    reads one line only, so a list (block or inline) is silently dropped —
+    say so. An empty value is the same as absent."""
+    value = fm.get("location")
+    if value is None or isinstance(value, str) or value == []:
+        return []
+    return [
+        Issue(
+            WARN,
+            "location",
+            "must be one line of text (e.g. `location: \"서울 강남구 …, 5층\"`); "
+            f"calendar sync ignores {type(value).__name__} values, so the event "
+            "gets no location.",
+        )
+    ]
+
+
 def _check_human_time_block(fm: dict) -> list[Issue]:
     """An open, dated, human-owned task should carry a timed work block.
 
@@ -515,6 +534,7 @@ def validate_frontmatter(fm: dict, body: str = "") -> list[Issue]:
 
     issues.extend(_check_actions_dependency(fm))
     issues.extend(_check_human_time_block(fm))
+    issues.extend(_check_location(fm))
 
     for numeric in ("max_turns", "priority"):
         value = fm.get(numeric)
