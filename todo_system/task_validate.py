@@ -29,6 +29,7 @@ from pathlib import Path
 import re
 from functools import lru_cache
 
+from . import cases as _cases
 from . import recur as _recur
 from . import worker as _worker
 from .ownership import HUMAN_OVERRIDE_WORKER_MODES
@@ -561,35 +562,72 @@ def _strict_frontmatter_error(text: str) -> str | None:
     return repos.frontmatter_error_from_text(text)
 
 
+# mailroom links a mail to a case only when exactly one task's `case_keys`
+# match it. A key declared by two tasks (or one that is part of another task's
+# key) makes every mail of that case ambiguous, and it is linked to nothing —
+# 2026-12-01: one company's keys sat on two tasks and all three of its mails
+# went unlinked. Checked across every task file regardless of status (a closed
+# application still receives its result mail), so `validate_dir(only_open=True)`
+# reports it for closed tasks too.
+def case_key_issues(items_dir: Path) -> dict[str, list[Issue]]:
+    """ERRORs for every case whose keys overlap another case's, keyed by slug."""
+    found: dict[str, list[Issue]] = {}
+    for slug, conflicts in _cases.key_conflicts(_cases.load_cases(items_dir)).items():
+        found[slug] = [
+            Issue(
+                ERROR,
+                "case_keys",
+                f"key {c.key!r} overlaps key {c.other_key!r} of {c.other} — mailroom "
+                "links a mail only when exactly one case matches, so neither task gets "
+                "it. Keep the keys on one task; a task that belongs to that case uses "
+                '`parent: "[[<case slug>]]"` instead of keys.',
+            )
+            for c in conflicts
+        ]
+    return found
+
+
 def validate_file(path: Path) -> list[Issue]:
     text = path.read_text(encoding="utf-8")
+    case_issues: list[Issue] = []
+    if "case_keys:" in text:
+        case_issues = case_key_issues(path.parent).get(path.stem, [])
     err = _strict_frontmatter_error(text)
     if err is not None:
-        return [Issue(ERROR, "frontmatter", f"YAML parse error — {err}")]
+        return [Issue(ERROR, "frontmatter", f"YAML parse error — {err}"), *case_issues]
     fm, body = _worker.parse_frontmatter(text)
-    return validate_frontmatter(fm, body)
+    return case_issues + validate_frontmatter(fm, body)
 
 
 def validate_dir(items_dir: Path, *, only_open: bool = True) -> dict[str, list[Issue]]:
     """Validate every task file, keyed by slug. Skips clean files.
 
     `only_open` exists because a done task's broken whitelist can no longer
-    hurt anything — surfacing it is just noise.
+    hurt anything — surfacing it is just noise. Overlapping `case_keys` are
+    the exception: a closed case still receives mail, so they are reported
+    whatever the status.
     """
+    case_issues = case_key_issues(items_dir)
     found: dict[str, list[Issue]] = {}
     for path in sorted(items_dir.glob("*.md")):
         text = path.read_text(encoding="utf-8")
+        own_case_issues = case_issues.get(path.stem, [])
         err = _strict_frontmatter_error(text)
         if err is not None:
             # A YAML-broken file can't be parsed for `status`, so the only_open
             # filter can't judge it — surface it unconditionally rather than let
             # a broken file hide behind an unreadable status.
-            found[path.stem] = [Issue(ERROR, "frontmatter", f"YAML parse error — {err}")]
+            found[path.stem] = [
+                Issue(ERROR, "frontmatter", f"YAML parse error — {err}"),
+                *own_case_issues,
+            ]
             continue
         fm, body = _worker.parse_frontmatter(text)
         if only_open and str(fm.get("status", "")).strip().lower() != "open":
+            if own_case_issues:
+                found[path.stem] = list(own_case_issues)
             continue
-        issues = validate_frontmatter(fm, body)
+        issues = own_case_issues + validate_frontmatter(fm, body)
         if issues:
             found[path.stem] = issues
     return found
