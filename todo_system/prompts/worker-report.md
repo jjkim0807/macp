@@ -218,9 +218,10 @@ already moved this run to `worker/<slug>-r<N>` and pushed it (no force-push; the
 old branch is left alone). Push, open the PR and merge on the metadata branch —
 never on the old name, and never force-push to make the old name fit.
 
-**For vault tasks** (no `working_dir` in Run metadata) — check and push from vault root:
+**For vault tasks** (no `repo` in Run metadata) — `working_dir` is the vault worktree (`<worker root>/vault.wt/<slug>`) that holds the branch; check and push from there, never from the vault root (it stays on its default branch):
 
 ```bash
+cd <working_dir>                       # its own Bash call
 # Check if branch already exists on remote
 git ls-remote origin refs/heads/worker/<slug>
 
@@ -249,7 +250,7 @@ If `gh` is available **and** `overall_status: pass`, open a **ready** PR (NOT a
 draft — a draft can't be merged without an extra `gh pr ready`, which adds
 needless friction to both the auto-merge and the review paths):
 
-- Vault task:
+- Vault task (run gh from inside `working_dir`, the vault worktree; pass `--repo <owner/repo>` to `gh pr merge` in §5, or gh exits non-zero after a merge that did land, trying to switch the worktree to the default branch):
   ```bash
   gh pr create --title "worker: <task title>" --body "$(cat <vault_root>/Worker/runs/<run-id>/report.md)"
   ```
@@ -293,10 +294,10 @@ merge step in §5 you must check whether the trunk has moved and, if so, whether
 it collides with this branch.
 
 Do this right before §5's `gh pr merge`, from the repo the branch lives in
-(`<working_dir>` for an external repo task, the vault root for a vault task):
+(`<working_dir>` — the external repo's checkout, or for a vault task its worktree, never the vault root):
 
 ```bash
-cd <working_dir>                       # external repo task; omit for a vault task
+cd <working_dir>                       # both task kinds
 git fetch origin
 # Did origin/main move past this branch's base? (non-empty = yes)
 git rev-list --count worker/<slug>..origin/main

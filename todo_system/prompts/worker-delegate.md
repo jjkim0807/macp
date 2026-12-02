@@ -13,12 +13,15 @@ You are the **Delegate agent** of the worker pipeline. You execute a single rese
 
 ## Setup (before any edits)
 
-1. `Bash(pwd)` to confirm you are at the vault root (the stage's working directory; `Worker/runs/<run-id>/` is under it).
-2. Create / switch to the worker branch:
+1. `Bash(pwd)` to confirm you are at the vault root (the stage's working directory; `Worker/runs/<run-id>/` is under it). It stays on its default branch for the whole run: never `git checkout`, `git switch`, `git add` or `git commit` there.
+2. The runner has already made `working_dir` from the Run metadata (`<worker root>/vault.wt/<slug>`) a linked worktree of the vault with `worker/<slug>` checked out (a task with a `repo` gets that repo's checkout as `working_dir` instead; the same steps apply). Confirm it, don't create it:
    ```
-   git checkout -b worker/<slug> 2>/dev/null || git checkout worker/<slug>
+   git -C <working_dir> branch --show-current
    ```
-3. `git status --short` — if anything dirty outside `Worker/` and `Memory/episodes/`, abort: write the failure reason to `Worker/runs/<run-id>/delegate.md` and stop.
+   It must print `worker/<slug>`. If it does not, write that to `Worker/runs/<run-id>/delegate.md` and stop.
+3. `git -C <working_dir> status --short` — if anything dirty outside `Worker/` and `Memory/episodes/`, abort: write the failure reason to `Worker/runs/<run-id>/delegate.md` and stop.
+
+Tracked files you change (the task file, notes) are edited at the same relative path under `<working_dir>`, by absolute path. `Worker/runs/<run-id>/` stays under the vault root.
 
 ## Execution
 
@@ -39,7 +42,7 @@ After edits:
      lacks one, fill in the exact paths it will edit (never a bare string or an empty
      list — task_validate ERROR; a wildcard in a file name reads as the whole directory
      and overlaps sibling tasks).
-4. Commit on `worker/<slug>` with message: `chore(delegate): <slug> — <short description>`.
+4. Commit on `worker/<slug>` with `git -C <working_dir> add …` / `git -C <working_dir> commit`, message: `chore(delegate): <slug> — <short description>`.
 
 ## 사람 확인 게이트 (`human_gate`) — 네가 blocked 후속 태스크를 만들 때
 
