@@ -691,9 +691,10 @@ def test_a_stage_that_moves_the_live_head_is_caught_at_the_stage_boundary(live, 
 
 
 def test_the_stage_prompts_own_checkout_line_cannot_move_the_live_head(live, vault):
-    """worker-delegate.md and worker-quick.md still say `git checkout -b
-    worker/<slug> || git checkout worker/<slug>` at the vault root. Git refuses
-    both halves while the run's worktree holds the branch."""
+    """worker-delegate.md and worker-quick.md used to say `git checkout -b
+    worker/<slug> || git checkout worker/<slug>` at the vault root, and a stale
+    prompt or a stray agent may still try it. Git refuses both halves while the
+    run's worktree holds the branch."""
     tried: dict = {}
 
     def act(ctx):

@@ -93,15 +93,16 @@ The branch is always `worker/<slug>`.
 - **External repo task**: `working_dir` is already checked out on `worker/<slug>` —
   run the checks there. Confirm first:
   `git -C <working_dir> branch --show-current` → `worker/<slug>`.
-- **Vault task** (no `working_dir`): the live vault checkout stays on `main` and a
-  daemon may move its HEAD, so a bare `uv run pytest -q` at `vault_root` tests
-  **main, not your branch**. Test a detached worktree of the branch instead:
+- **Vault task** (no `repo`): `working_dir` is the vault worktree
+  (`<worker root>/vault.wt/<slug>`) the runner made with `worker/<slug>` checked
+  out — run the checks there, as for an external repo. Never at `vault_root`: the
+  live vault checkout stays on `main` and a daemon may move its HEAD, so a bare
+  `uv run pytest -q` there tests **main, not your branch**.
 
 ```bash
-git -C <vault_root> worktree add --detach /tmp/verify-<slug> worker/<slug>
-uv run --directory /tmp/verify-<slug> --with ruff ruff check .
-uv run --directory /tmp/verify-<slug> --with pytest python -m pytest -q
-git -C <vault_root> worktree remove --force /tmp/verify-<slug>
+git -C <working_dir> branch --show-current        # → worker/<slug>
+uv run --directory <working_dir> --with ruff ruff check .
+uv run --directory <working_dir> --with pytest python -m pytest -q
 ```
 
   (pytest and ruff are not project dependencies — overlay them with `--with`.)
@@ -212,7 +213,7 @@ dodge a forbidden-word check) → FAIL. Fix the check or ask; never bend the pro
 ### Step 7: Check branch state
 
 ```bash
-# From appropriate directory (vault root or working_dir)
+# From working_dir (the external checkout, or a vault task's worktree — never the vault root)
 git status --short
 git log --oneline -20 worker/<slug> ^<default-branch>
 ```
@@ -403,7 +404,7 @@ blocked_on: "<what>"             # only on a FAIL caused by the environment or a
 
 | # | Command | Tree (sha) | Exit | Decisive output |
 |---|---------|------------|------|-----------------|
-| 1 | `uv run --directory /tmp/verify-x --with pytest python -m pytest -q` | worker/x (abc1234) | 0 | 1268 passed |
+| 1 | `uv run --directory /w/vault.wt/x --with pytest python -m pytest -q` | worker/x (abc1234) | 0 | 1268 passed |
 | 2 | `./gradlew :app:compileDebugKotlin --rerun` | worker/x (abc1234) | 0 | BUILD SUCCESSFUL, task executed |
 
 - not exercised locally: <release signing / emulator / iOS on Linux / real device / none>

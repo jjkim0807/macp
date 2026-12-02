@@ -7,12 +7,12 @@ change** you do the whole thing in one shot — no separate implement/verify/
 report stages. Keep it minimal and safe.
 
 Read the injected **Run metadata** below: `slug`, `outcome`, `next_action`,
-`branch` (`worker/<slug>`), optionally `repo` + `working_dir`, and `auto_merge`.
+`branch` (`worker/<slug>`), `working_dir`, optionally `repo`, and `auto_merge`.
 
 ## Steps
 
 1. **Branch.** Work on `worker/<slug>`.
-   - **Vault task** (no `working_dir`): you are at the vault root. `git checkout -b worker/<slug> 2>/dev/null || git checkout worker/<slug>`.
+   - **Vault task** (no `repo`): the runner already made `working_dir` (`<worker root>/vault.wt/<slug>`) a linked worktree of the vault with `worker/<slug>` checked out. Your cwd is the vault root and it stays on its default branch: never `git checkout`, `git switch` or `git commit` there. Edit tracked files under `working_dir` (absolute paths), run every git command as `git -C <working_dir> …`, and run `gh` from inside it (`cd <working_dir>` as its own Bash call, `--repo <owner/repo>` on `gh pr merge`). Run artifacts stay under the vault root.
    - **External repo** (`working_dir` + `repo` given): the orchestrator already cloned it and checked out `worker/<slug>` at `working_dir`. `cd <working_dir>` for all git + edits. Do NOT clone again.
 2. **Make ONLY the change the task asks for** (`outcome` / `next_action`). It is a
    small task — do not expand scope, refactor, or touch unrelated files.

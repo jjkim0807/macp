@@ -157,16 +157,17 @@ Your Bash whitelist is `git`, the project runners (`./gradlew`, `uv`, `pytest`, 
 
 ## Setup (before any edits)
 
-**Vault task** (no `working_dir` in Run metadata):
+**Vault task** (no `repo` in Run metadata; `working_dir` is `<worker root>/vault.wt/<slug>`):
 
-1. Confirm you are at the vault root with `git rev-parse --show-toplevel` — the directory that holds `Worker/runs/<run-id>/`.
-2. The runner has already created and checked out `worker/<slug>` (`stages.prepare_vault_branch`). Confirm it, don't create it:
+1. Your cwd is the vault root (`git rev-parse --show-toplevel` prints it — the directory that holds `Worker/runs/<run-id>/`). It stays on its default branch for the whole run: never `git checkout`, `git switch`, `git add`, `git commit`, `git stash`, `git merge`, `git rebase` or `git reset` there.
+2. The runner has already made `working_dir` a linked worktree of the vault and checked out `worker/<slug>` in it (`repos.ensure_vault_worktree`, `stages.prepare_vault_branch`). Confirm it, don't create it:
    ```
-   git rev-parse --verify refs/heads/worker/<slug>
-   git branch --show-current
+   git -C <working_dir> rev-parse --verify refs/heads/worker/<slug>
+   git -C <working_dir> branch --show-current
    ```
-   Check existence with `rev-parse --verify`, not `--show-current` alone. If the branch is absent, write that to `run.log` and stop — never create it and commit onto `main`.
-3. Confirm clean state with `git status --short`. If unexpected modifications exist outside `Worker/` and `Memory/episodes/`, abort: write failure to `<vault_root>/Worker/runs/<run-id>/run.log` and stop.
+   Check existence with `rev-parse --verify`, not `--show-current` alone. If the branch is absent, write that to `run.log` and stop — never create it at the vault root and never commit onto `main`.
+3. Confirm clean state with `git -C <working_dir> status --short`. If unexpected modifications exist outside `Worker/` and `Memory/episodes/`, abort: write failure to `<vault_root>/Worker/runs/<run-id>/run.log` and stop.
+4. From here follow external-repo steps 2–5 below with this `working_dir`: edit tracked files by absolute path under it and run every branch git command as `git -C <working_dir> …`. Run artifacts (`run_dir`, `Worker/runs/`, `Memory/episodes/`) stay under the vault root; gitignored files exist only there.
 
 **External repo task** (Run metadata has `working_dir` and `repo`):
 
