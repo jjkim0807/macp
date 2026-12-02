@@ -354,6 +354,25 @@ def test_export_all_writes_nothing_to_the_vault_it_reads(tmp_path):
     assert _manifest(vault) == before
 
 
+_SQLITE_SIDECAR_SUFFIXES = ("-journal", "-wal", "-shm")
+
+
+def _without_sqlite_sidecars(paths):
+    """Drop SQLite journal/WAL/shm paths, which appear and vanish with each write."""
+    return {p for p in paths if not str(p).endswith(_SQLITE_SIDECAR_SUFFIXES)}
+
+
+def test_without_sqlite_sidecars_drops_only_sidecars():
+    paths = [
+        "Todo/todo.db",
+        "Todo/todo.db-journal",
+        "Todo/todo.db-wal",
+        "Todo/todo.db-shm",
+        "Todo/items/x.md",
+    ]
+    assert _without_sqlite_sidecars(paths) == {"Todo/todo.db", "Todo/items/x.md"}
+
+
 def test_default_call_writes_nothing(tmp_path):
     """AC5: a bare export_all() creates nothing in the live vault.
 
@@ -364,12 +383,12 @@ def test_default_call_writes_nothing(tmp_path):
     that matters for a read-only exporter, and this catches it.
     """
     todo_dir = tx.DEFAULT_VAULT_ROOT / "Todo"
-    before = {str(p) for p in todo_dir.rglob("*")}
+    before = _without_sqlite_sidecars(str(p) for p in todo_dir.rglob("*"))
     assert before, "live Todo/ tree is empty — nothing is being watched"
 
     tx.export_all()
 
-    assert {str(p) for p in todo_dir.rglob("*")} == before
+    assert _without_sqlite_sidecars(str(p) for p in todo_dir.rglob("*")) == before
 
 
 def test_main_writes_only_when_asked(tmp_path, capsys):
