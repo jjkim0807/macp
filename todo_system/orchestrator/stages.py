@@ -703,23 +703,27 @@ def vault_worktree_meta(stage: str, working_dir: str, branch: str) -> list[str]:
     """Run-metadata lines for a VAULT task whose branch lives in a linked worktree
     of the vault (`repos.ensure_vault_worktree`) instead of the live checkout.
 
-    The stage prompts were written for a run that owned the live vault: "you are
-    at the vault root", "`git checkout -b worker/<slug>`", "push from the vault
-    root". Every one of them already branches on "is there a `working_dir` in the run
-    metadata" for an external repo. So the rule rides here, after the prompt,
-    where it wins: a `working_dir`, and for the stages that change the branch an
-    explicit statement that the worktree is where the branch is.
+    The stage prompts (implement, verify, report, delegate, quick) now describe a
+    vault task the same way: the stage's cwd is the vault root and stays on its
+    default branch, `working_dir` is the vault worktree
+    (`<worker root>/vault.wt/<slug>`) that holds `worker/<slug>`, and the
+    external-repo git steps apply with that `working_dir`. (They once assumed a
+    run that owned the live vault checkout.) The lines built here come after the
+    prompt and add the concrete values and the details a prompt cannot know: the
+    `working_dir` and branch names, the worktree-vs-vault-root split for run
+    artifacts and gitignored files, the `gh --repo` rule, and the end-of-run
+    commit. They are authoritative if the prompt reads differently.
 
     It is belt and braces with git itself: the worktree holds `worker/<slug>`, so
-    the prompts' `git checkout worker/<slug>` at the vault root is refused, and
-    the runner checks the live HEAD after every stage."""
+    a `git checkout worker/<slug>` at the vault root is refused, and the runner
+    checks the live HEAD after every stage."""
     wd = working_dir
     lines = [f"- working_dir: `{wd}`\n"]
     if stage not in VAULT_WORKTREE_WRITE_STAGES:
         return lines
     lines.append(
         "- **Vault task — its branch lives in a separate worktree (authoritative; "
-        "overrides every \"vault root\" git step in the prompt above)**: the runner "
+        "wins over any \"vault root\" git step in the prompt above)**: the runner "
         f"already created `{wd}` as a linked worktree of the vault with `{branch}` "
         "checked out. The vault root — this stage's cwd — stays on its default "
         "branch for the whole run, so `git branch --show-current` there does NOT "
