@@ -17,8 +17,9 @@ don't have to be re-discovered each time:
      restart a daemon (they auto-kickstart within ~5 min); a dead daemon is warned.
 
 Exit code is non-zero only when non-exempt (``must_commit``) files remain
-uncommitted after the journal is recorded — those would stall the 5-minute queue
-worker. ``--dry-run`` classifies and reports without recording or committing.
+uncommitted after the journal is recorded — those stay invisible to worker
+worktrees and the remote, and a remote change to the same file holds the pull
+and blocks the push. ``--dry-run`` classifies and reports without recording or committing.
 
 CLAUDE.md §10 is the authoritative spec; if this module and §10 disagree, §10 wins.
 """
@@ -265,7 +266,7 @@ def _format_summary(
     if committed:
         lines.append(f"커밋됨(저널): {', '.join(committed)}")
     if must:
-        lines.append("처리할 것 (반드시 커밋 — 안 하면 5분 큐 워커가 정지):")
+        lines.append("처리할 것 (반드시 커밋 — 안 하면 워커 worktree·원격에 안 보이고, 원격이 같은 파일을 바꾸면 pull 보류·push 막힘):")
         lines += [f"  - {p}" for p in must]
     else:
         lines.append("처리할 것: 없음 (must_commit 잔여 없음).")

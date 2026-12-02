@@ -99,7 +99,7 @@ _SCRATCH_ROOT = _VAULT_DATA_ROOT if paths.is_installed() else _ENGINE_ROOT
 LOCK_DIR = _SCRATCH_ROOT / "Worker" / "_state" / "beta_locks"
 # Catch-up sweep runtime (see the sweep section at the bottom of this module).
 # Same gitignored Worker/_state/ tree as the locks above: nothing here is canon,
-# it is all reconstructible, and committing any of it would stall the queue.
+# it is all reconstructible, so it is not tracked and must not be committed.
 SWEEP_STATE_PATH = _SCRATCH_ROOT / "Worker" / "_state" / "beta_sweep.json"
 SWEEP_WORKTREE_DIR = _SCRATCH_ROOT / "Worker" / "_state" / "beta_worktrees"
 SWEEP_LOG_PATH = _SCRATCH_ROOT / "Worker" / "_state" / "beta_sweep.log"
@@ -526,8 +526,8 @@ def _commit_watermark(watermark_path: Path | str, repo_name: str, version_code: 
                       *, vault_root: Path | str, run: Runner = _run,
                       progress: Callable[[str], None]) -> None:
     """Commit ONLY the watermark file. It is tracked and lives outside Worker/, so
-    leaving it dirty would stall the 5-min queue worker
-    (worker-queue-stall-on-uncommitted-vault-files). ``git commit -- <path>``
+    leaving it uncommitted keeps the new watermark out of worker worktrees and
+    the remote. ``git commit -- <path>``
     commits just this file's change and never sweeps up whatever else is staged.
 
     Runs in the VAULT repo the CALLER names via ``vault_root=``; the todo-sync
