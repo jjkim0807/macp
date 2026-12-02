@@ -122,6 +122,57 @@ def _parent_slug(source_path: str) -> str | None:
     return slug.rsplit("/", 1)[-1] or None
 
 
+def _location(source_path: str) -> str | None:
+    """The md's `location:` (one line, quotes stripped), or None when absent,
+    empty or `-`.
+
+    Read from the frontmatter block only, line-bound: the generic
+    :func:`_extract_field_from_markdown` lets `\\s*` run past an empty value
+    into the next line, which would turn `location:` + a YAML list into the
+    list's first line.
+    """
+    path = Path(source_path)
+    if not path.is_absolute():
+        path = ROOT / source_path
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    m = re.match(r"---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)", text, re.DOTALL)
+    if not m:
+        return None
+    hit = re.search(r"^location:[ \t]*(.*?)[ \t]*$", m.group(1), re.MULTILINE)
+    if not hit:
+        return None
+    val = hit.group(1)
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+        val = val[1:-1].strip()
+    return val if val and val != "-" else None
+
+
+# Popup reminders for a fixed-time human block (`reschedule: false`: an
+# interview, a visit). Every other block keeps none — a reminder on each
+# focus block would ring all day (2026-11-14, the no-reminders rule).
+FIXED_BLOCK_REMINDERS: tuple[dict[str, object], ...] = (
+    {"method": "popup", "minutes": 60},
+    {"method": "popup", "minutes": 10},
+)
+
+
+def _reminders(fixed: bool) -> dict[str, object]:
+    return {"useDefault": False,
+            "overrides": [dict(r) for r in FIXED_BLOCK_REMINDERS] if fixed else []}
+
+
+def _reminder_key(rem: object) -> tuple[bool, list[tuple[str, int]]]:
+    """A reminders map as a comparable value (Google omits an empty
+    `overrides` and may reorder the list)."""
+    rem = rem if isinstance(rem, dict) else {}
+    overrides = rem.get("overrides") or []
+    return (bool(rem.get("useDefault")),
+            sorted((str(o.get("method")), int(o.get("minutes") or 0)) for o in overrides))
+
+
 def _parse_due_time(source_path: str) -> str | None:
     """Parse due_time field (deadline time, not scheduled work time)."""
     val = _extract_field_from_markdown(source_path, "due_time")
@@ -170,6 +221,8 @@ def _upsert_event(
     next_action: str,
     source_path: str,
     due_from_scheduled: bool = False,
+    fixed: bool = False,
+    location: str | None = None,
 ) -> str:
     """Create, patch or pull one task's event; returns created / updated /
     pulled / unchanged.
@@ -177,6 +230,13 @@ def _upsert_event(
     ``due_from_scheduled`` says ``due`` is not the md's own due date but its
     `scheduled:` date standing in for one (the task has no due) — so a pull
     that rewrites `scheduled:` also moves next tick's ``due``.
+
+    ``fixed`` (the md's `reschedule: false`) gives the event the
+    :data:`FIXED_BLOCK_REMINDERS` popups on every write; any other event gets
+    none. The private `macp_fixed` marker records which kind macp last wrote,
+    so flipping `reschedule:` re-patches the reminders. ``location`` (the md's
+    `location:`) is written as the event location; None leaves the key out of
+    the body, so a patch keeps a place someone typed into the calendar.
     """
     body: dict[str, object] = {
         "summary": title,
@@ -185,10 +245,14 @@ def _upsert_event(
             "private": {
                 "todo_slug": slug,
                 "todo_source": source_path,
+                # Explicit null on patch: Google merges private keys.
+                "macp_fixed": "1" if fixed else None,
             }
         },
-        "reminders": {"useDefault": False, "overrides": []},
+        "reminders": _reminders(fixed),
     }
+    if location:
+        body["location"] = location
     body["start"], body["end"] = _event_window(
         due, scheduled_date, scheduled_start, scheduled_end, due_time)
 
@@ -237,6 +301,8 @@ def _upsert_event(
 
     if not items:
         _baselines(desired, desired)
+        if not fixed:
+            body["extendedProperties"]["private"].pop("macp_fixed")
         service.events().insert(calendarId=calendar_id, body=body).execute()
         return "created"
 
@@ -268,9 +334,13 @@ def _upsert_event(
 
     if not cal_changed and not md_changed:
         if (ev.get("summary") == body["summary"]
-                and ev.get("description") == body["description"]):
+                and ev.get("description") == body["description"]
+                and (not location or ev.get("location") == location)
+                and bool(priv.get("macp_fixed")) == fixed
+                and (not fixed
+                     or _reminder_key(ev.get("reminders")) == _reminder_key(body["reminders"]))):
             return "unchanged"
-        # Text-only change (title, next_action, source): keep the event's own
+        # Text-only change (title, next_action, source, location, reminders): keep the event's own
         # start/end — re-sending `desired` would revert a pulled multi-day or
         # overnight shape the md cannot express.
         body["start"], body["end"] = ev["start"], ev["end"]
@@ -1105,6 +1175,8 @@ def sync_due_tasks_to_calendar(
             next_action=str(row["next_action"] or ""),
             source_path=source_path,
             due_from_scheduled=not has_due,
+            fixed=_opted_out(source_path),
+            location=_location(source_path),
         )
         if result != "unchanged":
             created_or_updated += 1
