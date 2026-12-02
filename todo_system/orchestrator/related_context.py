@@ -65,8 +65,8 @@ write AND would hide the fact that nothing is indexed yet. Edge freshness is the
 todo-sync daemon's job (it calls ``scan_vault_and_index`` every cycle), so
 nothing here scans the vault. The journal mode is left alone on purpose: WAL
 would create ``relations.sqlite-wal`` / ``-shm``, which are NOT gitignored in the
-vault, and untracked files under ``Memory/`` stall the 5-minute queue
-(CLAUDE.md §10.1).
+vault, and untracked files under ``Memory/`` stay invisible to worker worktrees and the
+remote until committed (CLAUDE.md §10.1).
 
 CLI (``planner_tick.sh`` / ``brief.sh``; always exits 0):
 

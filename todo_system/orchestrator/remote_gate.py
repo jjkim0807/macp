@@ -95,7 +95,7 @@ JOBS_DIR = jobs.JOBS_DIR
 # Per-install scratch for the budget ledger — gitignored Worker/_state, anchored
 # like beta_publish's LOCK_DIR: the engine root in a checkout (immune to a
 # redirected vault), the vault in an installed wheel (no writable Worker/ beside
-# site-packages). Nothing here is canon; committing it would stall the queue.
+# site-packages). Nothing here is canon: it is regenerable runtime state, so it is not tracked.
 _SCRATCH_ROOT = _VAULT_DATA_ROOT if paths.is_installed() else paths.engine_root()
 BUDGET_PATH = _SCRATCH_ROOT / "Worker" / "_state" / "remote_gate_budget.json"
 # The ONE emulator-node lock, shared with screen_check (runner.py passes the same
