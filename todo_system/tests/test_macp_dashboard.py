@@ -315,8 +315,10 @@ class ProjectsSectionTests(unittest.TestCase):
         human = {r["slug"] for r in d["human"] + d["human_later"] if r["why"] == "parked"}
         self.assertNotIn("fxp-mid", attention)
         self.assertNotIn("fxp-mid", human)
-        self.assertIn("fxp-d", attention)          # a parked leaf still surfaces
+        # a parked leaf still surfaces — once, in the person's list (one task, one
+        # place: docs/dashboard-parity.md "Page layout")
         self.assertIn("fxp-d", human)
+        self.assertNotIn("fxp-d", attention)
         by = {p["slug"]: p for p in d["projects"]}
         self.assertEqual(by["fxp"]["attention"], 1)   # fxp-d only, not the umbrella
 
@@ -331,8 +333,10 @@ class ProjectsSectionTests(unittest.TestCase):
         (tmp / "assign" / "fxp-mid.json").write_text(json.dumps(
             {"task_id": "fxp-mid", "agent_id": "w1", "state": "awaiting_human",
              "updated_ts": "2026-01-01T00:00:03"}), encoding="utf-8")
-        attention = {r["task"] for r in M.collect_status()["attention"]}
-        self.assertIn("fxp-mid", attention)
+        d = M.collect_status()
+        parked = {r["slug"] for r in d["human"] if r["why"] == "parked"}
+        self.assertIn("fxp-mid", parked)           # the person's list, and only there
+        self.assertNotIn("fxp-mid", {r["task"] for r in d["attention"]})
 
     def test_projects_leave_the_human_list(self):
         d = M.collect_status()
@@ -621,8 +625,11 @@ class InfoDietShell(unittest.TestCase):
         self.assertIn(".prj .main>div{white-space:nowrap", self.HTML)
 
     def test_status_card_three_counts_and_moved_metrics(self):
-        for label in ("<span>주의</span>", "<span>결정</span>", "<span>실행 중</span>"):
+        for label in ("<span>결정·급한 것</span>", "<span>깨진 것</span>", "<span>실행 중</span>"):
             self.assertIn(label, self.HTML, label)
+        # the counts read in section order (docs/dashboard-parity.md "Page layout")
+        self.assertLess(self.HTML.index('id="mv-human"'), self.HTML.index('id="mv-attn"'))
+        self.assertLess(self.HTML.index('id="mv-attn"'), self.HTML.index('id="mv-active"'))
         # the 3 action counts stay on the first screen (before 시스템 상세); runs today /
         # usage / slots moved into it (after d-sys).
         d_sys = self.HTML.index('id="d-sys"')
@@ -2573,7 +2580,7 @@ class QueueCollectTests(unittest.TestCase):
         for key in ("'queue'", "'queue-upcoming'", "'queue-blocked'"):
             self.assertIn(key, html)
         self.assertIn("'mdash.sec.'+s", html)
-        self.assertIn("fill('queue',q,queueRow,'대기 중인 task 없음')", html)   # no foldFill
+        self.assertIn("fill('queue',q,queueRow,'대기 중인 태스크 없음')", html)   # no foldFill
         self.assertNotIn("foldFill('queue'", html)
         self.assertIn('data-open="task:${esca(r.slug)}"', html)
         for w in ("next_tick", "checkout_busy", "gradle_cap", "usage_hold", "paused",
@@ -2990,8 +2997,18 @@ class StatusBackgroundRefreshTests(unittest.TestCase):
 # 2026-11-29: +246 bytes = the triage card's button hints (macp-review-pr-blocked-card-
 # plain-reason): triBlock draws one `.note.thint` line per action's `hint`, its comment
 # and one CSS rule (.thint); the rest of the page is byte-identical.
-_KO_HTML_SHA256 = "b9794a33c0b8ea01bae2f40100fd386367c8b81c0f8c2bb4b394c4426477585e"
-_KO_HTML_LEN = 57493
+# 2026-12-04: +2480 bytes = the UI·UX pass (macp-dashboard-uiux-pass-with-screenshots,
+# docs/dashboard-parity.md "Page layout"): sections in the order 결정할 것 → 깨진 것 →
+# 실행 중 → 대기 중 → 프로젝트 and the status counts in that order; one word per state
+# (선행 대기 and 시작일 전 shared by the person's and the queue's folds, 선행 대기 gray);
+# the ledger-state badge map (ST: Korean label, raw state in the tooltip); no in_progress
+# badge under 실행 중; noteLine (skips a note the card says, `note_in_card`); the cards on
+# their own line under a row (.hascard / .cards); a broken row's retry line (wait_text); the
+# theme-aware project chip (--h); a project's ⚠ in the attention colour and its comment;
+# the 390px header and project-row rules; the filled buttons' text colour; the 시스템 상세
+# count gone (6 new i18n keys, 5 removed); the rest of the page is byte-identical.
+_KO_HTML_SHA256 = "42475b73a1531d04dce958409b3396a4bb8ad5094f46ece30c81471ff3104011"
+_KO_HTML_LEN = 59973
 _HANGUL = re.compile("[가-힣]")
 
 

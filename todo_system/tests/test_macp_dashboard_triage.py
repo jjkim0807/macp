@@ -159,28 +159,30 @@ class _TriageVault(unittest.TestCase):
 
 
 class StatusCarriesTriage(_TriageVault):
-    def test_attention_and_parked_rows_carry_the_same_card(self):
+    def test_parked_rows_carry_the_card_in_the_person_list_only(self):
         d = self.status()
         attn = {r["task"]: r for r in d["attention"]}
         parked = {r["slug"]: r for r in d["human"] if r["why"] == "parked"}
-        self.assertEqual(set(attn), {self.REVIEW, self.ORPHAN})
         self.assertEqual(set(parked), {self.REVIEW, self.ORPHAN})
-        card = attn[self.REVIEW]["triage"]
+        # one task, one place (docs/dashboard-parity.md "Page layout"): a parked
+        # task is the person's row and no longer a second, identical attention row
+        self.assertEqual(set(attn) & set(parked), set())
+        card = parked[self.REVIEW]["triage"]
         self.assertEqual(card["rule"], "review_pr")
         self.assertEqual([a["id"] for a in card["actions"]], ["merge", "instruct", "cancel"])
         self.assertEqual([a["label"] for a in card["actions"]], ["머지", "지시 추가", "취소"])
         self.assertIn("머지만 남았", card["reason"])
-        self.assertEqual(parked[self.REVIEW]["triage"], card)
-        self.assertEqual(attn[self.ORPHAN]["triage"]["rule"], "orphan_redelivery")
-        self.assertEqual(parked[self.ORPHAN]["triage"], attn[self.ORPHAN]["triage"])
-        # recent shares the attention row objects, so the card rides along
+        self.assertEqual(parked[self.ORPHAN]["triage"]["rule"], "orphan_redelivery")
+        # recent shares the ledger row objects, which got the same card
         recent = {r["task"]: r for r in d["recent"]}
         self.assertEqual(recent[self.REVIEW]["triage"], card)
+        # the parked row shows the task's title, not its slug
+        self.assertEqual(parked[self.REVIEW]["title"], recent[self.REVIEW]["title"])
 
     def test_existing_fields_are_untouched(self):
         d = self.status()
-        row = {r["task"]: r for r in d["attention"]}[self.REVIEW]
-        for key in ("task", "state", "agent", "note", "age", "refail", "group", "title"):
+        row = {r["task"]: r for r in d["recent"]}[self.REVIEW]
+        for key in ("task", "state", "agent", "note", "age", "refail", "title"):
             self.assertIn(key, row)
         self.assertEqual(row["state"], "awaiting_human")
         parked = {r["slug"]: r for r in d["human"] if r["why"] == "parked"}[self.REVIEW]
@@ -209,9 +211,9 @@ class StatusCarriesTriage(_TriageVault):
         with mock.patch.object(triage, "diagnose", flaky), \
                 self.assertLogs("macp.dashboard", level="WARNING") as logs:
             d = self.status()
-        attn = {r["task"]: r for r in d["attention"]}
-        self.assertNotIn("triage", attn[self.REVIEW])
-        self.assertEqual(attn[self.ORPHAN]["triage"]["rule"], "orphan_redelivery")
+        parked = {r["slug"]: r for r in d["human"] if r["why"] == "parked"}
+        self.assertNotIn("triage", parked[self.REVIEW])     # still listed, without a card
+        self.assertEqual(parked[self.ORPHAN]["triage"]["rule"], "orphan_redelivery")
         self.assertTrue(any(f"triage failed task={self.REVIEW} err=RuntimeError" in line
                             for line in logs.output), logs.output)
 
@@ -223,9 +225,9 @@ class StatusCarriesTriage(_TriageVault):
         self.assertEqual(con.execute("SELECT status FROM tasks WHERE slug=?",
                                      (self.REVIEW,)).fetchone(), ("open",))
         con.close()
-        attn = {r["task"]: r for r in self.status()["attention"]}
-        self.assertIn(self.REVIEW, attn)                 # todo.db still says open
-        self.assertNotIn("triage", attn[self.REVIEW])    # the md already says done
+        parked = {r["slug"]: r for r in self.status()["human"] if r["why"] == "parked"}
+        self.assertIn(self.REVIEW, parked)                 # todo.db still says open
+        self.assertNotIn("triage", parked[self.REVIEW])    # the md already says done
 
     def test_the_triage_path_runs_no_subprocess(self):
         # /api/status stays a local read: no gh, git or network on the triage path
@@ -262,8 +264,17 @@ class StatusNamesTheCause(_TriageVault):
 
     def test_api_status_carries_the_named_cause_and_the_button_hints(self):
         from todo_system import i18n
-        attn = {r["task"]: r for r in self.status()["attention"]}
-        own = attn[self.OWN]["triage"]
+        d = self.status()
+        attn = {r["task"]: r for r in d["attention"]}
+        parked = {r["slug"]: r for r in d["human"] if r["why"] == "parked"}
+        # One place each (docs/dashboard-parity.md "Page layout"): the conflict a
+        # person must settle is the person's row; the vault-sync conflict the engine
+        # retries by itself is a broken row, never the person's list.
+        self.assertIn(self.OWN, parked)
+        self.assertNotIn(self.OWN, attn)
+        self.assertIn(self.SYNC, attn)
+        self.assertNotIn(self.SYNC, {r["slug"] for r in d["human"] + d["human_later"]})
+        own = parked[self.OWN]["triage"]
         self.assertEqual(own["rule"], "review_pr")
         self.assertEqual(own["reason"], i18n.t("triage.review_pr.reason_conflict", n=2))
         self.assertEqual(own["advice"], i18n.t("triage.review_pr.advice_conflict", n=2,
@@ -349,7 +360,11 @@ class _GitTriageVault(_TriageVault):
         return [f for f in self.git("log", "-1", "--format=", "--name-only").splitlines() if f]
 
     def card(self, slug: str, port: int | None = None) -> dict | None:
-        rows = {r["task"]: r for r in self.status(port)["attention"]}
+        # A task sits in one place (docs/dashboard-parity.md "Page layout"): a parked
+        # task is the person's row, a failed one the attention row.
+        d = self.status(port)
+        rows = {r["task"]: r for r in d["attention"]}
+        rows.update({r["slug"]: r for r in d["human"] if r.get("why") == "parked"})
         return rows[slug].get("triage")
 
 
@@ -579,7 +594,12 @@ class DecisionStatus(_DecisionVault):
         self.assertIs(row["urgent"], True)
         self.assertEqual(row["due"], "")
         self.assertEqual(row["group"], "")
-        self.assertEqual(sorted(k for k in row if k != "decision"), sorted(_ROW_KEYS))
+        # the row note is the card's question, so the page draws the card alone
+        # (additive `note_in_card`, docs/dashboard-parity.md "Page layout")
+        self.assertEqual(row["action"], "Pick a budget plan")
+        self.assertIs(row["note_in_card"], True)
+        self.assertEqual(sorted(k for k in row if k not in ("decision", "note_in_card")),
+                         sorted(_ROW_KEYS))
 
     def test_decision_rows_come_first(self):
         self.human()
