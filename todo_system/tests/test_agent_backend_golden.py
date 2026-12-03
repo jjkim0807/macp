@@ -166,7 +166,7 @@ def test_literal_argv_implement_mcp_on_usage_on(monkeypatch, tmp_path):
         "Bash(wc:*)", "Bash(pwd:*)", "Bash(git:*)", "Bash(gradlew:*)",
         "Bash(./gradlew:*)", "Bash(uv:*)", "Bash(pytest:*)", "Bash(npm:*)",
         "Bash(pnpm:*)", "Bash(node:*)", "Bash(npx:*)", "Bash(flutter:*)",
-        "Bash(dart:*)", "Bash(macp-sms:*)", "Bash(macp-browser:*)",
+        "Bash(dart:*)", "Bash(godot:*)", "Bash(macp-sms:*)", "Bash(macp-browser:*)",
         "Bash(macp-remote-gate:*)", "Bash(macp-emulator:*)", "Bash(macp-mail:*)",
         "Bash(macp-recall:*)", "mcp__macp-browser__*",
         "--add-dir", str(wr),

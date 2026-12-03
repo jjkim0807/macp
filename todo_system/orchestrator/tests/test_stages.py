@@ -4943,3 +4943,12 @@ class PushGuardEmptyHooksPathTest(unittest.TestCase):
         hook, root_file, in_git = self._run(False, 128, "")
         self.assertFalse(root_file)
         self.assertFalse(in_git)
+
+
+def test_verify_can_run_godot_gate_but_not_timeout():
+    # 2026-12-03: five Godot tasks parked — verify could not run the headless
+    # gate their AC names. godot is a project test runner like gradle/flutter;
+    # timeout would wrap any command, so it stays out of the read-only stage.
+    tools = stages._safe_tools("verify", "Bash(timeout:*) Bash(godot:*)")
+    assert "Bash(godot:*)" in tools
+    assert "Bash(timeout:*)" not in tools

@@ -225,7 +225,11 @@ def required_capabilities(stage: str) -> frozenset[str]:
 # one human intervention and two worker runs.
 FALLBACK_RUNNER_TOOLS = (
     "Bash(gradlew:*) Bash(./gradlew:*) Bash(uv:*) Bash(pytest:*) Bash(npm:*) "
-    "Bash(pnpm:*) Bash(node:*) Bash(npx:*) Bash(flutter:*) Bash(dart:*)"
+    "Bash(pnpm:*) Bash(node:*) Bash(npx:*) Bash(flutter:*) Bash(dart:*) "
+    # Godot projects' headless gate (`godot --headless --path . --script …`).
+    # Added 2026-12-03: five Godot tasks parked because verify could not run the
+    # gate their AC names. `timeout` stays out — it would wrap any command.
+    "Bash(godot:*)"
 )
 
 # The phone-SMS inbox CLI (CLAUDE.md §11, todo_system.sms) for tasks that need
