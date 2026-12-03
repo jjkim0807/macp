@@ -315,8 +315,10 @@ class ProjectsSectionTests(unittest.TestCase):
         human = {r["slug"] for r in d["human"] + d["human_later"] if r["why"] == "parked"}
         self.assertNotIn("fxp-mid", attention)
         self.assertNotIn("fxp-mid", human)
-        self.assertIn("fxp-d", attention)          # a parked leaf still surfaces
+        # a parked leaf still surfaces — once, in the person's list (one task, one
+        # place: docs/dashboard-parity.md "Page layout")
         self.assertIn("fxp-d", human)
+        self.assertNotIn("fxp-d", attention)
         by = {p["slug"]: p for p in d["projects"]}
         self.assertEqual(by["fxp"]["attention"], 1)   # fxp-d only, not the umbrella
 
@@ -331,8 +333,10 @@ class ProjectsSectionTests(unittest.TestCase):
         (tmp / "assign" / "fxp-mid.json").write_text(json.dumps(
             {"task_id": "fxp-mid", "agent_id": "w1", "state": "awaiting_human",
              "updated_ts": "2026-01-01T00:00:03"}), encoding="utf-8")
-        attention = {r["task"] for r in M.collect_status()["attention"]}
-        self.assertIn("fxp-mid", attention)
+        d = M.collect_status()
+        parked = {r["slug"] for r in d["human"] if r["why"] == "parked"}
+        self.assertIn("fxp-mid", parked)           # the person's list, and only there
+        self.assertNotIn("fxp-mid", {r["task"] for r in d["attention"]})
 
     def test_projects_leave_the_human_list(self):
         d = M.collect_status()

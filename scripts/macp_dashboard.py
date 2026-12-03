@@ -1156,7 +1156,10 @@ def collect_human(assignments: list[dict], today: dt.date | None = None,
         if (r["state"] == "awaiting_human"
                 and not is_closed(r.get("todo_status"))
                 and r["task"] not in umbrellas):
-            items.append({"slug": r["task"], "title": r["task"], "category": "dev",
+            # collect_status has already tied the ledger row to its todo title; the
+            # slug is only the fallback (a parked row used to show its slug, 2026-12-03)
+            items.append({"slug": r["task"], "title": r.get("title") or r["task"],
+                          "category": "dev",
                           "action": r["note"] or i18n.t("dash.human.parked"), "why": "parked",
                           "project": r.get("project", ""), "due": "", "not_before": "",
                           "urgent": True, "later": False,
@@ -1265,6 +1268,19 @@ def _title_map() -> dict:
                 for slug, title in con.execute("SELECT slug, title FROM tasks"):
                     if title:
                         m[slug] = title
+    except Exception:
+        pass
+    return m
+
+
+def _tag_map() -> dict:
+    """{slug: comma-joined tags} from todo.db ({} when unreadable)."""
+    m = {}
+    try:
+        with _ro_conn(TODO_DB) as con:
+            if con is not None:
+                for slug, tags in con.execute("SELECT slug, COALESCE(tags,'') FROM tasks"):
+                    m[slug] = tags or ""
     except Exception:
         pass
     return m
@@ -1860,6 +1876,103 @@ def _attach_decisions(human: list[dict]) -> None:
     human.sort(key=lambda r: "decision" not in r)
 
 
+# ---- One task, one place (docs/dashboard-parity.md "Page layout") ----------
+# The seven lists of /api/status that draw a task as something to do or being
+# done. A task sits in at most one of them. Not counted: `projects` (one overview
+# card per parent task), `recent` / `runs` (history) and `active` / `queue` (the
+# pre-split aliases of running / waiting; a client draws one or the other).
+PLACEMENT_KEYS = ("human", "human_later", "attention", "running", "waiting",
+                  "queue_upcoming", "queue_blocked")
+# A parked row whose triage card says the engine carries on by itself
+# (orchestrator/triage.py rules 9b and 11): a person has nothing to do, so the
+# row belongs in 깨진 것 and never in the person's list.
+ENGINE_PARK_RULES = frozenset({"vault_conflict_retry", "rescope_pending"})
+
+
+def _slug_of(row: dict) -> str:
+    return str(row.get("slug") or row.get("task") or "")
+
+
+def _placement_rank(key: str, row: dict) -> int:
+    """Which list keeps a task that several lists hold (lower wins).
+
+    The ledger first, since it says what is happening to the task now: running ·
+    assigned to a worker · parked for a person · broken. Then the task file, which
+    says what should happen next: queued · start date ahead · waiting on
+    prerequisites · a person's to-do · a person's to-do with a start date ahead."""
+    if key == "running":
+        return 0
+    if key == "waiting":
+        return 1 if row.get("wait") == "assigned" else 4
+    if key == "human":
+        return 2 if row.get("why") == "parked" else 7
+    return {"attention": 3, "queue_upcoming": 5, "queue_blocked": 6,
+            "human_later": 8}.get(key, 9)
+
+
+def _settle_owners(human: list[dict], human_later: list[dict], attention: list[dict],
+                   queue: dict) -> None:
+    """The placements a rank alone cannot settle, in place.
+
+    * A parked row whose card the engine carries on by itself (ENGINE_PARK_RULES)
+      leaves the person's list; 깨진 것 keeps it.
+    * A prerequisite chain (`worker_mode: blocked` with `depends_on`, i.e. a
+      `queue_blocked` row) belongs to whoever takes it when the chain completes,
+      as task_deps.is_human_task draws the line: the worker's (on_unblock a worker
+      mode, no human_gate, auto_activate on, no decision marker) stays in the
+      queue and leaves the person's lists; a person's leaves the queue, but only
+      when a person's list really holds it, so no task falls off the page.
+    * A failed row the orchestrator will retry takes the queue's verdict
+      (`wait`, `wait_text`) onto its 깨진 것 row before its queue row goes.
+    """
+    engine = {r["task"] for r in attention
+              if r.get("state") == "awaiting_human"
+              and (r.get("triage") or {}).get("rule") in ENGINE_PARK_RULES}
+    human[:] = [r for r in human if not (r.get("why") == "parked" and r["slug"] in engine)]
+    tags = _tag_map()
+    mine = {r["slug"] for r in (*human, *human_later)}
+    worker_chain, person_chain = set(), set()
+    for r in queue.get("queue_blocked") or []:
+        s = r["slug"]
+        if _worker_takes_over_on_unblock(s) and not _is_decision(tags.get(s, ""), s):
+            worker_chain.add(s)
+        elif s in mine:
+            person_chain.add(s)
+    # a parked row stays: the ledger outranks the task file (see _placement_rank)
+    human[:] = [r for r in human if r.get("why") == "parked" or r["slug"] not in worker_chain]
+    human_later[:] = [r for r in human_later if r["slug"] not in worker_chain]
+    queue["queue_blocked"] = [r for r in queue.get("queue_blocked") or []
+                              if r["slug"] not in person_chain]
+    snap = {q["slug"]: q for q in queue.get("queue") or []}
+    for r in attention:
+        q = snap.get(r["task"])
+        if r.get("state") == "failed" and q is not None:
+            r["wait"] = q.get("wait") or ""
+            r["wait_text"] = q.get("wait_text") or ""
+
+
+def _one_place(lists: dict[str, list[dict]]) -> dict[str, list[str]]:
+    """Keep each task in the one placement list that ranks it first and drop its
+    rows from the others, in place. Returns {key: [dropped slugs]}."""
+    entries = [(_placement_rank(k, r), k, i, r) for k in PLACEMENT_KEYS
+               for i, r in enumerate(lists.get(k) or [])]
+    entries.sort(key=lambda e: e[0])               # stable: list order breaks ties
+    seen: set[str] = set()
+    keep: dict[str, set[int]] = {k: set() for k in PLACEMENT_KEYS}
+    dropped: dict[str, list[str]] = {}
+    for _rank, k, i, r in entries:
+        s = _slug_of(r)
+        if s and s in seen:
+            dropped.setdefault(k, []).append(s)
+            continue
+        seen.add(s)
+        keep[k].add(i)
+    for k in PLACEMENT_KEYS:
+        if k in lists:
+            lists[k][:] = [r for i, r in enumerate(lists[k]) if i in keep[k]]
+    return dropped
+
+
 def collect_usage_value() -> dict:
     """`{"usage_value": model}` for /api/status, or `{}`.
 
@@ -1914,7 +2027,7 @@ def collect_status() -> dict:
     umbrellas = _umbrellas_in_progress()
     attention = [r for r in a if r["state"] in ("awaiting_human", "failed")
                  and not is_closed(r.get("todo_status"))
-                 and r["task"] not in umbrellas][:12]
+                 and r["task"] not in umbrellas]
     projects_rows = collect_projects(a)
     human_all = collect_human(a, projects={p["slug"] for p in projects_rows},
                               umbrellas=umbrellas)
@@ -1923,15 +2036,38 @@ def collect_status() -> dict:
     # Triage-row contract — SoT: todo_system/orchestrator/triage.py docstring.
     # Additive: attention rows and human `why == "parked"` rows gain `triage`
     # {rule, reason, evidence, advice, actions}; recent shares the attention row
-    # objects, so it rides along there too. Fail-soft per row.
+    # objects, so it rides along there too. Fail-soft per row. Attached before
+    # the placement below, which reads a parked row's card rule.
     _attach_triage(attention, [r for r in human if r.get("why") == "parked"])
+    usage = collect_usage()
+    queue = collect_queue(usage=usage)
+
+    # One task, one place — SoT: docs/dashboard-parity.md "Page layout". The lists
+    # above overlap (a parked task is a person's row AND a broken row, a
+    # prerequisite chain is a person's "blocked" row AND a queue row, a failed
+    # retry is broken AND queued); settle the owners, then keep each task in the
+    # one list that ranks it first. Rows only leave lists; no key changes.
+    _settle_owners(human, human_later, attention, queue)
+    waiting = collect_waiting([r for r in a if r["state"] == "dispatched"],
+                              queue.get("queue") or [])
+    _one_place({"human": human, "human_later": human_later, "attention": attention,
+                "running": running_rows, "waiting": waiting,
+                "queue_upcoming": queue.setdefault("queue_upcoming", []),
+                "queue_blocked": queue.setdefault("queue_blocked", [])})
+    # the pre-split alias `queue` keeps only the rows `waiting` kept
+    queued = {r["slug"] for r in waiting if r.get("wait") != "assigned"}
+    queue["queue"] = [q for q in queue.get("queue") or [] if q["slug"] in queued]
+    attention = attention[:12]
     # Decision-card contract — SoT: the same docstring, "Decision cards".
     # Additive: an answerable decision row of `human` gains `decision`
     # {question, options}, is urgent and leads the list. Fail-soft per row.
     _attach_decisions(human)
-    for r in (*active, *running_rows, *attention, *human, *human_later):
-        # a decision is never folded into its project group: it is the thing to answer
-        r["group"] = "" if "decision" in r else _group_of(r)
+    for r in (*active, *running_rows, *attention, *human_later):
+        r["group"] = _group_of(r)
+    for r in human:
+        # A decision or an urgent row is never folded into its project group: it
+        # is the thing to do now (a fold hid a PR's [머지] button, 2026-12-03).
+        r["group"] = "" if ("decision" in r or r.get("urgent")) else _group_of(r)
 
     # ---- worker-state derivation (why "idle"?) ----
     # Gather the pure function's inputs from the same live data the rest of the
@@ -1940,7 +2076,6 @@ def collect_status() -> dict:
     # a missing input degrades the answer, it never breaks /api/status.
     running = _worker_running()
     paused = (STATE / "PAUSED").exists()
-    usage = collect_usage()
     usage_allowed = bool((usage or {}).get("allowed", True))
     in_flight = [{"checkout": r.get("checkout"),
                   "label": r.get("checkout_label") or r.get("checkout") or "?",
@@ -1973,7 +2108,6 @@ def collect_status() -> dict:
         budget=budget,
         cap=cap,
     )
-    queue = collect_queue(usage=usage)
 
     return {
         "now": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -2000,10 +2134,9 @@ def collect_status() -> dict:
         **queue,
         # Running / waiting — SoT: docs/dashboard-parity.md "Running and waiting".
         # Additive: `active` and `queue` above keep their old meaning for a
-        # client that predates the split.
+        # client that predates the split (`queue` minus the rows placed elsewhere).
         "running": running_rows,
-        "waiting": collect_waiting([r for r in a if r["state"] == "dispatched"],
-                                   queue.get("queue") or []),
+        "waiting": waiting,
         # Usage vs results — SoT: todo_system/usage_value.py docstring. Additive:
         # one key, left out when its build fails.
         **collect_usage_value(),
