@@ -340,6 +340,12 @@ class PageOrder(unittest.TestCase):
                      "유휴 (idle)", "hs:'idle'", "'b-fail'],manual"):
             self.assertNotIn(gone, html)
 
+    def test_a_projects_warning_is_not_the_failure_red(self):
+        # ⚠ N counts parked and failed tasks; red stays with a broken row's 실패 badge
+        html = M.render_html("ko")
+        self.assertIn('<span class="badge b-wait">⚠ ${r.attention}</span>', html)
+        self.assertIn("failed:['실패','b-fail']", html)
+
 
 class PlacementRules(unittest.TestCase):
     """_one_place on hand-made lists: rank decides, ties keep list order."""

@@ -2997,18 +2997,18 @@ class StatusBackgroundRefreshTests(unittest.TestCase):
 # 2026-11-29: +246 bytes = the triage card's button hints (macp-review-pr-blocked-card-
 # plain-reason): triBlock draws one `.note.thint` line per action's `hint`, its comment
 # and one CSS rule (.thint); the rest of the page is byte-identical.
-# 2026-12-04: +2330 bytes = the UI·UX pass (macp-dashboard-uiux-pass-with-screenshots,
+# 2026-12-04: +2480 bytes = the UI·UX pass (macp-dashboard-uiux-pass-with-screenshots,
 # docs/dashboard-parity.md "Page layout"): sections in the order 결정할 것 → 깨진 것 →
 # 실행 중 → 대기 중 → 프로젝트 and the status counts in that order; one word per state
 # (선행 대기 and 시작일 전 shared by the person's and the queue's folds, 선행 대기 gray);
 # the ledger-state badge map (ST: Korean label, raw state in the tooltip); no in_progress
 # badge under 실행 중; noteLine (skips a note the card says, `note_in_card`); the cards on
 # their own line under a row (.hascard / .cards); a broken row's retry line (wait_text); the
-# theme-aware project chip (--h); the 390px header and project-row rules; the filled
-# buttons' text colour; the 시스템 상세 count gone (6 new i18n keys, 5 removed); the rest of
-# the page is byte-identical.
-_KO_HTML_SHA256 = "fae69232c4a3c0aadc7da915b5bd8cc3eb47ed6bda392342b72a6a205ce8b2ce"
-_KO_HTML_LEN = 59823
+# theme-aware project chip (--h); a project's ⚠ in the attention colour and its comment;
+# the 390px header and project-row rules; the filled buttons' text colour; the 시스템 상세
+# count gone (6 new i18n keys, 5 removed); the rest of the page is byte-identical.
+_KO_HTML_SHA256 = "42475b73a1531d04dce958409b3396a4bb8ad5094f46ece30c81471ff3104011"
+_KO_HTML_LEN = 59973
 _HANGUL = re.compile("[가-힣]")
 
 

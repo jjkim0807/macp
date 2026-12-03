@@ -8,6 +8,175 @@ operator vault keeps its own `docs/dashboard-parity.md`, and for these sections
 that copy points here. The older contracts that code comments cite (the theme
 tokens, the human `why` table, the queue) are still in the vault's copy.
 
+## Page layout
+
+The page used to open with the project overview, so the decisions sat below it.
+It also drew one task in two or three places: a prerequisite chain under the
+person's 「대기 중 (블록)」 and again under the queue's 「선행 대기」, a parked task
+under 결정할 것 and again under 깨진 것 with the same card, and a failed retry under
+깨진 것 and again under 대기 중. Now the page reads top-down in the order a person
+acts, each task is in one place, and one state has one word. The screenshots
+behind these rules come from `scripts/dashboard_screens/` (six synthetic cases,
+before and after).
+
+### 1. Section order
+
+| # | section (ko title) | from `/api/status` | default |
+|---|---|---|---|
+| 1 | status card: the state line and three counts, 결정·급한 것 · 깨진 것 · 실행 중 | `worker_state`, the lists below | always shown |
+| 2 | 결정할 것 · 🔥 급한 것, then the folds 🎓 현생 · 🛠 개발 프로젝트 · 🔗 선행 대기 · ⏳ 시작일 전 | `human`, `human_later` | urgent rows open, folds closed |
+| 3 | 깨진 것 | `attention` | open; hidden when empty |
+| 4 | 실행 중 | `running` | open |
+| 5 | 대기 중, then the folds ⏳ 시작일 전 · 🔗 선행 대기 | `waiting`, `queue_upcoming`, `queue_blocked` | closed |
+| 6 | 프로젝트, then the fold 보류 | `projects` | open, top 5 |
+| 7 | 사용량 대비 결과 | `usage_value` | closed |
+| 8 | 시스템 상세 (history, agents, …) | `recent`, `runs`, `agents`, … | closed |
+
+Why this order: a person opens the page to see whether anything is theirs. The
+first screen answers that with the three counts and, right under them, the list
+only a person can clear. Broken runs come next, because some of them turn into a
+person's job. Running and waiting say what the machines are doing. The project
+overview summarizes all of the above as progress bars, so it reads after them,
+not before. The three counts follow the sections they count, in the same order.
+
+### 2. One task, one place
+
+The seven lists that draw a task as something to do or being done hold each
+task **at most once**: `human`, `human_later`, `attention`, `running`,
+`waiting`, `queue_upcoming` and `queue_blocked`. The server settles this in
+`collect_status`. A client draws each list where it always has and never
+removes duplicates itself. Rows only leave lists. No key changes name or type.
+
+Who keeps a task that several lists would hold:
+
+1. **The ledger first** (it says what is happening now), then the task file.
+   The order is: running (`running`) → assigned to a worker (`waiting`,
+   `wait: "assigned"`) → parked for a person (`human`, `why: "parked"`) →
+   broken (`attention`) → queued (`waiting`) → start date ahead
+   (`queue_upcoming`) → waiting on prerequisites (`queue_blocked`) → a person's
+   to-do (`human`) → a person's to-do with a start date ahead (`human_later`).
+   The first list in this order keeps the task.
+2. **A parked task is the person's row.** It is drawn under 결정할 것 with its
+   decision and triage cards, and no longer in `attention`. The exception is a
+   park the engine carries on by itself (triage rule `vault_conflict_retry` or
+   `rescope_pending`): a person has nothing to do there, so it stays in
+   `attention` only.
+3. **A prerequisite chain** (`worker_mode: blocked` with `depends_on`) belongs
+   to whoever takes it when its prerequisites are done. If the worker takes it
+   (`on_unblock` is a worker mode, `auto` by default, with no `human_gate`, no
+   `auto_activate: false` and no decision marker), it is in `queue_blocked`
+   only. If a person takes it (`on_unblock: manual`, `human_gate: true` or a
+   decision marker), it is in the person's 🔗 선행 대기 fold only (`human`,
+   `why: "blocked"`). A task blocked by hand without `depends_on` is the
+   person's, because no chain will release it.
+4. **A failed run the orchestrator retries by itself** is in `attention` only,
+   and its row gains two keys from the queue: `wait` (`cooldown` or
+   `capacity`) and `wait_text`, the line the queue used to show (「실패 쿨다운 —
+   06:28 재시도 예정 (↻1)」). A failed task someone took over by hand
+   (`worker_mode: manual`) stays in `attention` until its ledger row closes.
+5. A parked row's `title` is the task's title (it used to be the slug).
+
+Outside the rule: `projects` (one overview card per parent task), `recent` and
+`runs` (history, which repeats tasks by nature), and `active` and `queue`. Those
+two are the pre-split names of `running` and `waiting`: each is a subset of its
+list, and a client draws one or the other.
+
+### 3. One word per state
+
+| word (ko / en) | where | meaning |
+|---|---|---|
+| 결정할 것 · 🔥 급한 것 / To decide · 🔥 urgent | person section | decisions, and a person's tasks that are due soon or parked |
+| 깨진 것 / Broken | section, status count | a run failed, or the engine resumes a park by itself |
+| 실행 중 / Running | section, status count, `in_progress` badge | a worker is executing it |
+| 대기 중 / Waiting | section | not running yet: assigned, or queued with one line why |
+| 시작일 전 / Before start date | a fold of the person's section and of 대기 중 | `not_before` is ahead; the section says whose |
+| 선행 대기 / Waiting on prerequisites | a fold of both sections; the badge of a `why: "blocked"` row and of a held project with `status: blocked` | something must happen first: a `depends_on` task, or a blocker written by hand |
+| 보류 / On hold | the projects' fold; the badge of a project with `status: waiting` | a parent task set aside |
+| 검토대기 / review | the badge of a parked row | a run waits for a person |
+
+Gone: 「대기 중 (블록)」 (it said 대기 중, like the queue), 「예약됨」 (it meant 시작일 전,
+and 예약 is the calendar's word for a time block), the red 「블록」 badge (an error
+colour for a wait; 선행 대기 is gray now), 「주의」 (the old count label), the
+English 「failed·사람대기」 in a title, 「task」 inside Korean sentences, and
+「유휴 (idle)」 / 「idle」 (now 유휴).
+
+Ledger states are words, not codes: 완료 · 실패 · 연기됨 · 실행 중 · 접수됨 · 배정됨 ·
+사람 대기 (done · failed · deferred · running · accepted · assigned · awaiting
+human). The raw state stays in the tooltip, and an unknown state shows as it is.
+The rows of 실행 중 draw no 실행 중 badge, because the title already says it.
+
+The numbers inside 시스템 상세 are operator metrics with their own definitions.
+For example, `queue` there is `todo.dispatchable` (open tasks a worker could
+take, running ones included), so it can differ from the 대기 중 count.
+
+### 4. Row rules (web and app alike)
+
+1. A `human` row with a `decision` card or `urgent: true` has `group: ""`, so
+   it is never folded under a project header (a fold hid a PR's [머지]).
+2. A row whose own card already says its note carries **`note_in_card: true`**
+   (additive; absent otherwise). Examples: a decision row whose note is the
+   card's question, and a broken or parked row whose ledger note the triage card
+   quotes (「멈춘 이유: …」, 「워커 메모: …」). Draw the card and skip the note line.
+   A row with a card and an empty note draws no 「—」. `recent` rows share their
+   objects with `attention` rows and can carry the key; history ignores it.
+3. A broken row with `wait_text` draws it as a line under the note.
+4. The decision and triage cards take the row's full width on their own line,
+   under the title and badges, not the column left of the badges (at 390 px that
+   column squeezed the options to half the screen).
+5. A project's ⚠ N counts its tasks parked for a person or failed. Draw it in
+   the attention colour (web: `b-wait`). Red stays with the 실패 badge.
+6. A project chip's hue comes from its name and its lightness from the theme
+   (dark 74%, light 26%), so it is readable in both. In light it used to read
+   1.4:1.
+7. At a 390 px width there is no horizontal scroll. A project title keeps at
+   least 45% of its row, and the badges wrap. The header keeps the name, state,
+   graph and theme buttons, and drops the clock and subtitle (the footer has the
+   last update time).
+8. Filled buttons with blue text (card buttons, 더보기, …) use the badge rule's
+   text colour (`--blu` mixed 25% toward `--fg`): plain `--blu` read 4.34:1 in
+   light.
+
+### 5. App follow-up
+
+The duplicates are gone for the app too, since rows left the lists on the
+server. To match the page, `macp-dashboard-android` should:
+
+1. Order its sections as in §1 and show the three first-screen counts in that
+   order, labelled 결정·급한 것 · 깨진 것 · 실행 중.
+2. Draw parked rows and their cards in the person's list only, and stop
+   expecting them in `attention`. An app that merged the two lists by slug can
+   drop that merge.
+3. Draw `wait_text` on a broken row. There is no retry row for it in 대기 중 any
+   more.
+4. Skip the note line of a row with `note_in_card: true`, and draw no 「—」 under
+   a card.
+5. Use the words of §3: 선행 대기 as a gray badge (not red) and as both
+   prerequisite folds, 시작일 전 for both start-date folds, 깨진 것 as the broken
+   title, 유휴 for idle, Korean state badges instead of raw codes, and no state
+   badge on running rows.
+6. Never fold a row with `group: ""` (now urgent rows as well as decisions).
+7. Give project chips a lightness per theme, and draw the project ⚠ in the
+   attention colour.
+8. Put the cards on their own full-width line. At 390 px, keep room for the
+   project title and keep the name in the header.
+9. Drop the 시스템 상세 count badge if the app copied it.
+
+### 6. Where each side lives
+
+- Placement: `scripts/macp_dashboard.py` (`PLACEMENT_KEYS`, `ENGINE_PARK_RULES`,
+  `_placement_rank`, `_settle_owners`, `_one_place`, `_said_in_card`), called
+  from `collect_status`.
+- Words: `DASHBOARD` in `todo_system/i18n.py`. Each phrase has one key, and a
+  phrase used in several places is one key used several times.
+- Web client: the page template (`humanRow`, `attnRow`, `activeRow`, `projRow`,
+  `noteLine`, `badge` with `ST`, `pchip`).
+- Screenshots: `scripts/dashboard_screens/`; its README says how to re-run them.
+- Tests: `todo_system/tests/test_macp_dashboard_one_place.py`. It serves the six
+  synthetic vaults through the real `serve()` and checks the `/api/status` body:
+  no task twice across the seven lists, the old names inside their lists, the
+  same tasks as with placement switched off, the row rules above, and the
+  section order of the page.
+
 ## Running and waiting
 
 A task used to show as "in progress" from the moment the orchestrator pushed it
@@ -69,7 +238,9 @@ translates or rewords it, and never works out a reason by itself.
 2. Draw `waiting` in the order received, with no sorting and no folding by
    project: the order is the information. Show `reason` under the title.
 3. `queue_upcoming` (start date ahead) and `queue_blocked` (waiting on other
-   tasks) stay as they were, under the waiting group.
+   tasks) stay under the waiting group, as the folds 시작일 전 and 선행 대기. They
+   hold the worker's tasks only: a person's task with the same wait is in the
+   person's section ([Page layout §2](#2-one-task-one-place)).
 4. Both lists are read-only: no buttons, no request of their own.
 5. At a 390 px width there is no horizontal scroll.
 
@@ -105,6 +276,8 @@ The field appears on:
 
 Rows of `recent` are the same objects as the attention rows, so they can carry
 the field too. Active rows, deferred rows and other human rows never have it.
+A parked task is in `human` only, so its card shows once. A park the engine
+carries on by itself stays in `attention` only ([Page layout §2](#2-one-task-one-place)).
 The field is **additive**. When it is absent (an older server, a closed task,
 or a diagnosis that failed), render the row exactly as before.
 
@@ -482,8 +655,9 @@ stage's own English `blocked_on`, file and class names included, above
   another rule explains (a device check, a review PR, a re-scope, time-outs, a
   merged PR) get no such card.
 - **The rest of the row.** The row's `action` (its note line) is the card's
-  `question`, and the triage card on a row with a run card quotes no raw
-  blocker. With a block the triage rule is `decision` and offers only
+  `question`, so the row carries `note_in_card: true` and the note line is not
+  drawn ([Page layout §4](#4-row-rules-web-and-app-alike)). The triage card on a
+  row with a run card quotes no raw blocker. With a block the triage rule is `decision` and offers only
   [취소]; without one it stays `blocked` and its advice points at the card.
 - **Answering** uses §2 unchanged (`option` or `text`). Unlike a task-file
   card, this answer carries the task on: the server commits one Progress Log
