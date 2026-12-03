@@ -1951,6 +1951,19 @@ def _settle_owners(human: list[dict], human_later: list[dict], attention: list[d
             r["wait_text"] = q.get("wait_text") or ""
 
 
+def _said_in_card(text: str, row: dict) -> bool:
+    """True when the row's decision or triage card already says `text`: the
+    question repeats it, or the card quotes it (a stop reason in the evidence).
+    The page then draws the card alone (`note_in_card`), not the line twice."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    d, tri = row.get("decision") or {}, row.get("triage") or {}
+    said = (d.get("question"), *(d.get("background") or ()),
+            tri.get("reason"), *(tri.get("evidence") or ()), tri.get("advice"))
+    return any(t in str(s) for s in said if s)
+
+
 def _one_place(lists: dict[str, list[dict]]) -> dict[str, list[str]]:
     """Keep each task in the one placement list that ranks it first and drop its
     rows from the others, in place. Returns {key: [dropped slugs]}."""
@@ -2062,6 +2075,13 @@ def collect_status() -> dict:
     # Additive: an answerable decision row of `human` gains `decision`
     # {question, options}, is urgent and leads the list. Fail-soft per row.
     _attach_decisions(human)
+    # Additive: a row whose note its own card already says (a decision's
+    # question, a stop reason the triage card quotes) gains `note_in_card: true`
+    # and the clients draw the card without the note. The key is absent otherwise.
+    for r, note in (*((r, r.get("action")) for r in human),
+                    *((r, r.get("note")) for r in attention)):
+        if _said_in_card(note, r):
+            r["note_in_card"] = True
     for r in (*active, *running_rows, *attention, *human_later):
         r["group"] = _group_of(r)
     for r in human:
@@ -2247,8 +2267,13 @@ flex:0 1 auto;min-width:0;flex-wrap:wrap}
 .b-def{background:color-mix(in srgb,var(--mut) 15%,var(--card));color:color-mix(in srgb,var(--mut) 75%,var(--fg))}
 .b-pur{background:color-mix(in srgb,var(--pur) 15%,var(--card));color:color-mix(in srgb,var(--pur) 75%,var(--fg))}
 .b-blu{background:color-mix(in srgb,var(--blu) 15%,var(--card));color:color-mix(in srgb,var(--blu) 75%,var(--fg))}
+/* Project chip: the hue is hashed from the name (--h, set inline), the lightness follows
+   the theme — light text on dark, dark text on light (the dark one read 1.4:1 on white). */
 .pchip{display:inline-block;border-radius:6px;padding:1px 7px;font-size:12px;
-font-weight:600;margin-right:5px;border:1px solid var(--bd)}
+font-weight:600;margin-right:5px;border:1px solid hsl(var(--h,0),35%,44%);color:hsl(var(--h,0),65%,74%)}
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]) .pchip{
+color:hsl(var(--h,0),70%,26%);border-color:hsl(var(--h,0),45%,72%)}}
+:root[data-theme="light"] .pchip{color:hsl(var(--h,0),70%,26%);border-color:hsl(var(--h,0),45%,72%)}
 .cp{background:color-mix(in srgb,var(--card),var(--bd));border:1px solid var(--bd);color:var(--mut);border-radius:6px;
 cursor:pointer;font-size:12px;line-height:1;padding:2px 6px;margin-left:5px;white-space:nowrap}
 .cp:hover{color:var(--fg);border-color:var(--blu)}.cp.ok{color:var(--grn);border-color:var(--grn)}
@@ -2265,8 +2290,13 @@ details[open]>summary::before{content:'▾'}
 details>summary .cnt{margin-left:auto}
 .pbar{display:inline-block;width:56px;height:6px;border-radius:3px;background:color-mix(in srgb,var(--card),var(--bd));
 overflow:hidden;vertical-align:middle}.pbar i{display:block;height:100%;background:var(--grn)}
-/* project rows are one line: chip + title clipped with ellipsis (info diet). */
+/* project rows are one line: chip + title clipped with ellipsis (info diet). The title
+   keeps at least 45% of the row; the badges wrap instead (390px clipped it to "…"). */
 .prj .main>div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prj .main{min-width:45%}
+/* Narrow screens: the header keeps the name and the state; the clock and subtitle go
+   (the last update time is in the footer). */
+@media (max-width:480px){header{gap:8px;padding:10px 12px}#clock,.htitle .mut{display:none}}
 /* Folded task groups: same-section rows sharing a project collapse under one tappable
    header row (▸ collapsed / ▾ open); kids are indented and keep their own row behaviour. */
 .grphead{font-weight:600}
@@ -2281,6 +2311,10 @@ border-radius:8px;cursor:pointer;font-size:12px;padding:3px 9px;margin-left:8px;
 /* Triage card under an attention / parked row: reason, evidence, advice, the server's
    buttons, a one-line instruction box and the result sentence (tokens only). */
 .tri{margin-top:6px;border-left:2px solid var(--bd);padding-left:8px}
+/* The cards take the row's full width on their own line under the title and badges, not
+   the column left of the badges (390px squeezed a card's options to half the screen). */
+.row.hascard{flex-wrap:wrap;row-gap:0}
+.cards{flex:1 0 100%;min-width:0}
 .treason{font-size:13px;font-weight:600;overflow-wrap:anywhere}
 .tadv{font-size:13px;margin-top:3px;overflow-wrap:anywhere}
 .tacts{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
@@ -2308,6 +2342,9 @@ footer{text-align:center;color:var(--mut);font-size:12px;padding:16px}
 .lnk{background:color-mix(in srgb,var(--card),var(--bd));border:1px solid var(--bd);color:var(--blu);border-radius:6px;
 cursor:pointer;font-size:13px;padding:5px 10px}
 .lnk:hover{border-color:var(--blu)}
+/* Filled buttons with blue text take the badge rule's text colour (--blu 25% toward --fg):
+   plain --blu on the filled button read 4.34:1 in light, under AA for 12–13px text. */
+.more,.amode,.tbtn,.lnk{color:color-mix(in srgb,var(--blu) 75%,var(--fg))}
 #dv{position:fixed;inset:0;background:var(--bg);z-index:20;overflow-y:auto}
 .pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);border:1px solid var(--bd2);
 border-radius:8px;padding:10px;font-size:13px;margin-top:6px}
@@ -2328,27 +2365,18 @@ border-radius:8px;padding:10px;font-size:13px;margin-top:6px}
   <!-- @@dash.cmt.status@@ — always visible triage -->
   <section class="card" id="c-status">
     <div class="state"><span id="state-line">…</span><span class="sub" id="state-sub"></span><span class="sub" id="state-acct"></span></div>
-    <!-- first screen = status line + 3 action counts (@@dash.cmt.action_counts@@). runs today·
+    <!-- first screen = status line + 3 action counts in section order (@@dash.cmt.action_counts@@). runs today·
          queue·todo open·usage·@@dash.js.slots@@ moved into @@dash.html.system@@ (#sys-metrics / #usage). -->
     <div class="metrics">
-      <div class="m"><b id="mv-attn">–</b><span>@@dash.html.attention@@</span></div>
       <div class="m"><b id="mv-human">–</b><span>@@dash.html.decide@@</span></div>
+      <div class="m"><b id="mv-attn">–</b><span>@@dash.html.broken@@</span></div>
       <div class="m"><b id="mv-active">–</b><span>@@dash.html.in_progress@@</span></div>
     </div>
     <div class="tmsg" id="tri-toast" role="status" hidden></div>
   </section>
 
-  <!-- @@dash.cmt.projects@@ -->
-  <section class="card" id="c-projects">
-    <h2>@@dash.html.projects@@ <span class="cnt" id="cnt-proj">0</span></h2>
-    <div class="list" id="projects"></div>
-    <button class="more" data-sec="projects" hidden>@@dash.html.more@@</button>
-    <details id="d-projhold" hidden style="margin-top:8px">
-      <summary>@@dash.html.on_hold@@ <span class="cnt" id="cnt-projhold">0</span></summary>
-      <div class="list" id="projects-hold"></div>
-    </details>
-  </section>
-
+  <!-- Section order (docs/dashboard-parity.md "Page layout"): what a person acts on first —
+       decide · broken · running · waiting — then the project overview, usage and history. -->
   <!-- @@dash.cmt.human@@ -->
   <section class="card" id="c-human">
     <h2>@@dash.html.to_decide@@ <span class="cnt" id="cnt-urgent">0</span></h2>
@@ -2362,7 +2390,7 @@ border-radius:8px;padding:10px;font-size:13px;margin-top:6px}
       <div class="list" id="human-dev"></div>
     </details>
     <details id="d-humanblocked" style="margin-top:8px">
-      <summary>⛔ @@dash.html.blocked@@ <span class="cnt" id="cnt-blocked">0</span></summary>
+      <summary>🔗 @@dash.html.blocked@@ <span class="cnt" id="cnt-blocked">0</span></summary>
       <div class="list" id="human-blocked"></div>
     </details>
     <details id="d-humanlater" style="margin-top:8px">
@@ -2390,13 +2418,24 @@ border-radius:8px;padding:10px;font-size:13px;margin-top:6px}
       <summary>@@dash.html.queue@@ <span class="cnt" id="cnt-queue">0</span></summary>
       <div class="list" id="queue"></div>
       <details id="d-queue-upcoming" hidden style="margin-top:8px">
-        <summary>⏳ @@dash.html.queue_upcoming@@ <span class="cnt" id="cnt-queue-upcoming">0</span></summary>
+        <summary>⏳ @@dash.html.later@@ <span class="cnt" id="cnt-queue-upcoming">0</span></summary>
         <div class="list" id="queue-upcoming"></div>
       </details>
       <details id="d-queue-blocked" hidden style="margin-top:8px">
-        <summary>🔗 @@dash.html.queue_blocked@@ <span class="cnt" id="cnt-queue-blocked">0</span></summary>
+        <summary>🔗 @@dash.html.blocked@@ <span class="cnt" id="cnt-queue-blocked">0</span></summary>
         <div class="list" id="queue-blocked"></div>
       </details>
+    </details>
+  </section>
+
+  <!-- @@dash.cmt.projects@@ -->
+  <section class="card" id="c-projects">
+    <h2>@@dash.html.projects@@ <span class="cnt" id="cnt-proj">0</span></h2>
+    <div class="list" id="projects"></div>
+    <button class="more" data-sec="projects" hidden>@@dash.html.more@@</button>
+    <details id="d-projhold" hidden style="margin-top:8px">
+      <summary>@@dash.html.on_hold@@ <span class="cnt" id="cnt-projhold">0</span></summary>
+      <div class="list" id="projects-hold"></div>
     </details>
   </section>
 
@@ -2413,7 +2452,7 @@ border-radius:8px;padding:10px;font-size:13px;margin-top:6px}
        @@dash.cmt.system_3@@ -->
   <section class="card" id="c-recent">
     <details id="d-sys">
-      <summary>@@dash.html.system@@ <span class="cnt" id="cnt-sys">0</span></summary>
+      <summary>@@dash.html.system@@</summary>
       <!-- runs today/queue/todo open·@@dash.js.slots@@·usage: moved off the first screen (same ids,
            update()/setUsage/setState keep working since the elements only moved). -->
       <div id="sys-metrics">
@@ -2463,10 +2502,12 @@ border-radius:8px;padding:10px;font-size:13px;margin-top:6px}
 const $=id=>document.getElementById(id);
 const esc=s=>(s||'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const esca=s=>(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const badge=s=>{const m={done:'b-done',failed:'b-fail',deferred:'b-def',in_progress:'b-run',accepted:'b-run',dispatched:'b-run',awaiting_human:'b-wait'};return `<span class="badge ${m[s]||'b-gray'}">${esc(s)}</span>`};
+// Ledger state → [label, badge class]; the raw state stays in the tooltip, an unknown one shows as is.
+const ST={done:['@@dash.js.st_done@@','b-done'],failed:['@@dash.js.st_failed@@','b-fail'],deferred:['@@dash.js.st_deferred@@','b-def'],in_progress:['@@dash.html.in_progress@@','b-run'],accepted:['@@dash.js.st_accepted@@','b-run'],dispatched:['@@dash.js.qw_assigned@@','b-run'],awaiting_human:['@@dash.js.st_awaiting_human@@','b-wait']};
+const badge=s=>{const m=ST[s]||[s,'b-gray'];return `<span class="badge ${m[1]}" title="${esca(s)}">${esc(m[0])}</span>`};
 function pcolor(s){let h=0;for(const c of(s||''))h=(h*31+c.charCodeAt(0))>>>0;return h%360}
 function copyBtn(id){return `<button class="cp" data-cp="${esca(id)}" title="@@dash.js.copy_id@@ ${esca(id)}">⧉ id</button>`}
-function pchip(p){if(!p)return '';const h=pcolor(p);return `<span class="pchip" style="color:hsl(${h},65%,74%);border-color:hsl(${h},35%,44%)" title="@@dash.js.project@@ ${esca(p)}">${esc(p)}</span>`}
+function pchip(p){if(!p)return '';return `<span class="pchip" style="--h:${pcolor(p)}" title="@@dash.js.project@@ ${esca(p)}">${esc(p)}</span>`}
 function tlabel(slug,title,project){return `${pchip(project)}<span class="ttl">${esc(title||slug)}</span>`}
 // List rows carry no ⧉ id button (info diet); only the task/run detail views do.
 function tlabelCp(slug,title,project){return tlabel(slug,title,project)+' '+copyBtn(slug)}
@@ -2478,16 +2519,23 @@ const at=e=>e==null?'':new Date(e*1000).toLocaleString('@@dash.js.locale@@',{mon
 const LIM=10, PROJLIM=5, ACTLIM=6, showAll={runs:false,recent:false,projects:false,active:false};
 let last=null, mounted=false;
 
-const WHY={parked:['@@dash.js.why_parked@@','b-wait'],owned:['@@dash.js.why_owned@@','b-pur'],todo:['@@dash.js.why_todo@@','b-blu'],blocked:['@@dash.js.why_blocked@@','b-fail'],manual:['@@dash.js.why_manual@@','b-gray'],backlog:['@@dash.js.why_backlog@@','b-blu']};
+const WHY={parked:['@@dash.js.why_parked@@','b-wait'],owned:['@@dash.js.why_owned@@','b-pur'],todo:['@@dash.js.why_todo@@','b-blu'],blocked:['@@dash.html.blocked@@','b-gray'],manual:['@@dash.js.why_manual@@','b-gray'],backlog:['@@dash.js.why_backlog@@','b-blu']};
 const whyBadge=w=>{const m=WHY[w]||['?','b-gray'];return `<span class="badge ${m[1]}">${m[0]}</span>`};
 
 const md=s=>s?String(s).slice(5).replace('-','/').replace('T',' '):'';
+// The row note, unless its card already says it (the server's `note_in_card`); with a card
+// or a retry line below, an empty note draws nothing instead of '—'.
+const noteLine=(t,r)=>r.note_in_card||(!t&&(r.decision||r.triage||r.wait_text))?'':`<div class="note">${esc(t)||'—'}</div>`;
 // `⛓ N` = N unfinished depends_on (title lists them). A symbol + a count, so no
 // new i18n key is needed and the ko/en DASHBOARD parity test is untouched.
-const humanRow=r=>`<div class="row clk" data-open="task:${esca(r.slug)}"><div class="main"><div>${tlabel(r.slug,r.title,r.project)}</div><div class="note">${esc(r.action)||'—'}</div>${decBlock(r.slug,r.decision)}${triBlock(r.slug,r.triage)}</div><div class="rmeta">${(r.waiting_on||[]).length?`<span class="age" title="${esca((r.waiting_on||[]).join(', '))}">⛓ ${(r.waiting_on||[]).length}</span> `:''}${r.later&&r.not_before?`<span class="age">${esc(md(r.not_before))}@@dash.js.from@@</span> `:''}${r.due?`<span class="age">~${esc(md(r.due))}</span> `:''}${whyBadge(r.why)}</div></div>`;
-const attnRow=r=>`<div class="row clk" data-open="task:${esca(r.task)}"><div class="main"><div>${tlabel(r.task,r.title,r.project)}</div><div class="note">${esc(r.note)||'—'}</div>${triBlock(r.task,r.triage)}</div><div class="rmeta">${badge(r.state)}${r.capacity_limited?' <span class="badge b-gray">capacity</span>':''}${r.refail?` <span class="age">↻${r.refail}</span>`:''} <span class="age mono">${esc(r.age)}</span></div></div>`;
-const activeRow=r=>`<div class="row clk" data-open="task:${esca(r.task)}"><div class="main"><div>${tlabel(r.task,r.title,r.project)}</div>${(r.agent&&!r.agent_is_default)?`<div class="note">agent ${esc(r.agent)}</div>`:''}</div><div class="rmeta">${badge(r.state)} <span class="age mono">${esc(r.age)}</span></div></div>`;
-const PST={waiting:['@@dash.js.waiting@@','b-wait'],blocked:['@@dash.js.why_blocked@@','b-fail']};
+// The cards (decision, then triage) follow the badges on a line of their own (.cards).
+const humanRow=r=>`<div class="row clk${r.decision||r.triage?' hascard':''}" data-open="task:${esca(r.slug)}"><div class="main"><div>${tlabel(r.slug,r.title,r.project)}</div>${noteLine(r.action,r)}</div><div class="rmeta">${(r.waiting_on||[]).length?`<span class="age" title="${esca((r.waiting_on||[]).join(', '))}">⛓ ${(r.waiting_on||[]).length}</span> `:''}${r.later&&r.not_before?`<span class="age">${esc(md(r.not_before))}@@dash.js.from@@</span> `:''}${r.due?`<span class="age">~${esc(md(r.due))}</span> `:''}${whyBadge(r.why)}</div>${r.decision||r.triage?`<div class="cards">${decBlock(r.slug,r.decision)}${triBlock(r.slug,r.triage)}</div>`:''}</div>`;
+// A failed run the orchestrator retries by itself carries the queue's line (wait_text) here,
+// since the task is drawn in @@dash.html.broken@@ only.
+const attnRow=r=>`<div class="row clk${r.triage?' hascard':''}" data-open="task:${esca(r.task)}"><div class="main"><div>${tlabel(r.task,r.title,r.project)}</div>${noteLine(r.note,r)}${r.wait_text?`<div class="note">${esc(r.wait_text)}</div>`:''}</div><div class="rmeta">${badge(r.state)}${r.capacity_limited?' <span class="badge b-gray">@@dash.js.capacity@@</span>':''}${r.refail?` <span class="age">↻${r.refail}</span>`:''} <span class="age mono">${esc(r.age)}</span></div>${r.triage?`<div class="cards">${triBlock(r.task,r.triage)}</div>`:''}</div>`;
+// No badge for in_progress under the "running" title; accepted (and an older server's assigned rows) keep theirs.
+const activeRow=r=>`<div class="row clk" data-open="task:${esca(r.task)}"><div class="main"><div>${tlabel(r.task,r.title,r.project)}</div>${(r.agent&&!r.agent_is_default)?`<div class="note">agent ${esc(r.agent)}</div>`:''}</div><div class="rmeta">${r.state!=='in_progress'?badge(r.state)+' ':''}<span class="age mono">${esc(r.age)}</span></div></div>`;
+const PST={waiting:['@@dash.html.on_hold@@','b-wait'],blocked:['@@dash.html.blocked@@','b-gray']};
 const projRow=r=>{const t=r.leaves_total||0,dn=r.leaves_done||0,pc=t?Math.round(dn*100/t):0,st=PST[r.status];
   return `<div class="row clk prj" data-open="task:${esca(r.slug)}"><div class="main"><div>${tlabel(r.slug,r.title,r.project)}</div></div><div class="rmeta">${r.active?`<span class="badge b-run">● ${r.active}</span> `:''}${r.attention?`<span class="badge b-fail">⚠ ${r.attention}</span> `:''}${st?`<span class="badge ${st[1]}">${st[0]}</span> `:''}${r.last_age?`<span class="age" title="@@dash.js.last_activity@@ ${esca(r.last_activity)} @@dash.js.latest_of@@">${esc(r.last_age)}@@dash.js.ago@@</span> `:''}<span class="pbar" title="${dn}/${t}@@dash.js.done@@"><i style="width:${pc}%"></i></span> <span class="age mono">${dn}/${t}</span></div></div>`};
 const runRow=r=>{const w=r.when||'';return `<div class="row clk" data-open="run:${esca(r.run)}"><div class="main"><div>${tlabel(r.slug,r.title,r.project)} <span class="age mono">${esc(w.slice(0,2))}:${esc(w.slice(2,4))}</span></div><div class="note">${stages(r.stages)||'—'}${(r.artifacts||[]).length?' · '+esc((r.artifacts||[]).join(', ')):''}</div></div></div>`};
@@ -2677,7 +2725,7 @@ const WSTATE={
   running:       {label:'● @@dash.js.ws_running@@', hs:'@@dash.js.ws_running_hs@@', color:'var(--grn)', live:true},
   post_run:      {label:'◍ @@dash.js.ws_post_run@@',  hs:'@@dash.js.ws_post_run_hs@@', color:'var(--grn)', live:true},
   waiting_serial:{label:'◷ @@dash.js.ws_serial@@',  hs:'@@dash.js.ws_serial_hs@@',color:'var(--yel)', live:false},
-  no_work:       {label:'○ @@dash.js.ws_idle@@',hs:'idle',  color:'var(--mut)', live:false},
+  no_work:       {label:'○ @@dash.js.ws_idle@@',hs:'@@dash.js.ws_idle@@',color:'var(--mut)', live:false},
 };
 function setState(d){
   const sl=$('state-line'),hs=$('hstate');
@@ -2717,7 +2765,7 @@ function setState(d){
   else if(busy){label='● @@dash.js.ws_running@@';color='var(--grn)';live=true}
   else{label='○ @@dash.js.ws_idle@@';color='var(--mut)'}
   sl.textContent=label;sl.style.color=color;
-  hs.textContent=paused?'PAUSED':(hold?'HOLD':(busy?'@@dash.js.ws_running_hs@@':'idle'));
+  hs.textContent=paused?'PAUSED':(hold?'HOLD':(busy?'@@dash.js.ws_running_hs@@':'@@dash.js.ws_idle@@'));
   hs.style.color=color;hs.style.borderColor=color;
   $('hdot').style.background=color;$('hdot').className='dot'+(live?' live':'');
   let sub='';
@@ -2791,7 +2839,7 @@ function update(d){
   $('d-humanblocked').hidden=!blocked.length;
   $('d-humanlater').hidden=!later.length;
 
-  // open projects on the first screen (top PROJLIM + @@dash.html.more@@); waiting/blocked fold
+  // open projects, below the queue (top PROJLIM + @@dash.html.more@@); waiting/blocked fold
   // under a collapsed @@dash.html.on_hold@@. cnt-proj stays the full open count.
   const projs=d.projects||[],openP=projs.filter(p=>!p.on_hold),holdP=projs.filter(p=>p.on_hold);
   $('cnt-proj').textContent=openP.length;
@@ -2829,9 +2877,6 @@ function update(d){
 
   renderHistory(d);
   $('cnt-runs').textContent=d.runs.length;
-  // small, non-showy: how many of the detail subsections have any content (0–4).
-  $('cnt-sys').textContent=[d.runs.length||d.recent.length,d.agents.length,
-    (d.deps||[]).length,Object.keys((d.todo&&d.todo.by_mode)||{}).length].filter(n=>n>0).length;
 
   $('cnt-agents').textContent=d.agents.length;
   fill('agents',d.agents,agentRow,'@@dash.js.none@@');

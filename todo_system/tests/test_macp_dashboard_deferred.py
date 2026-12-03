@@ -72,7 +72,8 @@ class DeferredStatusTest(unittest.TestCase):
         self.assertEqual((r["state"], r["deferred"]), ("deferred", True))
 
     def test_web_badge_knows_deferred(self):
-        self.assertIn("deferred:'b-def'", M.HTML)
+        # the state badge map: deferred → [its label, the b-def colour]
+        self.assertRegex(M.HTML, r"deferred:\['[^']+','b-def'\]")
         self.assertIn(".b-def{", M.HTML)
 
 

@@ -260,6 +260,87 @@ class WhoseRowItIs(_CaseVaults):
                         self.assertEqual(r["group"], "", r["slug"])
 
 
+def _card_text(row: dict) -> list[str]:
+    """Every sentence a row's decision or triage card shows."""
+    d, t = row.get("decision") or {}, row.get("triage") or {}
+    return [s for s in (d.get("question"), *(d.get("background") or ()),
+                        t.get("reason"), *(t.get("evidence") or ()), t.get("advice")) if s]
+
+
+class NoteSaidOnce(_CaseVaults):
+    """A row note its own card already says carries `note_in_card` and the page draws
+    the card alone (before: the decision question twice, and a stop reason both as
+    the row note and quoted in the triage card). Any other note stays unmarked."""
+
+    def test_a_decision_question_is_not_the_row_note_too(self):
+        row = self.assertOnlyIn(self.status("usual"), "shop-app-7-pick-payment", "human")
+        self.assertEqual(row["action"], row["decision"]["question"])
+        self.assertIs(row["note_in_card"], True)
+
+    def test_a_stop_reason_the_card_quotes_is_not_the_row_note_too(self):
+        d = self.status("failed-parked")
+        row = self.assertOnlyIn(d, "web-front-3-thumbnail", "attention")
+        self.assertEqual(row["note"], "usage limit reached")
+        self.assertIs(row["note_in_card"], True)
+        # the PR row's ledger note is a sentence its card does not say: kept
+        pr = self.assertOnlyIn(d, "web-front-6-login-form", "human")
+        self.assertNotIn("note_in_card", pr)
+        self.assertTrue(pr["action"])
+
+    def test_every_mark_is_backed_by_its_card(self):
+        marked = 0
+        for case in CASES.CASES:
+            d = self.status(case)
+            for key, field in (("human", "action"), ("attention", "note")):
+                for r in d[key]:
+                    note = (r.get(field) or "").strip()
+                    said = bool(note) and any(note in s for s in _card_text(r))
+                    self.assertIs(r.get("note_in_card", False), said, (case, _slug(r)))
+                    marked += said
+        self.assertGreater(marked, 3)
+
+    def test_the_rule_on_hand_made_rows(self):
+        card = {"decision": {"question": "Q?", "background": ["bg line"]},
+                "triage": {"reason": "why", "evidence": ["stop reason: boom"], "advice": "do x"}}
+        for text, want in (("Q?", True), ("bg line", True), ("boom", True), ("do x", True),
+                           ("other", False), ("", False), ("  ", False)):
+            self.assertIs(M._said_in_card(text, card), want, text)
+        self.assertFalse(M._said_in_card("boom", {}))
+
+
+class PageOrder(unittest.TestCase):
+    """What a person acts on comes first: decide · broken · running · waiting, then
+    the project overview, usage and history (docs/dashboard-parity.md "Page layout")."""
+
+    SECTIONS = ("c-status", "c-human", "c-attention", "c-active", "c-queue",
+                "c-projects", "c-uv", "c-recent")
+
+    def test_sections_in_order(self):
+        for lang in ("ko", "en"):
+            html = M.render_html(lang)
+            at = [html.index(f'id="{s}"') for s in self.SECTIONS]
+            self.assertEqual(at, sorted(at), lang)
+
+    def test_status_counts_follow_the_sections(self):
+        html = M.render_html("ko")
+        at = [html.index(f'id="{m}"') for m in ("mv-human", "mv-attn", "mv-active")]
+        self.assertEqual(at, sorted(at))
+        for label in ("결정·급한 것", "깨진 것", "실행 중"):
+            self.assertIn(f"<span>{label}</span>", html)
+
+    def test_one_word_per_state(self):
+        html = M.render_html("ko")
+        # the person's fold and the queue's fold of one state read the same: the
+        # section says whose it is
+        for cnt in ("cnt-blocked", "cnt-queue-blocked"):
+            self.assertIn(f'🔗 선행 대기 <span class="cnt" id="{cnt}">', html)
+        for cnt in ("cnt-later", "cnt-queue-upcoming"):
+            self.assertIn(f'⏳ 시작일 전 <span class="cnt" id="{cnt}">', html)
+        for gone in ("대기 중 (블록)", "예약됨", "failed·사람대기", "task 없음", "task 실행",
+                     "유휴 (idle)", "hs:'idle'", "'b-fail'],manual"):
+            self.assertNotIn(gone, html)
+
+
 class PlacementRules(unittest.TestCase):
     """_one_place on hand-made lists: rank decides, ties keep list order."""
 

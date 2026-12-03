@@ -594,7 +594,12 @@ class DecisionStatus(_DecisionVault):
         self.assertIs(row["urgent"], True)
         self.assertEqual(row["due"], "")
         self.assertEqual(row["group"], "")
-        self.assertEqual(sorted(k for k in row if k != "decision"), sorted(_ROW_KEYS))
+        # the row note is the card's question, so the page draws the card alone
+        # (additive `note_in_card`, docs/dashboard-parity.md "Page layout")
+        self.assertEqual(row["action"], "Pick a budget plan")
+        self.assertIs(row["note_in_card"], True)
+        self.assertEqual(sorted(k for k in row if k not in ("decision", "note_in_card")),
+                         sorted(_ROW_KEYS))
 
     def test_decision_rows_come_first(self):
         self.human()
