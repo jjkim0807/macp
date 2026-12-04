@@ -15,7 +15,7 @@ import stat
 from todo_system import worker
 
 WRAPPERS = ("macp-sms", "macp-browser", "macp-remote-gate", "macp-emulator",
-            "macp-recall")
+            "macp-recall", "macp-applog")
 
 
 def _engine(tmp_path):

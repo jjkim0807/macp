@@ -15,7 +15,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 WRAPPERS = ["macp", "macp-sms", "macp-remote-gate", "macp-emulator", "macp-anthropic-usage",
-            "macp-recall"]
+            "macp-recall", "macp-applog"]
 
 
 def _fake_python(path: Path, tag: str) -> None:
