@@ -15,7 +15,9 @@ one task's (todo fields, ledger, task body, its runs) for the tap-through view.
 `POST /api/sms` is the phone's write-only SMS ingest (own `MACP_SMS_TOKEN`,
 stored by `todo_system.sms`, never in the vault); a rejected ingest
 (401/429/400/413) raises one notifier alert per kind per 6h
-(`todo_system.sms.should_alert`). Reads the vault directly (ledger
+(`todo_system.sms.should_alert`). `POST /api/applog` is the same shape for beta
+app builds' log batches (own `MACP_APPLOG_TOKEN`, stored by `todo_system.applog`
+outside the vault, read with `macp-applog`). Reads the vault directly (ledger
 assignments, run logs, agent liveness, todo.db) — no daemon changes.
 
 Remote access: the vault is private (task titles, personal admin), so binding to
@@ -61,6 +63,7 @@ if str(_INSTALL_DIR) not in _sys.path:
     _sys.path.insert(0, str(_INSTALL_DIR))
 from todo_system import paths  # noqa: E402
 from todo_system import sms  # noqa: E402
+from todo_system import applog  # noqa: E402
 from todo_system import i18n  # noqa: E402
 from todo_system import not_before as _nb  # noqa: E402 — alias: is_deferred is taken below
 from todo_system.orchestrator.assignment import display_state, is_deferred  # noqa: E402
@@ -3244,11 +3247,11 @@ logger = logging.getLogger("macp.dashboard")
 logger.addHandler(logging.NullHandler())
 
 
-# -- SMS ingest-failure alert ------------------------------------------------
+# -- ingest-failure alert (SMS and app logs) ---------------------------------
 # A rejected phone POST (401/429/400/413) raises one notifier alert per kind per
-# 6h (`sms.should_alert`, file-backed so restarts can't flood). Fail-open: it runs
-# on a daemon thread and swallows every error, so the HTTP reply and storage
-# never change.
+# 6h per channel (`sms.should_alert` / `applog.should_alert`, file-backed so
+# restarts can't flood). Fail-open: it runs on a daemon thread and swallows
+# every error, so the HTTP reply and storage never change.
 def _send_ingest_alert(message: str) -> None:
     # Imported here, not at module top: `worker` pulls in the orchestrator, which
     # the engine-isolation note near `_checkout_key` keeps out of this module.
@@ -3257,32 +3260,38 @@ def _send_ingest_alert(message: str) -> None:
     worker.kakao_notify(message)
 
 
-SMS_ALERT_NOTIFY = _send_ingest_alert  # seam: looked up at call time, tests patch it
+# seams: looked up at call time, tests patch them
+SMS_ALERT_NOTIFY = _send_ingest_alert
+APPLOG_ALERT_NOTIFY = _send_ingest_alert
 
 _alert_threads: list[threading.Thread] = []
 _alert_threads_lock = threading.Lock()
 
 
-def _run_ingest_alert(kind: str, code: int) -> None:
+def _run_ingest_alert(kind: str, code: int, channel: str = "sms") -> None:
     try:
-        if sms.should_alert(kind):
+        if channel == "applog":
+            if applog.should_alert(kind):
+                APPLOG_ALERT_NOTIFY(applog.compose_ingest_alert(kind, code))
+        elif sms.should_alert(kind):
             SMS_ALERT_NOTIFY(sms.compose_ingest_alert(kind, code))
     except Exception as e:
         # Type name only: an exception message could echo request data.
-        logger.warning("sms ingest alert dropped kind=%s code=%d err=%s",
-                       kind, code, type(e).__name__)
+        logger.warning("%s ingest alert dropped kind=%s code=%d err=%s",
+                       channel, kind, code, type(e).__name__)
 
 
-def _dispatch_ingest_alert(kind: str, code: int) -> None:
+def _dispatch_ingest_alert(kind: str, code: int, channel: str = "sms") -> None:
     try:
-        t = threading.Thread(target=_run_ingest_alert, args=(kind, code),
-                             name=f"sms-alert-{kind}", daemon=True)
+        t = threading.Thread(target=_run_ingest_alert, args=(kind, code, channel),
+                             name=f"{channel}-alert-{kind}", daemon=True)
         with _alert_threads_lock:
             _alert_threads[:] = [x for x in _alert_threads if x.is_alive()]
             _alert_threads.append(t)
         t.start()
     except Exception as e:
-        logger.warning("sms ingest alert not dispatched kind=%s err=%s", kind, type(e).__name__)
+        logger.warning("%s ingest alert not dispatched kind=%s err=%s",
+                       channel, kind, type(e).__name__)
 
 
 def wait_ingest_alerts(timeout: float = 5.0) -> bool:
@@ -3700,6 +3709,10 @@ class Handler(BaseHTTPRequestHandler):
     # Write-only and gated by its OWN secret (MACP_SMS_TOKEN): the phone never
     # holds the dashboard token, and the SMS token can't read the vault.
     SMS_MAX_BYTES = 256 * 1024
+    # -- beta-app log ingest (app -> todo_system.applog) -----------------------
+    # Same shape with its OWN secret (MACP_APPLOG_TOKEN): beta builds carry it in
+    # BuildConfig, so it must stay write-only and separate from the SMS token.
+    APPLOG_MAX_BYTES = 256 * 1024
 
     # -- agent work|game mode (agent_mode.py) ----------------------------------
     # Behind the DASHBOARD token (not the SMS one): it changes routing.
@@ -3939,58 +3952,91 @@ class Handler(BaseHTTPRequestHandler):
         if urlparse(self.path).path == "/api/agent-mode":
             self._post_agent_mode()
             return
-        if urlparse(self.path).path != "/api/sms":
-            self._reply(404, b'{"error": "not found"}', "application/json")
+        if urlparse(self.path).path == "/api/sms":
+            self._post_sms()
             return
-        sms_token = os.environ.get("MACP_SMS_TOKEN", "").strip()
-        if not sms_token:
-            self._reply(503, b'{"error": "sms ingest disabled (MACP_SMS_TOKEN unset)"}',
-                        "application/json")
+        if urlparse(self.path).path == "/api/applog":
+            self._post_applog()
             return
+        self._reply(404, b'{"error": "not found"}', "application/json")
+
+    def _ingest_body(self, channel: str, token_env: str, max_bytes: int) -> bytes | None:
+        """The shared gate of the phone/app write-only ingests: the channel's own
+        Bearer secret (503 when unset), the per-client failure throttle (429), then
+        the body size (413 over `max_bytes`, 400 when empty). Returns the raw body,
+        or None after replying (and dispatching the channel's throttled alert)."""
+        secret = os.environ.get(token_env, "").strip()
+        if not secret:
+            self._reply(503, json.dumps({"error": f"{channel} ingest disabled ({token_env} unset)"}
+                                        ).encode("utf-8"), "application/json")
+            return None
         key = self._client_key()
         throttled = self._is_throttled(key)
         auth = self.headers.get("Authorization", "")
         got = auth[7:].strip() if auth.startswith("Bearer ") else ""
-        good = bool(got) and hmac.compare_digest(got, sms_token)
+        good = bool(got) and hmac.compare_digest(got, secret)
         if throttled:
             if good:
                 self._note_refused_while_throttled(key)
             else:
                 self._note_auth_failure(key)
-            _dispatch_ingest_alert("auth", 429)
+            _dispatch_ingest_alert("auth", 429, channel)
             self._reply_throttled()
-            return
+            return None
         if not good:
             over = self._note_auth_failure(key)
-            _dispatch_ingest_alert("auth", 429 if over else 401)
+            _dispatch_ingest_alert("auth", 429 if over else 401, channel)
             if over:
                 self._reply_throttled()
             else:
                 self._reply(401, b'{"error": "unauthorized"}', "application/json")
-            return
+            return None
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        if length <= 0 or length > self.SMS_MAX_BYTES:
+        if length <= 0 or length > max_bytes:
             code = 413 if length > 0 else 400
-            _dispatch_ingest_alert("too_large" if code == 413 else "bad_payload", code)
+            _dispatch_ingest_alert("too_large" if code == 413 else "bad_payload", code, channel)
             self._reply(code, b'{"error": "bad body size"}', "application/json")
+            return None
+        return self.rfile.read(length)
+
+    def _ingest_bad_payload(self, channel: str, e: Exception):
+        _dispatch_ingest_alert("bad_payload", 400, channel)  # str(e) stays in the reply only
+        self._reply(400, json.dumps({"error": str(e)}).encode("utf-8"), "application/json")
+
+    def _post_sms(self):
+        body = self._ingest_body("sms", "MACP_SMS_TOKEN", self.SMS_MAX_BYTES)
+        if body is None:
             return
         try:
-            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            data = json.loads(body.decode("utf-8"))
             raw = data.get("messages", [data]) if isinstance(data, dict) else data
             if not isinstance(raw, list):
                 raise ValueError("expected an object or a list")
             msgs = [sms.normalize(m) for m in raw]
         except (ValueError, UnicodeDecodeError) as e:
-            _dispatch_ingest_alert("bad_payload", 400)  # str(e) stays in the reply only
-            self._reply(400, json.dumps({"error": str(e)}).encode("utf-8"),
-                        "application/json")
+            self._ingest_bad_payload("sms", e)
             return
         added = sms.append(msgs)
         logger.info("sms ingest received=%d stored=%d", len(msgs), added)
         self._reply(200, json.dumps({"received": len(msgs), "stored": added}).encode("utf-8"),
+                    "application/json")
+
+    def _post_applog(self):
+        """POST /api/applog: one batch from a beta build (todo_system.applog)."""
+        body = self._ingest_body("applog", "MACP_APPLOG_TOKEN", self.APPLOG_MAX_BYTES)
+        if body is None:
+            return
+        try:
+            app, records = applog.normalize_batch(json.loads(body.decode("utf-8")))
+        except (ValueError, UnicodeDecodeError) as e:
+            self._ingest_bad_payload("applog", e)
+            return
+        added = applog.append(app, records)
+        logger.info("applog ingest app=%s received=%d stored=%d", app, len(records), added)
+        self._reply(200, json.dumps({"received": len(records), "stored": added}).encode("utf-8"),
                     "application/json")
 
 
