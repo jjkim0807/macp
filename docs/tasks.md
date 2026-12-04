@@ -144,32 +144,34 @@ A task with no `worker_mode` belongs to you.
 | `not_before` | earliest start, `YYYY-MM-DD` or `YYYY-MM-DD HH:MM` |
 | `recur` | `daily` · `weekly` · `every Nd` · `weekly <day> HH:MM` · `off`. The task repeats: when a round's `not_before` comes, the next round is written as `<series>-<YYYYMMDD>.md`. See [Repeating tasks](#repeating-tasks) |
 | `parent` | `"[[parent-slug]]"`. When every child is done, the parent closes |
-| `case_keys` | a list of strings that identify a *case*: an application or request the other side answers by mail. A mail tool (mailroom) links a mail to the case only when exactly one task's keys appear in its sender or subject. Keys must be unique: see [Cases](#cases) |
+| `case_keys` | a list of strings that identify a *case*: a request or inquiry the other side answers by mail. An external mail tool that reads the vault (not part of macp) links a mail to the case only when exactly one task's keys appear in its sender or subject. Keys must be unique: see [Cases](#cases) |
 
 To chain work, write the children as `worker_mode: blocked` with `depends_on` pointing
 at the previous child. Each one starts as soon as its predecessor merges.
 
 ## Cases
 
-A case is a task that declares `case_keys`, usually the application or request
-itself. Use the company's name (in each language it writes in), the start of its
-mail address and the posting number; a recruiting platform's domain is shared by
-many companies and identifies nothing.
+A case is a task that declares `case_keys`, usually the request or inquiry itself —
+for example a support request to a vendor. Use the other side's name (in each
+language it writes in), the start of its mail address and its ticket number; a
+shared helpdesk or mailing service's domain is used by many senders and identifies
+nothing. The keys are read by an external mail tool that reads the vault; macp
+itself only checks them (`cli validate`) and looks them up (`cases find`, below).
 
 ```yaml
-case_keys: ["Acme", "아크미", "acme-recruit@", "posting-12345"]
+case_keys: ["Acme Hosting", "support@acme-hosting", "ticket-12345"]
 # or a block list
 case_keys:
-  - Acme
-  - posting-12345
+  - Acme Hosting
+  - ticket-12345
 ```
 
 - **One case, one task.** A key may not equal, or be part of, another task's key
   (case-insensitive). Otherwise every mail of that case matches two tasks and is
   linked to neither. `cli validate` reports an error on both tasks, naming the other
-  task and the key, whatever their status: a closed application still gets its
-  result mail.
-- **Work under a case uses `parent`, not keys.** An interview, a follow-up step or a
+  task and the key, whatever their status: a closed request still gets its
+  follow-up mail.
+- **Work under a case uses `parent`, not keys.** A call, a follow-up step or a
   mail task belonging to the case gets `parent: "[[<case slug>]]"`.
 - Keys shorter than two characters are ignored, and so are tasks whose slug starts
   with `mail-`.
