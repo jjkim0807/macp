@@ -136,9 +136,14 @@ Tick again so the orchestrator collects the result, then look at the ledger:
 
 ```bash
 uv run --project ~/macp python -m todo_system.orchestrator.orchestrator auto
+# [orchestrator] dispatch: hello-world md status='done' — not dispatched
+# candidates=1 dispatched=0 updated=3 ...
 uv run --project ~/macp python -m todo_system.orchestrator.orchestrator status
 # done           hello-world                              worker-default
 ```
+
+The bracketed `not dispatched` line is not a warning: the tick saw that `hello-world`
+is already done, so it did not send it again.
 
 That is the complete control loop. Running 24/7 is these same steps on a timer:
 [Running 24/7](running.md).

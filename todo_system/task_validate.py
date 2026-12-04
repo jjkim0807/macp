@@ -577,8 +577,8 @@ def case_key_issues(items_dir: Path) -> dict[str, list[Issue]]:
             Issue(
                 ERROR,
                 "case_keys",
-                f"key {c.key!r} overlaps key {c.other_key!r} of {c.other} — mailroom "
-                "links a mail only when exactly one case matches, so neither task gets "
+                f"key {c.key!r} overlaps key {c.other_key!r} of {c.other} — a mail "
+                "is linked only when exactly one case matches, so neither task gets "
                 "it. Keep the keys on one task; a task that belongs to that case uses "
                 '`parent: "[[<case slug>]]"` instead of keys.',
             )

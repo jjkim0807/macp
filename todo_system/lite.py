@@ -311,6 +311,27 @@ def register_repo(repo: Path, vault: Path) -> list[str]:
     return [rel for rel in WATCHED_REPO_FILES if after[rel] != before[rel]]
 
 
+def credential_label(env: dict | None = None) -> str | None:
+    """The credential label `macp status` and `macp init` show, or None when no
+    login can be found.
+
+    ``claude_auth.auth_source`` answers ``keychain-oauth`` whenever no env token is
+    set — right on macOS, where Claude Code keeps its login in the Keychain, but on
+    Linux it named a login that was not there (2026-12-04: a fresh HOME showed
+    ``credentials: keychain-oauth``). Off macOS that label is kept only when Claude
+    Code's credentials file exists (``$CLAUDE_CONFIG_DIR``, else the legacy config
+    dir). Only lite's two lines use this; every other caller of ``auth_source`` is
+    unchanged."""
+    from . import claude_auth
+    from .macp import accounts
+    e = claude_auth.claude_env() if env is None else env
+    source = claude_auth.auth_source(e)
+    if source != "keychain-oauth" or sys.platform == "darwin":
+        return source
+    config_dir = Path(e.get("CLAUDE_CONFIG_DIR") or accounts.legacy_config_dir()).expanduser()
+    return source if (config_dir / ".credentials.json").is_file() else None
+
+
 def login_check() -> None:
     """Say whether Claude Code answers. Never blocks: without a login `macp add`
     fails a minute later with the same advice. One real 1-turn call, cached 24h by
@@ -318,13 +339,12 @@ def login_check() -> None:
     if shutil.which("claude") is None:
         _say(_t("lite.common.no_claude"))
         return
-    from . import claude_auth
     from .orchestrator import model_select
     model = model_select.resolve_model(tier="light", notify=_quiet)
     ladder = model_select.LADDERS["light"]
     if os.environ.get("WORKER_MODEL") or model != ladder[-1]:
         _say(_t("lite.init.claude_ok", model=model,
-                source=claude_auth.auth_source(claude_auth.claude_env())))
+                source=credential_label() or _t("lite.auth.none")))
     else:
         _say(_t("lite.init.claude_unknown"))
 
@@ -1906,11 +1926,12 @@ def cmd_status(argv: list[str]) -> int:
         _say(_t("lite.status.repo", repo=repo))
     else:
         _say(_t("lite.status.no_repo"))
-    from . import claude_auth
     if shutil.which("claude") is None:
         _say(_t("lite.common.no_claude"))
     else:
-        _say(_t("lite.status.auth", source=claude_auth.auth_source(claude_auth.claude_env())))
+        source = credential_label()
+        _say(_t("lite.status.auth", source=source) if source
+             else _t("lite.status.auth_none"))
     print_status(vault)
     return 0
 

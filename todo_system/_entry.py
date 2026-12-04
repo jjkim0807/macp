@@ -20,6 +20,7 @@ Lite mode (``docs/design/lite-mode.md``) adds two things in front of that:
 
 ``macp -h`` / ``macp --help`` prints the lite verbs first (:func:`verb_summary`),
 then the todo CLI's own help when a vault resolves, and exits 0 either way.
+``macp --version`` / ``-V`` prints ``macp <version>`` and exits 0, vault or not.
 """
 
 from __future__ import annotations
@@ -51,8 +52,28 @@ def verb_summary() -> str:
     return "\n".join(lines) + "\n"
 
 
+def version() -> str:
+    """The installed distribution's version; in a checkout without metadata, the
+    ``pyproject.toml`` next to the package; else ``unknown``."""
+    from importlib import metadata
+    try:
+        return metadata.version("macp")
+    except metadata.PackageNotFoundError:
+        pass
+    try:
+        import tomllib
+        pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+        return str(tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"])
+    except (OSError, KeyError, ValueError):
+        return "unknown"
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in ("--version", "-V"):
+        # Typed right after installing: answer before any vault is resolved.
+        sys.stdout.write(f"macp {version()}\n")
+        return 0
     if args and args[0] in LITE_VERBS:
         from todo_system import lite
         return lite.main(args)

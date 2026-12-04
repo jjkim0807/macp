@@ -332,6 +332,74 @@ def test_service_renders_one_unit_with_the_existing_renderer(tmp_path, monkeypat
                    ["systemctl", "--user", "enable", "--now", "macp-up.service"]]
 
 
+# --- macp status / init: the credential line ---------------------------------------
+
+
+@pytest.fixture
+def no_login(tmp_path, monkeypatch):
+    """A newcomer on Linux who never logged in: fresh HOME, no env token, no
+    account, no automation-token file, and a `claude` on PATH. Returns the HOME."""
+    from todo_system import claude_auth
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for name in list(os.environ):
+        if name.startswith(("CLAUDE_", "ANTHROPIC_")) or name == "WORKER_MODEL":
+            monkeypatch.delenv(name)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(claude_auth, "_current_account", lambda: None)
+    monkeypatch.setattr(claude_auth, "TOKEN_FILE", tmp_path / "no-automation-token")
+    monkeypatch.setenv("PATH", f"{_fake_bin(tmp_path)}{os.pathsep}{os.environ['PATH']}")
+    vault = tmp_path / "vault"
+    shutil.copytree(REPO_ROOT / "vault-template", vault)
+    monkeypatch.setenv("MACP_VAULT_ROOT", str(vault))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(lite, "print_status", lambda vault, **_k: None)
+    return home
+
+
+def test_status_without_a_login_says_so_instead_of_keychain(no_login, capsys):
+    assert lite.cmd_status([]) == 0
+    out = capsys.readouterr().out
+    assert "keychain-oauth" not in out
+    assert lite._t("lite.status.auth_none") in out
+    assert "`claude`" in lite._t("lite.status.auth_none")      # the login hint
+
+
+@pytest.mark.parametrize("via_config_dir", [False, True])
+def test_status_keeps_the_label_when_a_credentials_file_exists(no_login, capsys, monkeypatch,
+                                                               tmp_path, via_config_dir):
+    config_dir = tmp_path / "cfg" if via_config_dir else no_login / ".claude"
+    if via_config_dir:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    config_dir.mkdir(parents=True)
+    (config_dir / ".credentials.json").write_text("{}")
+    assert lite.cmd_status([]) == 0
+    out = capsys.readouterr().out
+    assert lite._t("lite.status.auth", source="keychain-oauth") in out
+    assert lite._t("lite.status.auth_none") not in out
+
+
+def test_status_keeps_env_token_and_macos_labels(no_login, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "x")
+    lite.cmd_status([])
+    assert lite._t("lite.status.auth", source="automation-token") in capsys.readouterr().out
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    lite.cmd_status([])
+    assert lite._t("lite.status.auth", source="keychain-oauth") in capsys.readouterr().out
+
+
+def test_init_success_line_uses_the_same_judgement(no_login, capsys, monkeypatch):
+    from todo_system.orchestrator import model_select
+    monkeypatch.setattr(model_select, "resolve_model", lambda **_k: "some-model")
+    lite.login_check()
+    out = capsys.readouterr().out
+    assert "keychain-oauth" not in out
+    assert lite._t("lite.init.claude_ok", model="some-model",
+                   source=lite._t("lite.auth.none")) in out
+
+
 # --- _entry routing (subprocesses: a fresh interpreter each) -------------------------
 
 
