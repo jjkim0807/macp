@@ -319,14 +319,16 @@ def credential_label(env: dict | None = None) -> str | None:
     set — right on macOS, where Claude Code keeps its login in the Keychain, but on
     Linux it named a login that was not there (2026-12-04: a fresh HOME showed
     ``credentials: keychain-oauth``). Off macOS that label is kept only when Claude
-    Code's credentials file exists (``$CLAUDE_CONFIG_DIR`` or ``~/.claude``). Only
-    lite's two lines use this; every other caller of ``auth_source`` is unchanged."""
+    Code's credentials file exists (``$CLAUDE_CONFIG_DIR``, else the legacy config
+    dir). Only lite's two lines use this; every other caller of ``auth_source`` is
+    unchanged."""
     from . import claude_auth
+    from .macp import accounts
     e = claude_auth.claude_env() if env is None else env
     source = claude_auth.auth_source(e)
     if source != "keychain-oauth" or sys.platform == "darwin":
         return source
-    config_dir = Path(e.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser()
+    config_dir = Path(e.get("CLAUDE_CONFIG_DIR") or accounts.legacy_config_dir()).expanduser()
     return source if (config_dir / ".credentials.json").is_file() else None
 
 
