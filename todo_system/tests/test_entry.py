@@ -84,6 +84,33 @@ def test_help_without_vault_lists_readme_verbs_and_exits_0(flag, capsys, monkeyp
     assert "Traceback" not in captured.out + captured.err
 
 
+@pytest.mark.parametrize("flag", ["--version", "-V"])
+@pytest.mark.parametrize("with_vault", [False, True])
+def test_version_prints_one_line_and_exits_0(flag, with_vault, capsys, monkeypatch, tmp_path):
+    # Right after installing: fresh HOME, with or without a vault.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("MACP_HOME", raising=False)
+    monkeypatch.delenv("MACP_VAULT_ROOT", raising=False)
+    if with_vault:
+        vault = tmp_path / "vault"
+        shutil.copytree(VAULT_TEMPLATE, vault)
+        monkeypatch.setenv("MACP_VAULT_ROOT", str(vault))
+    rc = _main_fresh_cli([flag], vault=with_vault)
+    captured = capsys.readouterr()
+    assert rc == 0, captured.err
+    lines = captured.out.splitlines()
+    assert len(lines) == 1 and lines[0].startswith("macp "), captured.out
+    assert lines[0] != "macp "
+    assert captured.err == ""
+
+
+def test_version_without_metadata_falls_back_to_pyproject():
+    from importlib import metadata
+    with mock.patch.object(metadata, "version", side_effect=metadata.PackageNotFoundError):
+        got = _entry.version()
+    assert got and got != "unknown"
+
+
 def test_help_with_vault_lists_readme_verbs_and_task_cli(capsys, monkeypatch, tmp_path):
     vault = tmp_path / "vault"
     shutil.copytree(VAULT_TEMPLATE, vault)
