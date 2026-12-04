@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# macp-applog — read the host's beta-app log inbox (`python -m todo_system.applog`;
+# batches arrive at the dashboard's POST /api/applog) from ANY directory:
+#   macp-applog list --app myapp --since 1d --level warn
+#   macp-applog sessions --app myapp
+# Worker stages run in other repos' checkouts and their tool whitelist splits on
+# spaces, so a rule like `Bash(python3 -m todo_system.applog:*)` can never match;
+# this wrapper gives the whitelist a single space-free name: `Bash(macp-applog:*)`
+# (todo_system/orchestrator/stages.py APPLOG_TOOL_RULE).
+# Install: the maintenance tick copies it to ~/.local/bin (worker.sync_wrappers);
+# by hand: `cp scripts/macp-applog ~/.local/bin/macp-applog && chmod +x ~/.local/bin/macp-applog`.
+# todo_system.applog is stdlib-only, so the python3 fallback is always enough.
+# Interpreter + import root: prefer the ENGINE checkout the daemons run from
+# (MACP_ENGINE_ROOT, default ~/Projects/macp) — the vault venv holds a pinned,
+# older engine. Fallback order: engine checkout → vault venv (installed engine) → python3.
+MACP_REPO="${MACP_REPO:-${MACP_VAULT_ROOT:-$HOME/Projects/MaestroACP}}"
+MACP_ENGINE_ROOT="${MACP_ENGINE_ROOT:-$HOME/Projects/macp}"
+if [ -x "$MACP_ENGINE_ROOT/.venv/bin/python" ] && [ -d "$MACP_ENGINE_ROOT/todo_system" ]; then
+  PY="$MACP_ENGINE_ROOT/.venv/bin/python"; ROOT="$MACP_ENGINE_ROOT"
+else
+  PY="$MACP_REPO/.venv/bin/python"; ROOT="$MACP_REPO"
+  [ -x "$PY" ] || PY="$(command -v python3 || command -v python)"
+fi
+export MACP_VAULT_ROOT="${MACP_VAULT_ROOT:-$MACP_REPO}"
+exec env PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" "$PY" -m todo_system.applog "$@"

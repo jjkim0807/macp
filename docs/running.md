@@ -215,6 +215,43 @@ so treat it as private.
 `orchestrator dashboard` writes the same overview to `Todo/Orchestrator.md`, if you
 prefer reading it in your editor.
 
+### App logs from beta builds
+
+A bug that shows only on the phone is hard to chase without its logcat. Beta builds
+can batch their own log lines and POST them to the dashboard, and agents on the host
+read them back with `macp-applog`:
+
+```bash
+macp-applog list --app myapp --since 1d --level warn    # warn/error/fatal of the last day
+macp-applog list --app myapp --grep 'Export|ffmpeg' --json
+macp-applog list --app myapp --session <session_id>     # one app run, all levels
+macp-applog sessions --app myapp                        # recent runs: device, version, warn/error counts
+macp-applog apps                                              # which apps have logs
+```
+
+- **Endpoint.** `POST /api/applog` with `Authorization: Bearer $MACP_APPLOG_TOKEN`. The
+  token is its own, write-only secret: the dashboard and SMS tokens cannot write here,
+  and this one reads nothing. It ships inside beta builds (BuildConfig), so keep it
+  separate from every other token. Unset → 503, wrong → 401 (429 after five failures
+  from one client), body over 256 KiB → 413, malformed → 400.
+- **Batch.** `{app, version, build, device: {model, sdk}, session_id, entries: [{id, ts,
+  level, tag, msg, attrs?}]}`. `app` is a slug (`[a-z0-9][a-z0-9._-]*`, ≤ 64), `ts` is
+  epoch milliseconds or ISO-8601, `level` is `verbose|debug|info|warn|error|fatal`
+  (Android's letters and priorities are accepted; an unknown one is stored as `info`),
+  at most 2000 entries. The reply is `{"received": n, "stored": m}`; a retried entry
+  with the same `id` is stored once, so an app can resend a batch until it gets a 2xx.
+- **Store.** Outside any repository: `$MACP_APPLOG_DIR` or
+  `~/.local/share/macp/applog/<app>/<YYYY-MM-DD>.jsonl` (the entry's UTC day),
+  directories 0700, files 0600. Day files older than 14 days are deleted on every write.
+- **Alerts.** A rejected upload (401/429/400/413) sends one notifier alert per kind per
+  6 hours, with the status code only — never the body or token.
+- **Workers.** `Bash(macp-applog:*)` is a standing rule of implement, verify, quick and
+  delegate (`stages.APPLOG_TOOL_RULE`), and the maintenance tick installs the wrapper
+  into `~/.local/bin`.
+- **Turning it on.** Put `MACP_APPLOG_TOKEN=<random secret>` in the dashboard service's
+  environment file, restart the dashboard, and build the beta with the same value and
+  the dashboard's public `/api/applog` URL.
+
 ## Several machines
 
 The vault is a git repository, so several hosts can share it. One host **dispatches**:

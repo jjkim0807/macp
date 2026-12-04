@@ -242,6 +242,14 @@ SMS_CLI = "macp-sms"
 SMS_TOOL_RULE = f"Bash({SMS_CLI}:*)"
 SMS_TOOL_STAGES = ("implement", "verify", "quick", "delegate")
 
+# The beta-app log inbox CLI (todo_system.applog, fed by the dashboard's POST
+# /api/applog) so a stage chasing a phone-only bug reads the device's own log
+# lines instead of asking for logcat. Same space-split problem as SMS, so one
+# PATH wrapper scripts/macp-applog. Read-only over a store outside git.
+APPLOG_CLI = "macp-applog"
+APPLOG_TOOL_RULE = f"Bash({APPLOG_CLI}:*)"
+APPLOG_TOOL_STAGES = ("implement", "verify", "quick", "delegate")
+
 # The mail-inbox CLI for tasks whose 2FA code arrives by e-mail instead of SMS:
 # same space-split problem as SMS, so one space-free PATH wrapper name. The
 # wrapper ships from its own repo, not this engine's scripts/, so it is
@@ -348,7 +356,8 @@ _STANDING_RULES = ((SMS_TOOL_RULE, SMS_TOOL_STAGES),
                    (REMOTE_GATE_TOOL_RULE, REMOTE_GATE_TOOL_STAGES),
                    (EMULATOR_TOOL_RULE, EMULATOR_TOOL_STAGES),
                    (MAIL_TOOL_RULE, MAIL_TOOL_STAGES),
-                   (RECALL_TOOL_RULE, RECALL_TOOL_STAGES))
+                   (RECALL_TOOL_RULE, RECALL_TOOL_STAGES),
+                   (APPLOG_TOOL_RULE, APPLOG_TOOL_STAGES))
 
 # Read-only inspection: search tools plus the plain shell forms a model reaches
 # for first. Implement was denied `grep`/`ls`/`cat`/`find` about once a run, and
@@ -364,17 +373,17 @@ STAGE_TOOLS = {
     "implement": f"Read Edit Write {INSPECT_TOOLS} Bash(git:*) {FALLBACK_RUNNER_TOOLS} "
                  f"{SMS_TOOL_RULE} "
                  f"{BROWSER_TOOL_RULE} {REMOTE_GATE_TOOL_RULE} {EMULATOR_TOOL_RULE} "
-                 f"{MAIL_TOOL_RULE} {RECALL_TOOL_RULE}",
+                 f"{MAIL_TOOL_RULE} {RECALL_TOOL_RULE} {APPLOG_TOOL_RULE}",
     "verify": (f"Read Write Bash(git:*) Bash(gh:*) {FALLBACK_RUNNER_TOOLS} {SMS_TOOL_RULE} "
                f"{BROWSER_TOOL_RULE} {REMOTE_GATE_TOOL_RULE} {EMULATOR_TOOL_RULE} "
-               f"{MAIL_TOOL_RULE} {RECALL_TOOL_RULE}"),
+               f"{MAIL_TOOL_RULE} {RECALL_TOOL_RULE} {APPLOG_TOOL_RULE}"),
     "report": "Read Write Edit Bash(git:*) Bash(gh:*)",
     "delegate": ("Read Write Edit WebSearch WebFetch Bash(git:*) Bash(pwd:*) Bash(ls:*) "
                  f"{SMS_TOOL_RULE} {BROWSER_TOOL_RULE} {REMOTE_GATE_TOOL_RULE} "
-                 f"{MAIL_TOOL_RULE} {RECALL_TOOL_RULE}"),
+                 f"{MAIL_TOOL_RULE} {RECALL_TOOL_RULE} {APPLOG_TOOL_RULE}"),
     "quick": (f"Read Edit Write Bash(git:*) Bash(gh:*) {FALLBACK_RUNNER_TOOLS} {SMS_TOOL_RULE} "
               f"{BROWSER_TOOL_RULE} {REMOTE_GATE_TOOL_RULE} {EMULATOR_TOOL_RULE} "
-              f"{MAIL_TOOL_RULE} {RECALL_TOOL_RULE}"),
+              f"{MAIL_TOOL_RULE} {RECALL_TOOL_RULE} {APPLOG_TOOL_RULE}"),
     # No Edit: discover reads a throwaway clone and WRITES exactly two files (the
     # episode report + its artifact). The shell set is what "run the project"
     # needs — the CI runner set plus file inspection and a way to bound a
@@ -488,7 +497,7 @@ def _safe_tools(stage: str, task_tools: str | None = None, *,
 
     The forbidden check applies to the task-supplied list too — that is the
     property that makes honouring it safe at all. A task list still keeps the
-    _STANDING_RULES (SMS, BROWSER, REMOTE_GATE, EMULATOR, MAIL, RECALL) on their
+    _STANDING_RULES (SMS, BROWSER, REMOTE_GATE, EMULATOR, MAIL, RECALL, APPLOG) on their
     stages, so a task needs no allowed_tools edit to read a 2FA code (SMS or
     mail), use the logged-in Chrome or search the vault's memory. `browser_mcp` (the MCP
     server is configured) appends BROWSER_MCP_TOOL_RULE last on either path.
