@@ -2073,7 +2073,9 @@ def collect_status() -> dict:
     # the pre-split alias `queue` keeps only the rows `waiting` kept
     queued = {r["slug"] for r in waiting if r.get("wait") != "assigned"}
     queue["queue"] = [q for q in queue.get("queue") or [] if q["slug"] in queued]
-    attention = attention[:12]
+    # `attention` is not cut: the placement above already took its tasks out of
+    # every other list, so a cut here dropped them from the page (a retry, a
+    # hand-over, an engine park past row twelve; docs/dashboard-parity.md §2).
     # Decision-card contract — SoT: the same docstring, "Decision cards".
     # Additive: an answerable decision row of `human` gains `decision`
     # {question, options}, is urgent and leads the list. Fail-soft per row.
