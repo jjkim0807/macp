@@ -387,6 +387,27 @@ class CalendarDecisionTasksTest(unittest.TestCase):
         self.assertEqual([b["summary"] for b in events.inserted], ["prep parent"])
         self.assertEqual(created, 1)
 
+    def test_a_parent_with_its_own_time_block_is_not_a_container(self):
+        # Study blocks name the exam as parent; the exam's own block must stay.
+        exam = self._write("exam", 'scheduled: "2026-12-08 14:00~16:30"')
+        study = self._write("study", f'parent: "[[exam]]"\n{self.BLOCK}')
+        umbrella = self._write("umbrella", "due: 2026-12-09")
+        prep = self._write("prep", f'parent: "[[umbrella]]"\n{self.BLOCK}')
+        con = _db([
+            ("exam", "coding test", "-", "", exam, "open", "manual"),
+            ("study", "study block", "-", "", study, "open", "manual"),
+            ("umbrella", "umbrella", "2026-12-09", "", umbrella, "open", "manual"),
+            ("prep", "prep block", "-", "", prep, "open", "manual"),
+        ])
+        events = _FakeEvents(existing=[self._event("ev-umbrella", "umbrella")])
+        created, _ = _sync(con, events, timed_only=False)
+
+        # the timed parent keeps its event; an untimed parent is still a container
+        self.assertEqual(sorted(b["summary"] for b in events.inserted),
+                         ["coding test", "prep block", "study block"])
+        self.assertEqual(events.deleted, ["ev-umbrella"])
+        self.assertEqual(created, 3)
+
     def test_a_done_decision_task_gets_no_done_event(self):
         done = 'scheduled: "2026-12-01 10:00~10:30"\ncompleted: "2026-12-01 10:20"'
         picked = self._write("picked", f"needs_decision: true\n{done}")

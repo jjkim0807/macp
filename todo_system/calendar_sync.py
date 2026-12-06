@@ -1028,13 +1028,19 @@ def sync_due_tasks_to_calendar(
     # is a container: the children are the calendar entries, and the parent's
     # own all-day event would only duplicate them. Dropping it here also lets
     # the cleanup below remove an all-day event it already has.
+    # A parent with a timed block of its own is NOT a container: that block is
+    # an appointment in its own right (2026-12-06: a coding test at 14:00 went
+    # missing from the calendar because its study blocks named it as parent).
+    timed_slugs = set()
     covered_parents = set()
     for r in rows:
-        _, child_start, child_end = _parse_scheduled(str(r["path"]))
-        if child_start and child_end:
+        _, start, end = _parse_scheduled(str(r["path"]))
+        if start and end:
+            timed_slugs.add(str(r["slug"]))
             parent = _parent_slug(str(r["path"]))
             if parent:
                 covered_parents.add(parent)
+    covered_parents -= timed_slugs
     rows = [r for r in rows if str(r["slug"]) not in covered_parents]
 
     # A task with neither `due` nor a scheduled date has no place on the
