@@ -75,6 +75,11 @@ Who keeps a task that several lists would hold:
    06:28 재시도 예정 (↻1)」). A failed task someone took over by hand
    (`worker_mode: manual`) stays in `attention` until its ledger row closes.
 5. A parked row's `title` is the task's title (it used to be the slug).
+6. **No list is cut after the placement.** `attention` carries every broken
+   row, however many. It used to keep its first twelve after the placement had
+   already taken those tasks out of the other lists, so a retry, a hand-over
+   or an engine park past row twelve was in no list at all. The web folds
+   same-group rows, and its 깨진 것 count is the list's length.
 
 Outside the rule: `projects` (one overview card per parent task), `recent` and
 `runs` (history, which repeats tasks by nature), and `active` and `queue`. Those
