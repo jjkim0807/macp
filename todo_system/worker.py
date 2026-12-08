@@ -893,6 +893,142 @@ def _untracked_overlap(untracked: list[str], incoming: list[str]) -> list[str]:
     return hits
 
 
+# Orphan `.git/index.lock` (2026-12-08). A git killed mid-write leaves its
+# 0-byte index.lock behind, and every later command that writes the index —
+# `pull --ff-only`, `merge --ff-only` — refuses with "File exists". The HQ
+# macp-browser checkout carried one from 11-28 00:58 to 12-08: 2554 maintenance
+# ticks failed on "browser-pull: ff-only pull 실패 (로컬 커밋?)", the checkout fell
+# two merged PRs behind, and nothing paged. `status` and `fetch` do not need the
+# lock, so the pull is the first step that fails; that is where it is healed.
+# Read at call time so tests can shrink it.
+STALE_INDEX_LOCK_AGE_S = 3600
+# Where _git_running_in looks for processes. A test seam; Linux only — a host
+# without it answers "cannot tell" and the lock is left alone.
+PROC_DIR = Path("/proc")
+
+
+def _checkout_git_dir(checkout: Path) -> Path | None:
+    """The checkout's git dir without spawning git: ``.git`` itself, or the
+    ``gitdir:`` a linked worktree's ``.git`` file names. None when neither."""
+    dot = checkout / ".git"
+    if dot.is_dir():
+        return dot
+    try:
+        text = dot.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text.startswith("gitdir:"):
+        return None
+    gitdir = Path(text[len("gitdir:"):].strip())
+    if not gitdir.is_absolute():
+        gitdir = checkout / gitdir
+    return gitdir if gitdir.is_dir() else None
+
+
+def _git_running_in(checkout: Path) -> bool | None:
+    """Whether a git process is working in ``checkout`` right now.
+
+    A process counts when its argv[0] is ``git`` or a ``git-*`` helper and its
+    cwd is inside the checkout, or its argv has ``-C <dir>`` with ``<dir>``
+    inside it. True / False, or None when there is no process table to read
+    (no ``/proc``) — the caller must then leave the lock alone. A process whose
+    cwd cannot be read (another user's) is judged by its argv alone.
+    """
+    try:
+        pids = [e for e in PROC_DIR.iterdir() if e.name.isdigit()]
+    except OSError:
+        return None
+    if not pids:
+        return None
+    target = os.path.realpath(checkout)
+
+    def inside(path: str) -> bool:
+        real = os.path.realpath(path)
+        return real == target or real.startswith(target + os.sep)
+
+    for entry in pids:
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        argv = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+        if not argv:
+            continue
+        exe = os.path.basename(argv[0])
+        if exe != "git" and not exe.startswith("git-"):
+            continue
+        try:
+            cwd = os.readlink(entry / "cwd")
+        except OSError:
+            cwd = None
+        if cwd is not None and inside(cwd):
+            return True
+        for i, arg in enumerate(argv[:-1]):
+            if arg == "-C":
+                path = argv[i + 1]
+                if not os.path.isabs(path):
+                    if cwd is None:
+                        continue
+                    path = os.path.join(cwd, path)
+                if inside(path):
+                    return True
+    return False
+
+
+def heal_stale_index_lock(checkout: Path, *, label: str, now: float | None = None) -> bool:
+    """Delete an orphaned ``index.lock`` in ``checkout``'s git dir.
+
+    Deleted only when it is older than :data:`STALE_INDEX_LOCK_AGE_S` AND no
+    git process works in the checkout (:func:`_git_running_in`); a young lock or
+    a running git is someone's live write and stays, with one line saying why.
+    Returns True when the lock is gone now (deleted here, or vanished while we
+    looked) so the caller retries its command; False when there was none or it
+    stays. Never raises.
+    """
+    try:
+        gitdir = _checkout_git_dir(checkout)
+        if gitdir is None:
+            return False
+        lock = gitdir / "index.lock"
+        try:
+            mtime = lock.stat().st_mtime
+        except OSError:
+            return False
+        age = (time.time() if now is None else now) - mtime
+        if age < STALE_INDEX_LOCK_AGE_S:
+            print(f"{label}: index.lock 있음 ({int(age // 60)}분째, 1시간 미만) — 그대로 둠")
+            return False
+        running = _git_running_in(checkout)
+        if running is None:
+            print(f"{label}: 오래된 index.lock 있음 — git 프로세스를 확인할 수 없어 그대로 둠")
+            return False
+        if running:
+            print(f"{label}: 오래된 index.lock 있음 — 이 리포에서 git이 돌고 있어 그대로 둠")
+            return False
+        try:
+            lock.unlink()
+        except FileNotFoundError:
+            return True
+        print(f"{label}: 고아 index.lock 삭제 ({age / 3600:.1f}시간 묵음, 실행 중 git 없음) "
+              f"— {lock} · pull 재시도")
+        return True
+    except Exception as exc:  # noqa: BLE001 - the heal must never break the tick
+        print(f"{label}: index.lock 확인 실패 — {exc}")
+        return False
+
+
+def _pull_with_lock_heal(pull: Callable[[], subprocess.CompletedProcess],
+                         checkout: Path, label: str) -> bool:
+    """Run ``pull``; when it fails and an orphaned index.lock was the reason it
+    could be, heal it (:func:`heal_stale_index_lock`) and run ``pull`` once more.
+    True when a run succeeded."""
+    if pull().returncode == 0:
+        return True
+    if not heal_stale_index_lock(checkout, label=label):
+        return False
+    return pull().returncode == 0
+
+
 def pull_engine_checkout(
     *,
     engine: Path | None = None,
@@ -986,7 +1122,8 @@ def pull_engine_checkout(
                     vault, engine, f"추적 안 되는 파일이 들어올 커밋과 겹침 ({shown})",
                     skip_alert_after)
                 return []
-    if _git("pull", "--ff-only", "origin", "main").returncode != 0:
+    if not _pull_with_lock_heal(lambda: _git("pull", "--ff-only", "origin", "main"),
+                                engine, "engine-pull"):
         return ["engine-pull: ff-only pull 실패 (로컬 커밋?)"]
     _engine_pull_went_through(vault)
     after = _git("rev-parse", "--short", "HEAD").stdout.strip()
@@ -1152,7 +1289,8 @@ def _pull_one_service_checkout(checkout: Path, *, vault: Path, run: Callable,
                 if hits:
                     shown = ", ".join(hits[:3]) + (" …" if len(hits) > 3 else "")
                     return skip(f"추적 안 되는 파일이 들어올 커밋과 겹침 ({shown})")
-        if _git("merge", "--ff-only", "FETCH_HEAD").returncode != 0:
+        if not _pull_with_lock_heal(lambda: _git("merge", "--ff-only", "FETCH_HEAD"),
+                                    checkout, f"service-pull: {name}"):
             return [f"service-pull: {name} ff-only merge 실패"]
         after = _git("rev-parse", "--short", "HEAD").stdout.strip()
     except subprocess.TimeoutExpired:
@@ -1526,7 +1664,8 @@ def pull_browser_checkout(
         before = _git("rev-parse", "--short", "HEAD").stdout.strip()
         if _git("fetch", "origin", "main").returncode != 0:
             return ["browser-pull: fetch 실패"]
-        if _git("pull", "--ff-only", "origin", "main").returncode != 0:
+        if not _pull_with_lock_heal(lambda: _git("pull", "--ff-only", "origin", "main"),
+                                    d, "browser-pull"):
             return ["browser-pull: ff-only pull 실패 (로컬 커밋?)"]
         after = _git("rev-parse", "--short", "HEAD").stdout.strip()
         # `diff --quiet` exits 1 when package-lock.json differs between the two.
