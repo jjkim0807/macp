@@ -40,6 +40,7 @@ from . import maintenance_embed
 from . import not_before as nb_gate
 from . import ops_alerts
 from . import paths
+from . import unit_health
 from .frontmatter_lists import parse_inline_list
 from .kakao_format import compose_alert
 from .orchestrator import stages as _stages
@@ -69,6 +70,11 @@ WORKER_DIR = ROOT / "Worker"
 
 QUEUE_PATH = WORKER_DIR / "queue.json"
 PLANNER_STATE_PATH = WORKER_DIR / "planner_state.json"
+
+# Per-unit outcome state (todo_system/unit_health.py): maintenance records each
+# tick here under MAINTENANCE_UNIT and pages on any unit's failure streak.
+UNIT_HEALTH_DIR = ROOT / unit_health.STATE_DIR_REL
+MAINTENANCE_UNIT = "macp-maintenance"
 
 # todo-sync tick heartbeat: written by cli.cmd_daemon around each tick's real
 # work, read by _todo_sync_idle. Present-and-fresh = a sync is mid-write;
@@ -2017,123 +2023,116 @@ def cmd_maintenance() -> int:
         (content-hash diff — unchanged docs are skipped), so query_related's
         semantic half does not answer from a stale snapshot; silent when nothing
         changed, one throttled line when sqlite-vec is absent.
+
+    Each step is a named stage. A stage fails when it raises (one
+    ``<stage>: error — …`` line) or returns failure reasons (printed as is);
+    one failing stage never stops the next. After the last stage the tick
+    prints ONE ``maintenance: stages <name>=<rc> … → rc=1`` line listing every
+    stage (``maintenance: stages all ok (<n>) → rc=0`` when none failed), so a
+    tick that ends rc 1 always says which stage it was (2026-12-08: 2554 failed
+    ticks whose only trace was rc 1). It then records the tick in the unit
+    health state file (:mod:`todo_system.unit_health`, unit
+    :data:`MAINTENANCE_UNIT`) and runs the consecutive-failure page over every
+    unit recorded there.
     """
-    rc = 0
+    stage_rc: dict[str, int] = {}
+    errors: list[str] = []
+
+    def stage(name: str, body: Callable[[], list[str] | None]) -> None:
+        try:
+            reasons = list(body() or [])
+        except Exception as exc:
+            reasons = [f"{name}: error — {exc}"]
+        for reason in reasons:
+            print(reason)
+        stage_rc[name] = 1 if reasons else 0
+        errors.extend(reasons)
+
     # The third piece of scan_queue()'s upkeep, missing since the cutover.
-    try:
+    def vault_sync() -> None:
         synced = sync_vault_state()
         if synced > 0:
             print(f"vault-sync: {synced} file(s) committed")
-    except Exception as exc:
-        print(f"vault-sync: error — {exc}")
-        rc = 1
-    try:
+
+    def log_rotate() -> None:
         for name in rotate_logs():
             print(f"log-rotate: {name} truncated")
-    except Exception as exc:
-        print(f"log-rotate: error — {exc}")
-        rc = 1
+
+    def wrapper_sync() -> None:
+        for name in sync_wrappers():
+            print(f"wrapper-sync: {name} (re)installed")
+
+    def daemon_restart() -> None:
+        for label in restart_stale_daemons():
+            print(f"daemon-restart: {label} was running stale code — kickstarted")
+
+    def paged(label: str, msg: str | None, first_line: bool = False) -> None:
+        if msg:
+            print(f"{label}: paged — {msg.splitlines()[0] if first_line else msg}")
+
+    def line(text: str | None) -> None:
+        if text:
+            print(text)
+
+    stage("vault-sync", vault_sync)
+    stage("log-rotate", log_rotate)
     # Pull macp's own merged PRs into the engine checkout *before* the
     # restart below, so the daemons kickstart onto the new code in one tick.
-    try:
-        for reason in pull_engine_checkout():
-            print(reason)
-            rc = 1
-    except Exception as exc:
-        print(f"engine-pull: error — {exc}")
-        rc = 1
+    stage("engine-pull", lambda: pull_engine_checkout())
     # The engine checkout just moved; let the vault's own `uv run` follow it
     # instead of executing whatever commit its uv.lock pinned days ago.
-    try:
-        for reason in bump_vault_engine_pin():
-            print(reason)
-            rc = 1
-    except Exception as exc:
-        print(f"vault-pin: error — {exc}")
-        rc = 1
+    stage("vault-pin", lambda: bump_vault_engine_pin())
     # New engine code is on disk; refresh the ~/.local/bin PATH wrappers from
     # it in the same tick so a stage's `Bash(macp-*:*)` rule never hits a
     # missing/stale wrapper (the 2026-10-23 macp-remote-gate exit 127 block).
-    try:
-        for name in sync_wrappers():
-            print(f"wrapper-sync: {name} (re)installed")
-    except Exception as exc:
-        print(f"wrapper-sync: error — {exc}")
-        rc = 1
+    stage("wrapper-sync", wrapper_sync)
     # The logged-in browser's MCP server lives in its own checkout; a merged
     # macp-browser PR (server code / npm deps) must reach it without a human
     # pull (2026-10-28: stuck checkout, then @modelcontextprotocol/sdk missing).
-    try:
-        for reason in pull_browser_checkout():
-            print(reason)
-            rc = 1
-    except Exception as exc:
-        print(f"browser-pull: error — {exc}")
-        rc = 1
+    stage("browser-pull", lambda: pull_browser_checkout())
     # Repos a timer runs in place (MACP_SERVICE_CHECKOUTS) had no updater at
     # all: merged PRs never ran on the host until someone pulled by hand.
-    try:
-        for reason in pull_service_checkouts():
-            print(reason)
-            rc = 1
-    except Exception as exc:
-        print(f"service-pull: error — {exc}")
-        rc = 1
+    stage("service-pull", lambda: pull_service_checkouts())
     # macp edits its own source; the daemons executing those edits are
     # resident and would otherwise never load them.
-    try:
-        for label in restart_stale_daemons():
-            print(f"daemon-restart: {label} was running stale code — kickstarted")
-    except Exception as exc:
-        print(f"daemon-restart: error — {exc}")
-        rc = 1
+    stage("daemon-restart", daemon_restart)
     # Everything that broke this week broke quietly. This is the one detector
     # for the task pipeline going silent with work still queued.
-    try:
-        msg = check_dispatch_silence()
-        if msg:
-            print(f"silence-check: paged — {msg}")
-    except Exception as exc:
-        print(f"silence-check: error — {exc}")
-        rc = 1
+    stage("silence-check", lambda: paged("silence-check", check_dispatch_silence()))
     # ...and the mirror: the pipeline going silent with NOTHING queued and
     # no way left to find work on its own. Only a human can end that.
-    try:
-        msg = check_work_starvation()
-        if msg:
-            print(f"starvation-check: paged — {msg}")
-    except Exception as exc:
-        print(f"starvation-check: error — {exc}")
-        rc = 1
+    stage("starvation-check", lambda: paged("starvation-check", check_work_starvation()))
     # The logged-in browser profile drops its session silently; find out
     # when it drops, not when a task next needs it.
-    try:
-        msg = browser_watch.check_login_watch(notify=kakao_notify)
-        if msg:
-            print(f"browser-watch: paged — {msg.splitlines()[0]}")
-    except Exception as exc:
-        print(f"browser-watch: error — {exc}")
-        rc = 1
+    stage("browser-watch", lambda: paged(
+        "browser-watch", browser_watch.check_login_watch(notify=kakao_notify), first_line=True))
     # The root disk fills with caches Gradle and uv re-download on demand
     # (2026-11-03: 6.4G free of 96G); prune them before a build hits ENOSPC.
-    try:
-        line = maintenance_disk.check_and_prune(notify=kakao_notify)
-        if line:
-            print(line)
-    except Exception as exc:
-        print(f"disk-prune: error — {exc}")
-        rc = 1
+    stage("disk-prune", lambda: line(maintenance_disk.check_and_prune(notify=kakao_notify)))
     # graph_memory.embed_vault has been incremental since G2 but nothing ever
     # ran it on a schedule, so query_related's semantic half answered from a
     # single manual run (2026-11-09) and silently degraded to BFS-only for
     # everything written since.
+    stage("embed-tick", lambda: line(maintenance_embed.embed_tick()))
+
+    rc = 1 if any(stage_rc.values()) else 0
+    if rc:
+        print("maintenance: stages "
+              + " ".join(f"{name}={code}" for name, code in stage_rc.items())
+              + f" → rc={rc}")
+    else:   # a green tick stays one short line; silent steps stay unnamed
+        print(f"maintenance: stages all ok ({len(stage_rc)}) → rc=0")
+    # The unit itself failing on every tick was the silent part. Never raises.
     try:
-        line = maintenance_embed.embed_tick()
-        if line:
-            print(line)
-    except Exception as exc:
-        print(f"embed-tick: error — {exc}")
-        rc = 1
+        failed = [name for name, code in stage_rc.items() if code]
+        unit_health.record(MAINTENANCE_UNIT, ok=not failed, failed_stages=failed,
+                           last_error=errors[-1] if errors else "",
+                           state_dir=UNIT_HEALTH_DIR)
+        msg = unit_health.check(state_dir=UNIT_HEALTH_DIR, notify=kakao_notify)
+        if msg:
+            print(f"unit-health: paged — {msg.splitlines()[0]}")
+    except Exception as exc:  # noqa: BLE001 - bookkeeping must never change the tick
+        print(f"unit-health: error — {exc}")
     return rc
 
 
