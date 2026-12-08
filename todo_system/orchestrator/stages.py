@@ -1405,29 +1405,175 @@ def default_branch(repo_dir: Path) -> str:
     return "main"
 
 
-def ff_default_branch(repo_dir: Path) -> str:
+def ff_default_branch(repo_dir: Path, label: str = "") -> str:
     """Fast-forward a clone sitting on its default branch to origin's tip.
 
     Best-effort and conservative: only when HEAD is the default branch and the
     working tree is clean, and only `--ff-only` — a clone on a worker branch or
     with local edits is left exactly as it is. Returns a one-line note for the
-    run log ("" when nothing was attempted or nothing moved)."""
+    run log ("" when nothing was attempted or nothing moved). `label` is put in
+    front of the branch name in that note ("shared clone " for the clone behind
+    a per-run worktree, see `sync_shared_clone`)."""
     repo_dir = Path(repo_dir)
     default = default_branch(repo_dir)
     if current_branch(repo_dir) != default:
         return ""
+    what = f"{label}{default}"
     if _git(repo_dir, "status", "--porcelain").stdout.strip():
-        return f"long-job sync: {default} has local changes — not fast-forwarded"
+        return f"long-job sync: {what} has local changes — not fast-forwarded"
     before = _git(repo_dir, "rev-parse", "HEAD").stdout.strip()
     if _git(repo_dir, "fetch", "origin", default).returncode != 0:
-        return f"long-job sync: fetch origin {default} failed — running on {before[:7]}"
+        return f"long-job sync: {label}fetch origin {default} failed — left on {before[:7]}"
     if _git(repo_dir, "merge", "--ff-only", f"origin/{default}").returncode != 0:
-        return f"long-job sync: {default} cannot fast-forward — running on {before[:7]}"
+        return f"long-job sync: {what} cannot fast-forward — left on {before[:7]}"
     after = _git(repo_dir, "rev-parse", "HEAD").stdout.strip()
-    return f"long-job sync: {default} {before[:7]} -> {after[:7]}" if after != before else ""
+    return f"long-job sync: {what} {before[:7]} -> {after[:7]}" if after != before else ""
+
+
+def shared_clone_of(repo_dir: Path) -> Path | None:
+    """The shared clone behind a linked worktree, or None.
+
+    A per-run worktree (`repos.ensure_worktree`) keeps its objects and refs in
+    the shared clone's `.git`; `--git-common-dir` names that directory, and its
+    parent is the clone's working tree. When the common dir IS the tree's own
+    git dir the tree is the clone itself (no worktree), so None. Also None when
+    git cannot answer — the caller then does nothing, which is the old
+    behaviour. Both answers may be relative to `repo_dir`, so resolve them
+    against it."""
+    repo_dir = Path(repo_dir)
+    common = _git(repo_dir, "rev-parse", "--git-common-dir")
+    own = _git(repo_dir, "rev-parse", "--git-dir")
+    if common.returncode != 0 or own.returncode != 0:
+        return None
+    c, o = common.stdout.strip(), own.stdout.strip()
+    if not c or not o:
+        return None
+    c_real = os.path.realpath(repo_dir / c)
+    if c_real == os.path.realpath(repo_dir / o):
+        return None
+    return Path(c_real).parent
+
+
+def _path_forms(clone: str, home: str | None) -> list[str]:
+    """How a shell command may spell `clone`: as is, and — when it lies under
+    `home` — as `~/…`, `$HOME/…` and `${HOME}/…` (the long_job commands in
+    the vault use both `cd /home/<user>/Worker/<repo>` and `cd ~/Worker/<repo>`)."""
+    forms = [clone]
+    if home:
+        h = home.rstrip(os.sep)
+        if clone.startswith(h + os.sep):
+            rel = clone[len(h) + 1:]
+            forms += [f"~/{rel}", f"$HOME/{rel}", f"${{HOME}}/{rel}"]
+    return forms
+
+
+def running_job_in_clone(clone: str, job_states: list[dict],
+                         home: str | None = None) -> str | None:
+    """Slug of a RUNNING long job that works inside `clone`, else None. Pure.
+
+    Fast-forwarding a clone rewrites tracked files under a job that is still
+    reading them, so `sync_shared_clone` must not move a clone some running job
+    uses. "Uses" is either of:
+
+    - its recorded `cwd` is the clone or lies below it (realpath prefix, the
+      same `_inside` test disk_guard uses — `<clone>.wt/<slug>` is NOT below
+      `<clone>`, which is right: that worktree has its own files);
+    - its `cmd` names the clone path. The ai-stock-trading long jobs run with
+      cwd = their per-run worktree and `cd ~/Worker/ai-stock-trading && …`,
+      because the gitignored caches live only in the shared clone — judging by
+      cwd alone would miss exactly the jobs this exists for.
+
+    `clone` and every `cwd` must already be realpaths; `home` too, if given.
+    Only state `running` counts: a done/failed job reads nothing any more."""
+    base = clone.rstrip(os.sep) or os.sep
+    named = [re.compile(r"(?<![\w.~/$-])" + re.escape(f) + r"(?=$|[/\s'\";&|)])")
+             for f in _path_forms(base, home)]
+    for st in job_states:
+        if st.get("state") != "running":
+            continue
+        slug = str(st.get("slug") or "?")
+        cwd = st.get("cwd")
+        if isinstance(cwd, str) and cwd and (
+                cwd == base or cwd.startswith(base.rstrip(os.sep) + os.sep)):
+            return slug
+        cmd = st.get("cmd")
+        if isinstance(cmd, str) and any(p.search(cmd) for p in named):
+            return slug
+    return None
+
+
+def _long_job_states() -> list[dict] | None:
+    """`jobs.poll` of every long-job state file: slug, state, realpath'd cwd,
+    cmd. None when the jobs dir exists but cannot be listed — then nobody can
+    tell whether a job runs in the clone. A missing dir means no jobs ([])."""
+    from . import jobs
+    d = Path(jobs.JOBS_DIR)
+    if not d.exists():
+        return []
+    try:
+        files = sorted(d.glob("*.json"))
+    except OSError:
+        return None
+    out: list[dict] = []
+    for f in files:
+        st = jobs.poll(f.stem)
+        cwd = st.get("cwd")
+        out.append({"slug": st.get("slug") or f.stem, "state": st.get("state"),
+                    "cwd": os.path.realpath(cwd) if isinstance(cwd, str) and cwd else None,
+                    "cmd": st.get("cmd")})
+    return out
+
+
+def sync_shared_clone(clone: Path) -> str:
+    """Fast-forward the shared clone behind a job's per-run worktree.
+
+    `sync_for_long_job` moves the job's own (detached) tree, but long jobs
+    that need the gitignored caches `cd` into the shared clone `~/Worker/<repo>`
+    — and since per-run worktrees nothing pulls that clone any more. On
+    2026-12-08 ai-stock-trading's was 156 commits behind (still at 10-27's
+    3010506) and a job that cd'd there found no test file: `collected 0
+    items`, rc=4. Thirteen more tasks use the same cd.
+
+    Same guarantees as `ff_default_branch` (default branch, clean, `--ff-only`),
+    plus: not while a running long job works in the clone, and not when that
+    cannot be told. Never raises — a long job must start regardless."""
+    try:
+        states = _long_job_states()
+        if states is None:
+            return "long-job sync: shared clone not fast-forwarded — long-job states unreadable"
+        home = os.path.realpath(os.path.expanduser("~"))
+        busy = running_job_in_clone(os.path.realpath(clone), states, home)
+        if busy:
+            return f"long-job sync: shared clone not fast-forwarded — long job {busy} is running in it"
+        default = default_branch(clone)
+        cur = current_branch(clone)
+        if cur != default:
+            return (f"long-job sync: shared clone on {cur or 'detached HEAD'}, "
+                    f"not {default} — left as is")
+        return ff_default_branch(clone, label="shared clone ")
+    except Exception as e:  # noqa: BLE001 — fail-open by contract
+        return f"long-job sync: shared clone sync skipped ({type(e).__name__})"
 
 
 def sync_for_long_job(repo_dir: Path) -> str:
+    """Bring the job's tree AND the shared clone behind it up to origin.
+
+    The tree first (`_sync_job_tree`); then, when that tree is a per-run
+    worktree, its shared clone (`sync_shared_clone`) — a job may `cd` there.
+    When the tree is the clone itself only the first step runs, exactly as
+    before. Notes are joined into one line for the run log, "" when nothing
+    moved or was worth saying."""
+    notes = [_sync_job_tree(repo_dir)]
+    try:
+        clone = shared_clone_of(repo_dir)
+    except Exception:  # noqa: BLE001 — fail-open: no clone sync, job still starts
+        clone = None
+    if clone is not None:
+        notes.append(sync_shared_clone(clone))
+    return "; ".join(n for n in notes if n)
+
+
+def _sync_job_tree(repo_dir: Path) -> str:
     """Bring the tree a NEW long job will run in up to origin's default branch.
 
     Since per-run worktrees (`repos.ensure_worktree`), the job's tree is a
