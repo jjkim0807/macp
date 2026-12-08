@@ -86,6 +86,42 @@ task on the dashboard and sends one notification, and the next pull that goes
 through closes the task. A failed fetch makes the tick exit 1. Nothing is installed
 or restarted: the service picks up the new code the next time its timer starts it.
 
+### A leftover `index.lock`
+
+A git killed mid-write leaves `.git/index.lock` behind, and every later pull of that
+checkout fails with "File exists". When the engine, macp-browser or a service checkout
+fails to fast-forward, the maintenance tick looks at its `index.lock`. If the lock is
+older than an hour and no git process works in that checkout (Linux: read from
+`/proc`), it deletes the lock, prints one `<step>: 고아 index.lock 삭제 …` line and
+pulls again in the same tick. A younger lock, a running git, or a host without
+`/proc` leaves the lock in place with one line saying why.
+
+## When a unit keeps failing
+
+Each maintenance tick ends with one line saying which steps failed:
+`maintenance: stages vault-sync=0 … browser-pull=1 … → rc=1`, or
+`maintenance: stages all ok (13) → rc=0`. It also records the tick in
+`<vault>/Worker/_state/unit-health/macp-maintenance.json`: whether it succeeded, how
+many ticks in a row failed, the failed steps and the last error line.
+
+The tick then reads every file in that directory. When a unit has failed 3 runs in a
+row, or has been failing for an hour, one notification lists every failing unit with
+its failed steps and last error line. The same unit is not in another notification for
+6 hours while it keeps failing; a success resets it and prints one recovery line.
+
+Any other unit can join the same notification by recording its runs the same way:
+
+```
+python -m todo_system.unit_health record macp-planner --failed --stage plan --error "<last error line>"
+python -m todo_system.unit_health record macp-planner --ok
+python -m todo_system.unit_health show
+```
+
+With neither `--ok` nor `--failed`, `record` reads the variables systemd sets for
+`ExecStopPost=` (`SERVICE_RESULT`, `EXIT_CODE`, `EXIT_STATUS`), so a unit file can add
+`ExecStopPost=-<python> -m todo_system.unit_health record <unit>`. The units
+`scripts/systemd/gen_units.py` writes do not add it yet.
+
 ## Where a run works
 
 A run never switches branches in a directory a person works in. Each one gets its own

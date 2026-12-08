@@ -40,6 +40,7 @@ from . import maintenance_embed
 from . import not_before as nb_gate
 from . import ops_alerts
 from . import paths
+from . import unit_health
 from .frontmatter_lists import parse_inline_list
 from .kakao_format import compose_alert
 from .orchestrator import stages as _stages
@@ -69,6 +70,11 @@ WORKER_DIR = ROOT / "Worker"
 
 QUEUE_PATH = WORKER_DIR / "queue.json"
 PLANNER_STATE_PATH = WORKER_DIR / "planner_state.json"
+
+# Per-unit outcome state (todo_system/unit_health.py): maintenance records each
+# tick here under MAINTENANCE_UNIT and pages on any unit's failure streak.
+UNIT_HEALTH_DIR = ROOT / unit_health.STATE_DIR_REL
+MAINTENANCE_UNIT = "macp-maintenance"
 
 # todo-sync tick heartbeat: written by cli.cmd_daemon around each tick's real
 # work, read by _todo_sync_idle. Present-and-fresh = a sync is mid-write;
@@ -893,6 +899,142 @@ def _untracked_overlap(untracked: list[str], incoming: list[str]) -> list[str]:
     return hits
 
 
+# Orphan `.git/index.lock` (2026-12-08). A git killed mid-write leaves its
+# 0-byte index.lock behind, and every later command that writes the index —
+# `pull --ff-only`, `merge --ff-only` — refuses with "File exists". The HQ
+# macp-browser checkout carried one from 11-28 00:58 to 12-08: 2554 maintenance
+# ticks failed on "browser-pull: ff-only pull 실패 (로컬 커밋?)", the checkout fell
+# two merged PRs behind, and nothing paged. `status` and `fetch` do not need the
+# lock, so the pull is the first step that fails; that is where it is healed.
+# Read at call time so tests can shrink it.
+STALE_INDEX_LOCK_AGE_S = 3600
+# Where _git_running_in looks for processes. A test seam; Linux only — a host
+# without it answers "cannot tell" and the lock is left alone.
+PROC_DIR = Path("/proc")
+
+
+def _checkout_git_dir(checkout: Path) -> Path | None:
+    """The checkout's git dir without spawning git: ``.git`` itself, or the
+    ``gitdir:`` a linked worktree's ``.git`` file names. None when neither."""
+    dot = checkout / ".git"
+    if dot.is_dir():
+        return dot
+    try:
+        text = dot.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text.startswith("gitdir:"):
+        return None
+    gitdir = Path(text[len("gitdir:"):].strip())
+    if not gitdir.is_absolute():
+        gitdir = checkout / gitdir
+    return gitdir if gitdir.is_dir() else None
+
+
+def _git_running_in(checkout: Path) -> bool | None:
+    """Whether a git process is working in ``checkout`` right now.
+
+    A process counts when its argv[0] is ``git`` or a ``git-*`` helper and its
+    cwd is inside the checkout, or its argv has ``-C <dir>`` with ``<dir>``
+    inside it. True / False, or None when there is no process table to read
+    (no ``/proc``) — the caller must then leave the lock alone. A process whose
+    cwd cannot be read (another user's) is judged by its argv alone.
+    """
+    try:
+        pids = [e for e in PROC_DIR.iterdir() if e.name.isdigit()]
+    except OSError:
+        return None
+    if not pids:
+        return None
+    target = os.path.realpath(checkout)
+
+    def inside(path: str) -> bool:
+        real = os.path.realpath(path)
+        return real == target or real.startswith(target + os.sep)
+
+    for entry in pids:
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        argv = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+        if not argv:
+            continue
+        exe = os.path.basename(argv[0])
+        if exe != "git" and not exe.startswith("git-"):
+            continue
+        try:
+            cwd = os.readlink(entry / "cwd")
+        except OSError:
+            cwd = None
+        if cwd is not None and inside(cwd):
+            return True
+        for i, arg in enumerate(argv[:-1]):
+            if arg == "-C":
+                path = argv[i + 1]
+                if not os.path.isabs(path):
+                    if cwd is None:
+                        continue
+                    path = os.path.join(cwd, path)
+                if inside(path):
+                    return True
+    return False
+
+
+def heal_stale_index_lock(checkout: Path, *, label: str, now: float | None = None) -> bool:
+    """Delete an orphaned ``index.lock`` in ``checkout``'s git dir.
+
+    Deleted only when it is older than :data:`STALE_INDEX_LOCK_AGE_S` AND no
+    git process works in the checkout (:func:`_git_running_in`); a young lock or
+    a running git is someone's live write and stays, with one line saying why.
+    Returns True when the lock is gone now (deleted here, or vanished while we
+    looked) so the caller retries its command; False when there was none or it
+    stays. Never raises.
+    """
+    try:
+        gitdir = _checkout_git_dir(checkout)
+        if gitdir is None:
+            return False
+        lock = gitdir / "index.lock"
+        try:
+            mtime = lock.stat().st_mtime
+        except OSError:
+            return False
+        age = (time.time() if now is None else now) - mtime
+        if age < STALE_INDEX_LOCK_AGE_S:
+            print(f"{label}: index.lock 있음 ({int(age // 60)}분째, 1시간 미만) — 그대로 둠")
+            return False
+        running = _git_running_in(checkout)
+        if running is None:
+            print(f"{label}: 오래된 index.lock 있음 — git 프로세스를 확인할 수 없어 그대로 둠")
+            return False
+        if running:
+            print(f"{label}: 오래된 index.lock 있음 — 이 리포에서 git이 돌고 있어 그대로 둠")
+            return False
+        try:
+            lock.unlink()
+        except FileNotFoundError:
+            return True
+        print(f"{label}: 고아 index.lock 삭제 ({age / 3600:.1f}시간 묵음, 실행 중 git 없음) "
+              f"— {lock} · pull 재시도")
+        return True
+    except Exception as exc:  # noqa: BLE001 - the heal must never break the tick
+        print(f"{label}: index.lock 확인 실패 — {exc}")
+        return False
+
+
+def _pull_with_lock_heal(pull: Callable[[], subprocess.CompletedProcess],
+                         checkout: Path, label: str) -> bool:
+    """Run ``pull``; when it fails and an orphaned index.lock was the reason it
+    could be, heal it (:func:`heal_stale_index_lock`) and run ``pull`` once more.
+    True when a run succeeded."""
+    if pull().returncode == 0:
+        return True
+    if not heal_stale_index_lock(checkout, label=label):
+        return False
+    return pull().returncode == 0
+
+
 def pull_engine_checkout(
     *,
     engine: Path | None = None,
@@ -986,7 +1128,8 @@ def pull_engine_checkout(
                     vault, engine, f"추적 안 되는 파일이 들어올 커밋과 겹침 ({shown})",
                     skip_alert_after)
                 return []
-    if _git("pull", "--ff-only", "origin", "main").returncode != 0:
+    if not _pull_with_lock_heal(lambda: _git("pull", "--ff-only", "origin", "main"),
+                                engine, "engine-pull"):
         return ["engine-pull: ff-only pull 실패 (로컬 커밋?)"]
     _engine_pull_went_through(vault)
     after = _git("rev-parse", "--short", "HEAD").stdout.strip()
@@ -1152,7 +1295,8 @@ def _pull_one_service_checkout(checkout: Path, *, vault: Path, run: Callable,
                 if hits:
                     shown = ", ".join(hits[:3]) + (" …" if len(hits) > 3 else "")
                     return skip(f"추적 안 되는 파일이 들어올 커밋과 겹침 ({shown})")
-        if _git("merge", "--ff-only", "FETCH_HEAD").returncode != 0:
+        if not _pull_with_lock_heal(lambda: _git("merge", "--ff-only", "FETCH_HEAD"),
+                                    checkout, f"service-pull: {name}"):
             return [f"service-pull: {name} ff-only merge 실패"]
         after = _git("rev-parse", "--short", "HEAD").stdout.strip()
     except subprocess.TimeoutExpired:
@@ -1526,7 +1670,8 @@ def pull_browser_checkout(
         before = _git("rev-parse", "--short", "HEAD").stdout.strip()
         if _git("fetch", "origin", "main").returncode != 0:
             return ["browser-pull: fetch 실패"]
-        if _git("pull", "--ff-only", "origin", "main").returncode != 0:
+        if not _pull_with_lock_heal(lambda: _git("pull", "--ff-only", "origin", "main"),
+                                    d, "browser-pull"):
             return ["browser-pull: ff-only pull 실패 (로컬 커밋?)"]
         after = _git("rev-parse", "--short", "HEAD").stdout.strip()
         # `diff --quiet` exits 1 when package-lock.json differs between the two.
@@ -1878,123 +2023,116 @@ def cmd_maintenance() -> int:
         (content-hash diff — unchanged docs are skipped), so query_related's
         semantic half does not answer from a stale snapshot; silent when nothing
         changed, one throttled line when sqlite-vec is absent.
+
+    Each step is a named stage. A stage fails when it raises (one
+    ``<stage>: error — …`` line) or returns failure reasons (printed as is);
+    one failing stage never stops the next. After the last stage the tick
+    prints ONE ``maintenance: stages <name>=<rc> … → rc=1`` line listing every
+    stage (``maintenance: stages all ok (<n>) → rc=0`` when none failed), so a
+    tick that ends rc 1 always says which stage it was (2026-12-08: 2554 failed
+    ticks whose only trace was rc 1). It then records the tick in the unit
+    health state file (:mod:`todo_system.unit_health`, unit
+    :data:`MAINTENANCE_UNIT`) and runs the consecutive-failure page over every
+    unit recorded there.
     """
-    rc = 0
+    stage_rc: dict[str, int] = {}
+    errors: list[str] = []
+
+    def stage(name: str, body: Callable[[], list[str] | None]) -> None:
+        try:
+            reasons = list(body() or [])
+        except Exception as exc:
+            reasons = [f"{name}: error — {exc}"]
+        for reason in reasons:
+            print(reason)
+        stage_rc[name] = 1 if reasons else 0
+        errors.extend(reasons)
+
     # The third piece of scan_queue()'s upkeep, missing since the cutover.
-    try:
+    def vault_sync() -> None:
         synced = sync_vault_state()
         if synced > 0:
             print(f"vault-sync: {synced} file(s) committed")
-    except Exception as exc:
-        print(f"vault-sync: error — {exc}")
-        rc = 1
-    try:
+
+    def log_rotate() -> None:
         for name in rotate_logs():
             print(f"log-rotate: {name} truncated")
-    except Exception as exc:
-        print(f"log-rotate: error — {exc}")
-        rc = 1
+
+    def wrapper_sync() -> None:
+        for name in sync_wrappers():
+            print(f"wrapper-sync: {name} (re)installed")
+
+    def daemon_restart() -> None:
+        for label in restart_stale_daemons():
+            print(f"daemon-restart: {label} was running stale code — kickstarted")
+
+    def paged(label: str, msg: str | None, first_line: bool = False) -> None:
+        if msg:
+            print(f"{label}: paged — {msg.splitlines()[0] if first_line else msg}")
+
+    def line(text: str | None) -> None:
+        if text:
+            print(text)
+
+    stage("vault-sync", vault_sync)
+    stage("log-rotate", log_rotate)
     # Pull macp's own merged PRs into the engine checkout *before* the
     # restart below, so the daemons kickstart onto the new code in one tick.
-    try:
-        for reason in pull_engine_checkout():
-            print(reason)
-            rc = 1
-    except Exception as exc:
-        print(f"engine-pull: error — {exc}")
-        rc = 1
+    stage("engine-pull", lambda: pull_engine_checkout())
     # The engine checkout just moved; let the vault's own `uv run` follow it
     # instead of executing whatever commit its uv.lock pinned days ago.
-    try:
-        for reason in bump_vault_engine_pin():
-            print(reason)
-            rc = 1
-    except Exception as exc:
-        print(f"vault-pin: error — {exc}")
-        rc = 1
+    stage("vault-pin", lambda: bump_vault_engine_pin())
     # New engine code is on disk; refresh the ~/.local/bin PATH wrappers from
     # it in the same tick so a stage's `Bash(macp-*:*)` rule never hits a
     # missing/stale wrapper (the 2026-10-23 macp-remote-gate exit 127 block).
-    try:
-        for name in sync_wrappers():
-            print(f"wrapper-sync: {name} (re)installed")
-    except Exception as exc:
-        print(f"wrapper-sync: error — {exc}")
-        rc = 1
+    stage("wrapper-sync", wrapper_sync)
     # The logged-in browser's MCP server lives in its own checkout; a merged
     # macp-browser PR (server code / npm deps) must reach it without a human
     # pull (2026-10-28: stuck checkout, then @modelcontextprotocol/sdk missing).
-    try:
-        for reason in pull_browser_checkout():
-            print(reason)
-            rc = 1
-    except Exception as exc:
-        print(f"browser-pull: error — {exc}")
-        rc = 1
+    stage("browser-pull", lambda: pull_browser_checkout())
     # Repos a timer runs in place (MACP_SERVICE_CHECKOUTS) had no updater at
     # all: merged PRs never ran on the host until someone pulled by hand.
-    try:
-        for reason in pull_service_checkouts():
-            print(reason)
-            rc = 1
-    except Exception as exc:
-        print(f"service-pull: error — {exc}")
-        rc = 1
+    stage("service-pull", lambda: pull_service_checkouts())
     # macp edits its own source; the daemons executing those edits are
     # resident and would otherwise never load them.
-    try:
-        for label in restart_stale_daemons():
-            print(f"daemon-restart: {label} was running stale code — kickstarted")
-    except Exception as exc:
-        print(f"daemon-restart: error — {exc}")
-        rc = 1
+    stage("daemon-restart", daemon_restart)
     # Everything that broke this week broke quietly. This is the one detector
     # for the task pipeline going silent with work still queued.
-    try:
-        msg = check_dispatch_silence()
-        if msg:
-            print(f"silence-check: paged — {msg}")
-    except Exception as exc:
-        print(f"silence-check: error — {exc}")
-        rc = 1
+    stage("silence-check", lambda: paged("silence-check", check_dispatch_silence()))
     # ...and the mirror: the pipeline going silent with NOTHING queued and
     # no way left to find work on its own. Only a human can end that.
-    try:
-        msg = check_work_starvation()
-        if msg:
-            print(f"starvation-check: paged — {msg}")
-    except Exception as exc:
-        print(f"starvation-check: error — {exc}")
-        rc = 1
+    stage("starvation-check", lambda: paged("starvation-check", check_work_starvation()))
     # The logged-in browser profile drops its session silently; find out
     # when it drops, not when a task next needs it.
-    try:
-        msg = browser_watch.check_login_watch(notify=kakao_notify)
-        if msg:
-            print(f"browser-watch: paged — {msg.splitlines()[0]}")
-    except Exception as exc:
-        print(f"browser-watch: error — {exc}")
-        rc = 1
+    stage("browser-watch", lambda: paged(
+        "browser-watch", browser_watch.check_login_watch(notify=kakao_notify), first_line=True))
     # The root disk fills with caches Gradle and uv re-download on demand
     # (2026-11-03: 6.4G free of 96G); prune them before a build hits ENOSPC.
-    try:
-        line = maintenance_disk.check_and_prune(notify=kakao_notify)
-        if line:
-            print(line)
-    except Exception as exc:
-        print(f"disk-prune: error — {exc}")
-        rc = 1
+    stage("disk-prune", lambda: line(maintenance_disk.check_and_prune(notify=kakao_notify)))
     # graph_memory.embed_vault has been incremental since G2 but nothing ever
     # ran it on a schedule, so query_related's semantic half answered from a
     # single manual run (2026-11-09) and silently degraded to BFS-only for
     # everything written since.
+    stage("embed-tick", lambda: line(maintenance_embed.embed_tick()))
+
+    rc = 1 if any(stage_rc.values()) else 0
+    if rc:
+        print("maintenance: stages "
+              + " ".join(f"{name}={code}" for name, code in stage_rc.items())
+              + f" → rc={rc}")
+    else:   # a green tick stays one short line; silent steps stay unnamed
+        print(f"maintenance: stages all ok ({len(stage_rc)}) → rc=0")
+    # The unit itself failing on every tick was the silent part. Never raises.
     try:
-        line = maintenance_embed.embed_tick()
-        if line:
-            print(line)
-    except Exception as exc:
-        print(f"embed-tick: error — {exc}")
-        rc = 1
+        failed = [name for name, code in stage_rc.items() if code]
+        unit_health.record(MAINTENANCE_UNIT, ok=not failed, failed_stages=failed,
+                           last_error=errors[-1] if errors else "",
+                           state_dir=UNIT_HEALTH_DIR)
+        msg = unit_health.check(state_dir=UNIT_HEALTH_DIR, notify=kakao_notify)
+        if msg:
+            print(f"unit-health: paged — {msg.splitlines()[0]}")
+    except Exception as exc:  # noqa: BLE001 - bookkeeping must never change the tick
+        print(f"unit-health: error — {exc}")
     return rc
 
 

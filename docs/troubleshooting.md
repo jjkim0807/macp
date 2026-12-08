@@ -100,6 +100,19 @@ and the ahead/behind counts, then at most one every 6 hours. To resolve it, merg
 generated state and ledger files, and the next tick pushes. The failure streak is
 kept in `.git/macp/vault-push-stall.json`.
 
+## A unit keeps failing ("macp 유닛 연속 실패")
+
+The notification lists each failing unit, how many runs in a row failed, the failed
+steps and the last error line ([Running → When a unit keeps failing](running.md#when-a-unit-keeps-failing)).
+For `macp-maintenance`, the last `maintenance: stages … → rc=1` line in its log names
+the step; the lines above it say why. `python -m todo_system.unit_health show` prints
+every recorded unit.
+
+A pull step that fails on `index.lock: File exists` heals itself once the lock is an
+hour old and no git process works in that checkout. If it stays, a git really is
+running there, or the host has no `/proc`: check with `ps` and remove the lock by hand
+only when nothing is running.
+
 ## A vault task's PR conflicts on files the run never touched
 
 A vault task works inside the vault repository, so while `worker/<slug>` is checked

@@ -63,6 +63,8 @@ def test_writers_land_in_the_redirect(runtime_tripwire, real_runtime_paths,
     worker.runner_heartbeat_start()
     with worker.queue_lock():
         pass
+    # cmd_maintenance's per-tick record (unit_health, into worker.UNIT_HEALTH_DIR)
+    worker.unit_health.record("macp-probe", ok=True, state_dir=worker.UNIT_HEALTH_DIR)
     con = cli.db_connect(cli.DB_PATH)
     try:
         cli.init_db(con)

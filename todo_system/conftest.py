@@ -228,6 +228,7 @@ from todo_system.orchestrator import orchestrator as _orch_mod
 _RUNTIME_PATHS = (
     (worker, "RUNNER_HEARTBEAT_PATH"),
     (worker, "QUEUE_LOCK_PATH"),
+    (worker, "UNIT_HEALTH_DIR"),   # every cmd_maintenance test records a tick here
     (cli, "DB_PATH"),
     (metrics, "DB"),        # metrics' own copy of Todo/todo.db (_db_counts)
     (cli, "NOW_PATH"),      # the three notes the sync_* writers regenerate
