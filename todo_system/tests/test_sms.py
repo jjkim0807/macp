@@ -130,6 +130,24 @@ class ExtractCodeTests(unittest.TestCase):
         self.assertEqual(sms.extract_code("Use 9182 to sign in"), "9182")
         self.assertIsNone(sms.extract_code("no digits here 12"))
 
+    # 2026-12-08: a relay backlog flush carried a parcel text; wait-code took a
+    # number out of it as the NICE code. Only verification-looking texts count.
+    PARCEL = ("[Web발신] [CJ대한통운] 고객님의 상품이 배송 출발했습니다. "
+              "운송장번호 6543-2109-8765 (주문번호 20481234) 문의 1588-1255")
+
+    def test_parcel_text_yields_no_code(self):
+        self.assertIsNone(sms.extract_code(self.PARCEL))
+        self.assertIsNone(sms.extract_code("[Web발신] 주문하신 상품 1234 배송완료"))
+
+    def test_nice_style_code(self):
+        self.assertEqual(sms.extract_code("[Web발신] [NICE] 본인확인 인증번호 [583920]를 입력해주세요."),
+                         "583920")
+        self.assertEqual(sms.extract_code("Your verification code is 7731"), "7731")
+
+    def test_fallback_skips_hyphenated_phone_number(self):
+        self.assertEqual(sms.extract_code("[Web발신] 고객센터 1588-1234 · 본인 인증: 902211"), "902211")
+        self.assertIsNone(sms.extract_code("[Web발신] 인증이 완료되었습니다. 문의 1588-1234"))
+
 
 class CliTests(_StoreCase):
     def _run(self, *argv):
@@ -160,6 +178,67 @@ class CliTests(_StoreCase):
         self.addCleanup(t.cancel)
         rc, out = self._run("wait-code", "--from", "snu", "--timeout", "5", "--interval", "0.05")
         self.assertEqual((rc, out.strip()), (0, "246810"))
+
+    @staticmethod
+    def _ms(t: dt.datetime) -> int:
+        return int(t.timestamp() * 1000)
+
+    def test_backlog_flush_of_old_sent_at_yields_no_code(self):
+        # The relay holds days of texts, then posts them all after wait-code
+        # started: received_at is new, sent_at is old. None may be taken.
+        days_ago = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=4)
+
+        def flush():
+            sms.append([sms.normalize({"id": f"b{i}", "from": "NICE", "sent_at": self._ms(days_ago),
+                                       "body": f"[Web발신] 인증번호 [{i}48213]"}) for i in range(1, 4)])
+        t = threading.Timer(0.1, flush)
+        t.start()
+        self.addCleanup(t.cancel)
+        rc, out = self._run("wait-code", "--timeout", "0.6", "--interval", "0.05")
+        self.assertEqual((rc, out), (1, ""))
+        self.assertEqual(len(sms.query()), 3)  # they did arrive after the start
+
+    def test_sent_at_within_skew_or_since_is_accepted(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        sms.append([sms.normalize({"id": "s", "from": "1", "sent_at": self._ms(now - dt.timedelta(seconds=30)),
+                                   "body": "인증번호 135790"})])
+        rc, out = self._run("wait-code", "--timeout", "0", "--since", "1m")
+        self.assertEqual((rc, out.strip()), (0, "135790"))
+        # --since widens the sent_at window too: a 3-minute-old send passes with --since 5m only.
+        sms.append([sms.normalize({"id": "t", "from": "2", "sent_at": self._ms(now - dt.timedelta(minutes=3)),
+                                   "body": "인증번호 246802"})])
+        rc, out = self._run("wait-code", "--from", "2", "--timeout", "0", "--since", "1m")
+        self.assertEqual((rc, out), (1, ""))
+        rc, out = self._run("wait-code", "--from", "2", "--timeout", "0", "--since", "5m")
+        self.assertEqual((rc, out.strip()), (0, "246802"))
+
+    def test_no_sent_at_keeps_received_at_rule(self):
+        old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=5)
+        sms.append([sms.normalize({"id": "o", "from": "1", "body": "인증번호 111111"})], now=old)
+
+        def later():
+            sms.append([sms.normalize({"id": "n", "from": "1", "body": "인증번호 222222"})])
+        t = threading.Timer(0.1, later)
+        t.start()
+        self.addCleanup(t.cancel)
+        rc, out = self._run("wait-code", "--timeout", "5", "--interval", "0.05")
+        self.assertEqual((rc, out.strip()), (0, "222222"))
+
+    def test_parcel_text_skipped_then_real_code_taken(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        sms.append([sms.normalize({"id": "p", "from": "15881255", "sent_at": self._ms(now),
+                                   "body": ExtractCodeTests.PARCEL})])
+        rc, out = self._run("wait-code", "--timeout", "0", "--since", "1m")
+        self.assertEqual((rc, out), (1, ""))
+
+        def later():
+            sms.append([sms.normalize({"id": "r", "from": "NICE", "sent_at": self._ms(dt.datetime.now(dt.timezone.utc)),
+                                       "body": "[Web발신] [NICE] 본인확인 인증번호 [583920]"})])
+        t = threading.Timer(0.1, later)
+        t.start()
+        self.addCleanup(t.cancel)
+        rc, out = self._run("wait-code", "--timeout", "5", "--interval", "0.05")
+        self.assertEqual((rc, out.strip()), (0, "583920"))
 
 
 class IngestEndpointTests(_StoreCase):

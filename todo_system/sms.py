@@ -33,6 +33,14 @@ Usage
 `wait-code` only considers messages received after it started (plus
 `--since`, default 0s), so call it right *after* triggering the SMS — or pass
 `--since 2m` if the trigger may already have fired.
+
+It also drops a message whose phone-side `sent_at` is older than that window
+minus `SENT_AT_SKEW` (60 s), even if it was *received* later: the relay can
+stall and post days of texts at once (2026-12-08), and one of those must not
+pass for the code. Messages without `sent_at` keep the received_at rule.
+And it only takes a code from a text that looks like a verification SMS
+(인증/승인번호/코드/code/OTP/verification/sign in …) — never from a parcel or
+order text; `[Web발신]` alone does not count.
 """
 from __future__ import annotations
 
@@ -51,6 +59,9 @@ from pathlib import Path
 
 RETENTION_DAYS = 7
 MAX_BODY = 4000
+# wait-code: how far the phone's sent_at may sit before the wait's start (phone
+# clock drift, the seconds between sending and the relay's POST).
+SENT_AT_SKEW = dt.timedelta(seconds=60)
 
 
 def store_dir() -> Path:
@@ -268,16 +279,27 @@ def query(since: dt.datetime | None = None, sender: str | None = None,
     return out
 
 
+# Only a text that looks like a verification SMS yields a code (2026-12-08: a
+# relay backlog flush carried a parcel text, and its digits were taken as the
+# NICE code). `[Web발신]` is NOT a signal on its own — parcel, shop and ad texts
+# carry it too.
+_VERIFY_HINT = re.compile(
+    r"인증|승인\s*번호|확인\s*코드|보안\s*코드|코드|code|OTP|verif|passcode|sign[\s-]?in|log[\s-]?in",
+    re.I)
 # A run of 4-8 digits; prefer one right after a code keyword.
 _KEYWORD_CODE = re.compile(r"(?:인증\s*번호|인증\s*코드|승인\s*번호|확인\s*코드|코드|code|OTP)\D{0,12}?(\d{4,8})(?!\d)", re.I)
-_ANY_CODE = re.compile(r"(?<!\d)(\d{4,8})(?!\d)")
+# Fallback: a standalone run, not part of a hyphenated number (1588-1234, 운송장 6543-2109-8765).
+_ANY_CODE = re.compile(r"(?<![\d-])(\d{4,8})(?![\d-])")
 
 
 def extract_code(body: str) -> str | None:
-    m = _KEYWORD_CODE.search(body or "")
+    body = body or ""
+    if not _VERIFY_HINT.search(body):
+        return None
+    m = _KEYWORD_CODE.search(body)
     if m:
         return m.group(1)
-    m = _ANY_CODE.search(body or "")
+    m = _ANY_CODE.search(body)
     return m.group(1) if m else None
 
 
@@ -295,6 +317,16 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def sent_recently(r: dict, since: dt.datetime, skew: dt.timedelta = SENT_AT_SKEW) -> bool:
+    """False when the phone says the SMS was sent before `since - skew`.
+
+    The relay can stall for days and then post its backlog at once (2026-12-08),
+    so received_at alone lets old texts through. A record without a usable
+    sent_at is judged by received_at only (the caller's `query(since)`)."""
+    sent = _parse_ts(r.get("sent_at") or "")
+    return sent is None or sent >= since - skew
+
+
 def cmd_wait_code(args: argparse.Namespace) -> int:
     # received_at is stored at whole seconds; floor so a message landing in
     # the same second wait-code started isn't missed.
@@ -302,6 +334,8 @@ def cmd_wait_code(args: argparse.Namespace) -> int:
     deadline = time.monotonic() + args.timeout
     while True:
         for r in reversed(query(since, args.sender, args.grep)):
+            if not sent_recently(r, since):
+                continue
             code = extract_code(r.get("body", ""))
             if code:
                 if args.verbose:
@@ -334,7 +368,14 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--json", action="store_true", help="one JSON object per line")
     ls.set_defaults(func=cmd_list)
 
-    wc = sub.add_parser("wait-code", help="block until a code SMS arrives; print the code")
+    wc = sub.add_parser(
+        "wait-code", help="block until a code SMS arrives; print the code",
+        description="Block until a verification SMS arrives and print its code. Only messages "
+                    "received after the start (minus --since) count, and a message whose phone "
+                    "sent_at is older than that minus 60 s is ignored even if it arrived later "
+                    "(relay backlog flush). Messages without sent_at use received_at only. "
+                    "Only texts that look like verification SMS (인증/코드/code/OTP/verification…) "
+                    "yield a code; parcel/order texts never do.")
     wc.add_argument("--from", dest="sender", help="sender number or name (substring)")
     wc.add_argument("--grep", help="regex the body must match (e.g. 'SNU|서울대')")
     wc.add_argument("--timeout", type=float, default=120, help="seconds (default 120)")
