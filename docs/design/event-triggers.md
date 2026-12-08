@@ -75,7 +75,7 @@ source — 의존은 명시하되 **블로커로 두지 않는다**.
 
 | 들어오는 이벤트 | 수신·저장 (`파일:줄`) | 지금 읽는 방식 | 이벤트→런 지연(현재) |
 |---|---|---|---|
-| **SMS 수신** | 폰 → `POST /api/sms`(본부 대시보드, 자기 비밀값 `MACP_SMS_TOKEN`·hmac 비교) `macp_dashboard.py:2699-2752,2703,2712` → `sms.append()` 로 `inbox.jsonl` 에 적재(**git 밖**, 0600) `sms.py:15-17,61-62,229-245` | 스테이지가 **pull** 로만 — `wait-code`(실행 후 도착분만 폴링) `sms.py:305-321` | **런 트리거 아님** (pull 전용; 어떤 SMS 도 런을 시작시키지 않는다) |
+| **SMS 수신** | 폰 → `POST /api/sms`(본부 대시보드, 자기 비밀값 `MACP_SMS_TOKEN`·hmac 비교) `macp_dashboard.py:2699-2752,2703,2712` → `sms.append()` 로 `inbox.jsonl` 에 적재(**git 밖**, 0600) `sms.py:15-17,61-62,229-245` | 스테이지가 **pull** 로만 — `wait-code`(실행 후 도착분만 폴링; 폰 `sent_at` 이 시작보다 60초 넘게 이르면 늦게 도착해도 무시 — 릴레이 밀림분, 2026-12-08 — 그리고 인증 문자로 보이는 것에서만 코드를 고름) `sms.cmd_wait_code`·`sms.sent_recently`·`sms.extract_code` | **런 트리거 아님** (pull 전용; 어떤 SMS 도 런을 시작시키지 않는다) |
 | **메일 분류 틱** | mailroom(별도 리포 — **이 체크아웃 밖, 호스트·줄 미확인**)이 IMAP 을 틱으로 분류. 인증번호는 `macp-mail` CLI 로 pull(CLAUDE.md §11b) | 스테이지가 pull(`macp-mail wait-code`) / 틱이 분류 | **런 트리거 아님** (분류 틱이 태스크를 깨우지 않음) |
 | **대시보드 요청** | `/api/status` 폴링 = **읽기 전용** 뷰; `do_GET` `macp_dashboard.py:2619,2644` | 브라우저가 몇 초마다 폴링 | **런 트리거 아님** (읽기 전용) |
 
