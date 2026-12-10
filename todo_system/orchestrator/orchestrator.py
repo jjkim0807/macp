@@ -1339,11 +1339,11 @@ class Orchestrator:
 
     @staticmethod
     def _slot_text(agent_id: str, sg: SlotGate) -> str:
-        """One Korean-language line: why `agent_id` has no free slot."""
+        """One line in the UI language (i18n `wait.*`): why `agent_id` has no free slot."""
         if sg.silent_s is not None:
-            return (f"`{agent_id}` 슬롯 하트비트 없음 ({int(sg.silent_s // 60)}분) "
-                    "— 러너가 다시 알리면 배정")
-        return f"`{agent_id}` 빈 슬롯 없음 ({sg.used}/{sg.cap} 사용 중)"
+            return i18n.t("wait.slot_silent", agent=agent_id,
+                          minutes=int(sg.silent_s // 60))
+        return i18n.t("wait.no_slot", agent=agent_id, used=sg.used, cap=sg.cap)
 
     # -- Queue view (read-only) -------------------------------------------
     def queue_snapshot(self, tasks: list[Task], *, now: float | None = None,
@@ -1410,29 +1410,32 @@ class Orchestrator:
     def _wait_text(self, wait: str, lg: LedgerGate, existing: Assignment | None,
                    cg: CheckoutGate, key: str, usage_hold: str | None,
                    now: float) -> str:
-        """One Korean-language line explaining `wait` (queue view only)."""
+        """One line in the UI language (i18n `wait.*`) explaining `wait` (queue
+        view only). Display text: nothing parses it back — the `wait` code is
+        the machine-readable field."""
         if wait == WAIT_PAUSED:
-            return "PAUSED — 수동 정지 중"
+            return i18n.t("wait.paused")
         if wait == WAIT_USAGE_HOLD:
-            return f"사용량 HOLD — {usage_hold}"
+            return i18n.t("wait.usage_hold", hold=usage_hold)
         if wait == WAIT_BUDGET:
-            return f"일일 실행 예산 도달 ({self._runs_today()}/{self.daily_run_budget})"
+            return i18n.t("wait.budget", runs=self._runs_today(),
+                          budget=self.daily_run_budget)
         if wait == WAIT_COOLDOWN:
             if lg.kind == "poison":
-                return "반복 실패 — 다음 틱에 격리 예정"
+                return i18n.t("wait.poison")
             if lg.kind == "poll":
-                return f"재확인 대기 — {_clock(lg.until, now)}"
+                return i18n.t("wait.poll", clock=_clock(lg.until, now))
             n = existing.refail_count if existing else 0
-            return f"실패 쿨다운 — {_clock(lg.until, now)} 재시도 예정 (↻{n})"
+            return i18n.t("wait.cooldown", clock=_clock(lg.until, now), n=n)
         if wait == WAIT_CAPACITY:
-            return f"capacity 재시도 대기 — {_clock(lg.until, now)}"
+            return i18n.t("wait.capacity", clock=_clock(lg.until, now))
         if wait == WAIT_CHECKOUT_BUSY:
-            return (f"같은 체크아웃({self._checkout_label(key)})에서 `{cg.holder}` "
-                    f"실행 중; 사유: {cg.reason}")
+            return i18n.t("wait.checkout_busy", label=self._checkout_label(key),
+                          holder=cg.holder, reason=cg.reason)
         if wait == WAIT_GRADLE_CAP:
-            return (f"gradle 동시 빌드 상한 {self.max_parallel_gradle_builds} 도달 "
-                    f"({cg.gradle_runs} 실행 중)")
-        return "다음 틱에 디스패치"
+            return i18n.t("wait.gradle_cap", cap=self.max_parallel_gradle_builds,
+                          n=cg.gradle_runs)
+        return i18n.t("wait.next_tick")
 
     # -- Tracker ----------------------------------------------------------
     def collect(self) -> list[Assignment]:

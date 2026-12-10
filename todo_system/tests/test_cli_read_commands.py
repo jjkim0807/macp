@@ -420,6 +420,27 @@ def test_queue_prints_the_three_blocks(tmp_path: Path, capsys: pytest.CaptureFix
     assert "(없음)" in out
 
 
+def test_queue_in_english_has_no_hangul(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine default language (en): the human table carries no Korean —
+    headings, the reason column, the empty marker and the wait_text rows."""
+    import re
+
+    monkeypatch.setenv("MACP_LANGUAGE", "en")
+    db = _queue_vault(tmp_path)
+
+    rc, out = _run(db, capsys, "queue")
+
+    assert rc == 0
+    assert "Queue (1)" in out and "REASON" in out
+    assert "⏳ Before start date (1)" in out
+    assert "🔗 Waiting on prerequisites (0)" in out
+    assert "(none)" in out
+    assert "qx-auto" in out and "next_tick" in out and "dispatched on the next tick" in out
+    assert re.search(r"[가-힣]", out) is None, out
+
+
 def test_queue_json_is_the_dashboard_rows(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

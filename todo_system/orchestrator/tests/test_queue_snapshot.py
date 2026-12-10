@@ -9,6 +9,8 @@ agreement test against a real `_dispatch_serial_per_checkout` pass.
 from __future__ import annotations
 
 import datetime as dt
+import os
+import re
 import shutil
 import tempfile
 import time
@@ -20,7 +22,7 @@ from todo_system.orchestrator import assignment as A
 from todo_system.orchestrator.assignment import Assignment, Ledger
 from todo_system.orchestrator.mailbox import FileMailbox
 from todo_system.orchestrator.orchestrator import (
-    WAIT_RANK, Orchestrator, Task, _clock, hold_wait,
+    WAIT_RANK, Orchestrator, SlotGate, Task, _clock, hold_wait,
 )
 from todo_system.orchestrator.registry import Agent, Registry
 
@@ -250,6 +252,91 @@ class QueueSnapshotTest(unittest.TestCase):
         dispatched = self.orch._dispatch_serial_per_checkout(tasks)
         self.assertEqual(expected, {a.task_id for a in dispatched})
         self.assertEqual(expected, {"a1", "retry", "v1"})
+
+
+HANGUL = re.compile(r"[가-힣]")
+
+
+class WaitTextLanguageTest(unittest.TestCase):
+    """wait_text follows the UI language (i18n `wait.*`): byte-identical to the
+    old Korean lines under ko, no Hangul at all under en (the engine default).
+    Shares QueueSnapshotTest's fixtures without re-running its tests."""
+
+    setUp = QueueSnapshotTest.setUp
+    tearDown = QueueSnapshotTest.tearDown
+    _make = QueueSnapshotTest._make
+    _save = QueueSnapshotTest._save
+    _snap = QueueSnapshotTest._snap
+    _one = QueueSnapshotTest._one
+
+    def _lang(self, lang):
+        p = mock.patch.dict(os.environ, {"MACP_LANGUAGE": lang})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _checkout_busy(self):
+        self._save("beta", A.DISPATCHED, {"repo": REPO})
+        return self._one([Task("alpha", {"repo": REPO})], "alpha")
+
+    def _no_slot(self):
+        self.reg.get("w").concurrency = 1
+        self._save("beta", A.IN_PROGRESS, {"repo": OTHER})
+        return self._one([Task("alpha", {"repo": REPO})], "alpha")
+
+    def test_ko_lines_are_unchanged(self):
+        self._lang("ko")
+        r = self._checkout_busy()
+        self.assertEqual(r["wait"], "checkout_busy")
+        self.assertEqual(r["wait_text"],
+                         "같은 체크아웃(app)에서 `beta` 실행 중; 사유: 겹침 미판정 (touches 없음)")
+        self.assertEqual(Orchestrator._slot_text("w", SlotGate(0, cap=1, used=1)),
+                         "`w` 빈 슬롯 없음 (1/1 사용 중)")
+        self.assertEqual(Orchestrator._slot_text("w", SlotGate(0, silent_s=600)),
+                         "`w` 슬롯 하트비트 없음 (10분) — 러너가 다시 알리면 배정")
+        self.assertEqual(self._one([Task("x")], "x", paused=True)["wait_text"],
+                         "PAUSED — 수동 정지 중")
+        self.assertEqual(self._one([Task("x")], "x")["wait_text"], "다음 틱에 디스패치")
+
+    def test_en_checkout_busy_has_no_hangul(self):
+        self._lang("en")
+        r = self._checkout_busy()
+        self.assertEqual(r["wait"], "checkout_busy")
+        self.assertIn("`beta`", r["wait_text"])
+        self.assertIn("(app)", r["wait_text"])
+        self.assertIsNone(HANGUL.search(r["wait_text"]), r["wait_text"])
+
+    def test_en_no_slot_has_no_hangul(self):
+        self._lang("en")
+        r = self._no_slot()
+        self.assertEqual(r["wait"], "no_slot")
+        self.assertIn("`w` has no free slot (1/1", r["wait_text"])
+        self.assertIsNone(HANGUL.search(r["wait_text"]), r["wait_text"])
+        silent = Orchestrator._slot_text("w", SlotGate(0, silent_s=600))
+        self.assertIn("10 min", silent)
+        self.assertIsNone(HANGUL.search(silent), silent)
+
+    def test_en_every_other_wait_has_no_hangul(self):
+        self._lang("en")
+        self._save("cool", A.FAILED, updated_ts=_ago(60))
+        self._save("poll", A.FAILED, updated_ts=_ago(10), job_running=True)
+        self._save("cap", A.FAILED, updated_ts=_ago(60), capacity_limited=True)
+        self._save("poison", A.FAILED, refail_count=3, updated_ts=_ago(99999))
+        rows = [r for r in self._snap([Task("cool"), Task("poll"), Task("cap"),
+                                       Task("poison"), Task("fresh")])]
+        rows += self._snap([Task("p")], paused=True)
+        rows += self._snap([Task("h")], usage_hold="5h window 92%")
+        rows += self._snap([Task("b")], budget_exceeded=True)
+        self.orch = self._make(max_parallel_gradle_builds=1)
+        self._save("busy", A.IN_PROGRESS, {"repo": GRADLE_B})
+        with mock.patch.object(self.orch, "_is_gradle_checkout",
+                               side_effect=lambda key: key in {GRADLE_A, GRADLE_B}):
+            rows += self._snap([Task("g", {"repo": GRADLE_A})])
+        waits = {r["wait"] for r in rows}
+        self.assertEqual(waits, {"cooldown", "capacity", "next_tick", "paused",
+                                 "usage_hold", "budget", "gradle_cap"})
+        for r in rows:
+            self.assertTrue(r["wait_text"], r)
+            self.assertIsNone(HANGUL.search(r["wait_text"]), r)
 
 
 if __name__ == "__main__":

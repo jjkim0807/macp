@@ -1762,27 +1762,30 @@ def cmd_queue(args: argparse.Namespace) -> int:
         print(json.dumps(q, ensure_ascii=False, indent=2))
         return 0
 
-    print(f"큐 ({len(q['queue'])})")
+    none = f"  {i18n.t('queue.none')}"
+    print(i18n.t("queue.head", n=len(q["queue"])))
     if q["queue"]:
-        print(f"  {'#':>2}  {'WAIT':<13}  {'SLUG':<40}  {'CHECKOUT':<16}  사유")
+        print(f"  {'#':>2}  {'WAIT':<13}  {'SLUG':<40}  {'CHECKOUT':<16}  "
+              f"{i18n.t('queue.col_reason')}")
         for i, r in enumerate(q["queue"], 1):
             print(f"  {i:>2}  {r['wait']:<13}  {r['slug']:<40}  {r['checkout']:<16}  "
                   f"{r['wait_text']}")
     else:
-        print("  (없음)")
-    print(f"⏳ 예약됨 ({len(q['queue_upcoming'])})")
+        print(none)
+    print(i18n.t("queue.upcoming", n=len(q["queue_upcoming"])))
     if q["queue_upcoming"]:
         print(f"  {'SLUG':<40}  NOT_BEFORE")
         for r in q["queue_upcoming"]:
             print(f"  {r['slug']:<40}  {r['not_before']}")
     else:
-        print("  (없음)")
-    print(f"🔗 선행 대기 ({len(q['queue_blocked'])})")
+        print(none)
+    print(i18n.t("queue.blocked", n=len(q["queue_blocked"])))
     if q["queue_blocked"]:
         for r in q["queue_blocked"]:
-            print(f"  {r['slug']:<40}  ← {', '.join(r['waiting_on']) or '(선행 완료)'}")
+            waiting = ", ".join(r["waiting_on"]) or i18n.t("queue.deps_done")
+            print(f"  {r['slug']:<40}  ← {waiting}")
     else:
-        print("  (없음)")
+        print(none)
     return 0
 
 
