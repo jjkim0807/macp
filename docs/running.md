@@ -119,8 +119,24 @@ python -m todo_system.unit_health show
 
 With neither `--ok` nor `--failed`, `record` reads the variables systemd sets for
 `ExecStopPost=` (`SERVICE_RESULT`, `EXIT_CODE`, `EXIT_STATUS`), so a unit file can add
-`ExecStopPost=-<python> -m todo_system.unit_health record <unit>`. The units
-`scripts/systemd/gen_units.py` writes do not add it yet.
+`ExecStopPost=-<python> -m todo_system.unit_health record %N`. `%N` is the unit name
+without `.service`, and the leading `-` stops a failed record from failing the unit.
+`scripts/systemd/gen_units.py` adds this line to **macp-planner** and
+**macp-todo-sync**. `<python>` is the interpreter that mode's Python units already use:
+`~/.local/bin/uv run python` by default, or `<engine python> -P` with `--engine-python`.
+A planner tick that exits non-zero or times out, and a todo-sync daemon that crashes,
+now count toward the same notification. **macp-maintenance does not get the line.**
+Its tick already records itself in `macp-maintenance.json`, so a second record from
+`ExecStopPost=` would count one failed tick twice.
+
+A host whose units were written before this change has to write them again. Run
+`python3 scripts/systemd/gen_units.py` with the same `--engine-python` (or
+`MACP_ENGINE_PYTHON`) it was installed with, then run `systemctl --user daemon-reload`.
+Nothing rewrites existing unit files on its own: the maintenance tick restarts daemons
+but never re-renders their units. The planner uses the new line from its next tick. For
+todo-sync, run `systemctl --user restart macp-todo-sync` once so it is running under the
+new unit. To check, run `systemctl --user cat macp-planner | grep
+ExecStopPost`, then `python -m todo_system.unit_health show` after the next tick.
 
 ## Where a run works
 
