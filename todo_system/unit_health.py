@@ -36,6 +36,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from . import i18n
 from .kakao_format import compose_alert
 
 STATE_DIR_REL = Path("Worker") / "_state" / "unit-health"
@@ -103,8 +104,8 @@ def record(unit: str, *, ok: bool, failed_stages: list[str] | tuple[str, ...] = 
     if ok:
         if streak:
             first = _num(prev.get("first_fail_ts"), now)
-            print(f"unit-health: {unit} 복구 — {streak}회 연속 실패 "
-                  f"({int((now - first) // 60)}분) 뒤 성공")
+            print(i18n.t("unit_health.recovered", unit=unit, streak=streak,
+                         minutes=int((now - first) // 60)))
         state = {"unit": unit, "last_ts": now, "last_ok": True,
                  "consecutive_failures": 0, "first_fail_ts": None,
                  "failed_stages": [], "last_error": "", "notified_ts": 0}
@@ -133,14 +134,14 @@ def _line(state: dict, now: float) -> str:
     minutes = int((now - _num(state.get("first_fail_ts"), now)) // 60)
     stages = ", ".join(state.get("failed_stages") or []) or "-"
     err = state.get("last_error") or "-"
-    return f"• {state.get('unit', '?')}: {streak}회 연속 실패({minutes}분째) · 단계 {stages} · 마지막 오류: {err}"
+    return i18n.t("unit_health.line", unit=state.get("unit", "?"), streak=streak,
+                  minutes=minutes, stages=stages, err=err)
 
 
 def compose(failing: list[dict], now: float) -> str:
     names = ", ".join(str(s.get("unit", "?")) for s in failing)
-    return compose_alert(
-        f"🤖⚠️ macp 유닛 연속 실패: {names} — 본부에서 로그 확인 필요",
-        [_line(s, now) for s in failing])
+    return compose_alert(i18n.t("unit_health.headline", names=names),
+                         [_line(s, now) for s in failing])
 
 
 def check(*, state_dir: Path | None = None, notify: Callable[[str], None],

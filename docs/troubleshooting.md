@@ -100,7 +100,7 @@ and the ahead/behind counts, then at most one every 6 hours. To resolve it, merg
 generated state and ledger files, and the next tick pushes. The failure streak is
 kept in `.git/macp/vault-push-stall.json`.
 
-## A unit keeps failing ("macp 유닛 연속 실패")
+## A unit keeps failing ("macp unit keeps failing")
 
 The notification lists each failing unit, how many runs in a row failed, the failed
 steps and the last error line ([Running → When a unit keeps failing](running.md#when-a-unit-keeps-failing)).

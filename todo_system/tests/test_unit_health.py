@@ -121,6 +121,37 @@ def test_cli_from_systemd_exec_stop_post(tmp_path, monkeypatch):
     assert st["last_ok"] is True and st["consecutive_failures"] == 0
 
 
+def test_page_and_recovery_line_follow_the_ui_language(tmp_path, capsys, monkeypatch):
+    """ko: the old Korean lines byte for byte; en (the engine default): no Hangul
+    and no author-environment wording."""
+    import re
+
+    def scenario():
+        d = tmp_path / lang
+        for i in range(3):
+            uh.record("macp-x", ok=False, failed_stages=["a"], last_error="a: boom",
+                      state_dir=d, now=T0 + i * 300)
+        msg = uh.check(state_dir=d, notify=Pager(), now=T0 + 600)
+        uh.record("macp-x", ok=True, state_dir=d, now=T0 + 1200)
+        return msg, capsys.readouterr().out
+
+    lang = "ko"
+    monkeypatch.setenv("MACP_LANGUAGE", lang)
+    msg, out = scenario()
+    assert msg == ("🤖⚠️ macp 유닛 연속 실패: macp-x — 본부에서 로그 확인 필요\n"
+                   "• macp-x: 3회 연속 실패(10분째) · 단계 a · 마지막 오류: a: boom")
+    assert "unit-health: macp-x 복구 — 3회 연속 실패 (20분) 뒤 성공" in out
+
+    lang = "en"
+    monkeypatch.setenv("MACP_LANGUAGE", lang)
+    msg, out = scenario()
+    assert msg == ("🤖⚠️ macp unit keeps failing: macp-x — check the logs on the host\n"
+                   "• macp-x: 3 failures in a row (10 min) · steps a · last error: a: boom")
+    assert ("unit-health: macp-x recovered — succeeded after 3 failures in a row (20 min)"
+            in out)
+    assert re.search(r"[가-힣]", msg + out) is None
+
+
 def test_garbage_state_files_are_ignored(tmp_path):
     (tmp_path / "broken.json").write_text("{not json", encoding="utf-8")
     (tmp_path / "list.json").write_text("[1, 2]", encoding="utf-8")
