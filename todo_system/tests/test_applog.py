@@ -272,6 +272,28 @@ class AlertThrottleTests(_StoreCase):
             self.assertIn(str(code), msg)
             self.assertIn("앱 로그", msg)
 
+    def test_compose_follows_the_ui_language(self):
+        """ko: the old Korean alert byte for byte; en (the engine default): no
+        Hangul, still within ALERT_MAX_CHARS with the status code in it."""
+        import re
+
+        with mock.patch.dict(os.environ, {"MACP_LANGUAGE": "ko"}):
+            self.assertEqual(
+                applog.compose_ingest_alert("bad_payload", 400),
+                "📵 앱 로그 수신 거부 (HTTP 400): 잘못된 배치 — 앱 로그 업로더 버전·전송 형식 확인"
+                " · 같은 종류 6시간 1회")
+            self.assertIn("수신 실패 — 대시보드 저널 확인",
+                          applog.compose_ingest_alert("x", 500))
+        with mock.patch.dict(os.environ, {"MACP_LANGUAGE": "en"}):
+            for kind, code in (("auth", 401), ("bad_payload", 400), ("too_large", 413),
+                               ("x", 500)):
+                msg = applog.compose_ingest_alert(kind, code)
+                self.assertTrue(msg.startswith(f"📵 app log upload refused (HTTP {code}): "),
+                                msg)
+                self.assertTrue(msg.endswith(" · once per kind per 6 h"), msg)  # not cut
+                self.assertLessEqual(len(msg), applog.ALERT_MAX_CHARS)
+                self.assertIsNone(re.search(r"[가-힣]", msg), msg)
+
 
 class IngestEndpointTests(_StoreCase):
     """The real route: a socket, the dashboard's do_POST, the store on disk."""

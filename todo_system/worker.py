@@ -34,6 +34,7 @@ from typing import Any, Callable, Iterable, Iterator
 import hashlib
 
 from . import browser_watch
+from . import i18n
 from . import kakao_format
 from . import maintenance_disk
 from . import maintenance_embed
@@ -1002,24 +1003,24 @@ def heal_stale_index_lock(checkout: Path, *, label: str, now: float | None = Non
             return False
         age = (time.time() if now is None else now) - mtime
         if age < STALE_INDEX_LOCK_AGE_S:
-            print(f"{label}: index.lock 있음 ({int(age // 60)}분째, 1시간 미만) — 그대로 둠")
+            print(i18n.t("lock_heal.young", label=label, minutes=int(age // 60)))
             return False
         running = _git_running_in(checkout)
         if running is None:
-            print(f"{label}: 오래된 index.lock 있음 — git 프로세스를 확인할 수 없어 그대로 둠")
+            print(i18n.t("lock_heal.git_unknown", label=label))
             return False
         if running:
-            print(f"{label}: 오래된 index.lock 있음 — 이 리포에서 git이 돌고 있어 그대로 둠")
+            print(i18n.t("lock_heal.git_running", label=label))
             return False
         try:
             lock.unlink()
         except FileNotFoundError:
             return True
-        print(f"{label}: 고아 index.lock 삭제 ({age / 3600:.1f}시간 묵음, 실행 중 git 없음) "
-              f"— {lock} · pull 재시도")
+        print(i18n.t("lock_heal.deleted", label=label, hours=f"{age / 3600:.1f}",
+                     lock=lock))
         return True
     except Exception as exc:  # noqa: BLE001 - the heal must never break the tick
-        print(f"{label}: index.lock 확인 실패 — {exc}")
+        print(i18n.t("lock_heal.failed", label=label, exc=exc))
         return False
 
 

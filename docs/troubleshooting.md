@@ -20,8 +20,8 @@ Check these in order:
 6. **Same-repo serialization.** "deferred — checkout … is busy" means another run holds
    the repository. Declare disjoint `touches` lists on both tasks to let them run side
    by side.
-7. **No free slot.** "N task(s) wait in the queue — `worker` 빈 슬롯 없음 (2/2 사용 중)"
-   means the worker is full; the task goes out when a run ends. "슬롯 하트비트 없음"
+7. **No free slot.** "N task(s) wait in the queue — `worker` has no free slot (2/2 in use)"
+   means the worker is full; the task goes out when a run ends. "slot heartbeat missing"
    means that runner stopped announcing: check that its process is up
    (`orchestrator agents`). The dashboard's waiting list shows the same line per task.
 
@@ -100,7 +100,7 @@ and the ahead/behind counts, then at most one every 6 hours. To resolve it, merg
 generated state and ledger files, and the next tick pushes. The failure streak is
 kept in `.git/macp/vault-push-stall.json`.
 
-## A unit keeps failing ("macp 유닛 연속 실패")
+## A unit keeps failing ("macp unit keeps failing")
 
 The notification lists each failing unit, how many runs in a row failed, the failed
 steps and the last error line ([Running → When a unit keeps failing](running.md#when-a-unit-keeps-failing)).

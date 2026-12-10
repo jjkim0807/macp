@@ -241,3 +241,35 @@ def test_git_running_in_by_cwd_inside(tmp_path, monkeypatch):
 def test_git_running_in_without_a_process_table_is_none(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "PROC_DIR", tmp_path / "absent")
     assert worker._git_running_in(tmp_path) is None
+
+
+# -- the heal's lines follow the UI language (i18n `lock_heal.*`) -------------
+
+def test_heal_lines_in_english_have_no_hangul(tmp_path, capsys, monkeypatch):
+    import re
+
+    monkeypatch.setenv("MACP_LANGUAGE", "en")
+    clone, _head = behind_clone(tmp_path)
+    lock = plant_lock(clone, age_s=600)                                  # young
+    assert worker.heal_stale_index_lock(clone, label="x") is False
+    plant_lock(clone, age_s=2 * 3600)
+    monkeypatch.setattr(worker, "_git_running_in", lambda checkout: None)  # no /proc
+    assert worker.heal_stale_index_lock(clone, label="x") is False
+    monkeypatch.setattr(worker, "_git_running_in", lambda checkout: True)  # git busy
+    assert worker.heal_stale_index_lock(clone, label="x") is False
+    monkeypatch.setattr(worker, "_git_running_in", lambda checkout: False)
+    assert worker.heal_stale_index_lock(clone, label="x") is True        # deleted
+    assert not lock.exists()
+    plant_lock(clone, age_s=2 * 3600)
+
+    def boom(checkout):
+        raise RuntimeError("probe broke")
+
+    monkeypatch.setattr(worker, "_git_running_in", boom)
+    assert worker.heal_stale_index_lock(clone, label="x") is False       # check failed
+
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 5, lines
+    assert all(ln.startswith("x: ") for ln in lines), lines
+    assert "x: orphaned index.lock deleted (2.0 h old, no git running)" in lines[3]
+    assert re.search(r"[가-힣]", "\n".join(lines)) is None, lines

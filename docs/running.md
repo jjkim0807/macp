@@ -92,7 +92,7 @@ A git killed mid-write leaves `.git/index.lock` behind, and every later pull of 
 checkout fails with "File exists". When the engine, macp-browser or a service checkout
 fails to fast-forward, the maintenance tick looks at its `index.lock`. If the lock is
 older than an hour and no git process works in that checkout (Linux: read from
-`/proc`), it deletes the lock, prints one `<step>: 고아 index.lock 삭제 …` line and
+`/proc`), it deletes the lock, prints one `<step>: orphaned index.lock deleted …` line and
 pulls again in the same tick. A younger lock, a running git, or a host without
 `/proc` leaves the lock in place with one line saying why.
 
@@ -262,7 +262,7 @@ macp-applog list --app myapp --since 1d --level warn    # warn/error/fatal of th
 macp-applog list --app myapp --grep 'Export|ffmpeg' --json
 macp-applog list --app myapp --session <session_id>     # one app run, all levels
 macp-applog sessions --app myapp                        # recent runs: device, version, warn/error counts
-macp-applog apps                                              # which apps have logs
+macp-applog apps                                        # which apps have logs
 ```
 
 - **Endpoint.** `POST /api/applog` with `Authorization: Bearer $MACP_APPLOG_TOKEN`. The

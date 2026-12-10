@@ -58,6 +58,7 @@ import sys
 import threading
 from pathlib import Path
 
+from todo_system import i18n
 from todo_system.sms import parse_duration
 
 RETENTION_DAYS = 14
@@ -386,10 +387,12 @@ ALERT_MAX_CHARS = 180
 _ALERT_MEMORY: dict[str, dt.datetime] = {}
 _ALERT_MEMORY_LOCK = threading.Lock()
 
+# Refusal kind -> the i18n key of its hint (the text follows the UI language;
+# the kind itself is the throttle key and stays as is).
 INGEST_ALERT_HINTS = {
-    "auth": "앱 로그 토큰 불일치·누락 — 베타 빌드의 MACP_APPLOG_TOKEN 확인(외부 스캔일 수도 있음)",
-    "bad_payload": "잘못된 배치 — 앱 로그 업로더 버전·전송 형식 확인",
-    "too_large": "배치 크기 초과 — 앱 로그 업로더 배치 크기 확인",
+    "auth": "applog.hint.auth",
+    "bad_payload": "applog.hint.bad_payload",
+    "too_large": "applog.hint.too_large",
 }
 
 
@@ -445,8 +448,8 @@ def should_alert(kind: str, now: dt.datetime | None = None,
 def compose_ingest_alert(kind: str, code: int) -> str:
     """Fixed per-kind template + status code only — never the body, app data,
     token or parse-error text."""
-    hint = INGEST_ALERT_HINTS.get(kind, "수신 실패 — 대시보드 저널 확인")
-    msg = f"📵 앱 로그 수신 거부 (HTTP {int(code)}): {hint} · 같은 종류 6시간 1회"
+    hint = i18n.t(INGEST_ALERT_HINTS.get(kind, "applog.hint.default"))
+    msg = i18n.t("applog.alert", code=int(code), hint=hint)
     return msg[:ALERT_MAX_CHARS]
 
 

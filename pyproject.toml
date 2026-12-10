@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "macp"
 version = "0.1.0"
-description = "MaestroACP engine — SQLite-backed todo management with markdown sync, worker pipeline and orchestrator"
+description = "Maestro Agent Control Plane — queue tasks; macp keeps coding agents working on them around the clock"
 requires-python = ">=3.12"
 readme = "README.md"
 license = { text = "MIT" }

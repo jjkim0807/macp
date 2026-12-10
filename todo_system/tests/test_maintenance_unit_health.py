@@ -141,6 +141,42 @@ def test_a_raising_stage_is_named_on_the_stage_line(tick, monkeypatch, capsys):
     assert _state()["last_error"] == "wrapper-sync: error — wrapper dir unwritable"
 
 
+def test_heal_page_and_recovery_lines_in_english_have_no_hangul(tick, monkeypatch, capsys):
+    """Engine default language (en): the heal line, the page and the recovery
+    line carry no Korean and no author-environment wording."""
+    import re
+
+    hangul = re.compile(r"[가-힣]")
+    monkeypatch.setenv("MACP_LANGUAGE", "en")
+    clone, _head, pages, clock = tick
+    plant_lock(clone, age_s=2 * 3600)
+
+    def boom():
+        raise RuntimeError("wrapper dir unwritable")
+
+    monkeypatch.setattr(worker, "sync_wrappers", boom)
+    outs = []
+    for _ in range(3):
+        assert worker.cmd_maintenance() == 1
+        outs.append(capsys.readouterr().out)
+        clock.t += 300
+    heal = [ln for ln in outs[0].splitlines() if "index.lock" in ln]
+    assert heal and heal[0].startswith("browser-pull: orphaned index.lock deleted")
+    paged = [ln for ln in outs[2].splitlines() if ln.startswith("unit-health: paged")]
+    assert paged and "macp unit keeps failing: macp-maintenance" in paged[0]
+    assert len(pages) == 1
+    assert "3 failures in a row" in pages[0] and "steps wrapper-sync" in pages[0]
+    assert "check the logs on the host" in pages[0]
+
+    monkeypatch.setattr(worker, "sync_wrappers", lambda: [])
+    assert worker.cmd_maintenance() == 0
+    recovered = [ln for ln in capsys.readouterr().out.splitlines()
+                 if ln.startswith("unit-health: macp-maintenance")]
+    assert recovered and "recovered — succeeded after 3 failures in a row" in recovered[0]
+    for text in (*heal, *paged, *pages, *recovered):
+        assert hangul.search(text) is None, text
+
+
 def test_unit_health_bookkeeping_failure_never_changes_rc(tick, monkeypatch, capsys):
     def broken(*a, **k):
         raise OSError("read-only fs")
