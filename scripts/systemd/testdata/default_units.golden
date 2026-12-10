@@ -56,6 +56,7 @@ ExecStart=/bin/bash /srv/neutral-engine/scripts/planner_tick.sh
 StandardOutput=append:/srv/neutral-vault/logs/macp-planner.out.log
 StandardError=append:/srv/neutral-vault/logs/macp-planner.err.log
 TimeoutStartSec=1800
+ExecStopPost=-/srv/neutral-home/.local/bin/uv run python -m todo_system.unit_health record %N
 ##### macp-planner.timer
 [Unit]
 Description=macp planner (timer)
@@ -107,6 +108,7 @@ StandardOutput=append:/srv/neutral-vault/logs/macp-todo-sync.out.log
 StandardError=append:/srv/neutral-vault/logs/macp-todo-sync.err.log
 Restart=always
 RestartSec=30
+ExecStopPost=-/srv/neutral-home/.local/bin/uv run python -m todo_system.unit_health record %N
 
 [Install]
 WantedBy=default.target

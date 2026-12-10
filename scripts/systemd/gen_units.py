@@ -147,6 +147,19 @@ def service(unit: str, desc: str, exec_start: str, *, cwd: Path = VAULT,
     return "\n".join(lines) + "\n"
 
 
+def unit_health_stop_post(python: str) -> str:
+    """The ``ExecStopPost=`` line that records the unit's run into
+    ``<vault>/Worker/_state/unit-health/<unit>.json`` (todo_system/unit_health.py),
+    so a unit failing on every run rides in maintenance's consecutive-failure page.
+
+    ``record`` with no --ok/--failed reads SERVICE_RESULT/EXIT_CODE/EXIT_STATUS,
+    which systemd sets for ExecStopPost=; ``%N`` is the unit name without the
+    ``.service`` suffix. The leading ``-`` keeps a failed record from turning the
+    unit's own result into a failure. ``python`` is the interpreter that mode's
+    python units already run (``<uv> run python`` / ``<engine python> -P``)."""
+    return f"ExecStopPost=-{python} -m todo_system.unit_health record %N"
+
+
 def timer(unit: str, desc: str, *, every: str | None = None, calendar: list[str] | None = None,
           boot_delay: str = "2min") -> str:
     lines = ["[Unit]", f"Description={desc} (timer)", "", "[Timer]"]
@@ -190,6 +203,10 @@ def build(engine_python: str | None = None) -> dict[str, str]:
 
     u: dict[str, str] = {}
     py = f"{UV} run python"
+    # Units that record each run into the unit-health state files. NOT maintenance:
+    # cmd_maintenance records its own tick into the same macp-maintenance file, so
+    # an ExecStopPost record there would count one failed tick twice.
+    health = [unit_health_stop_post(f"{engine_python} -P" if engine_python else py)]
 
     # -- MaestroACP control plane --
     runner_args = "--agent worker-default --mode live-staged --uri file://Worker/agents --daemon"
@@ -208,7 +225,7 @@ def build(engine_python: str | None = None) -> dict[str, str]:
     u["macp-orchestrator.timer"] = timer("macp-orchestrator", "macp orchestrator", every="5min")
     u["macp-planner.service"] = script(
         "macp-planner", "macp planner tick", f"/bin/bash {ENGINE_ROOT}/scripts/planner_tick.sh",
-        "planner_tick.sh")
+        "planner_tick.sh", extra_lines=health)
     u["macp-planner.timer"] = timer("macp-planner", "macp planner", every="30min", boot_delay="5min")
     u["macp-maintenance.service"] = module(
         "macp-maintenance", "macp maintenance (vault sync, daemon restart, upkeep)",
@@ -219,7 +236,7 @@ def build(engine_python: str | None = None) -> dict[str, str]:
     u["macp-todo-sync.service"] = module(
         "macp-todo-sync", "macp todo-sync daemon (md -> todo.db, calendar)",
         f"{py} -u -m todo_system.cli {sync_args}", f"-u -m todo_system.cli {sync_args}",
-        kind="simple", restart="always")
+        kind="simple", restart="always", extra_lines=health)
     # Loopback-only; remote access = `tailscale serve` in front of it (HTTPS on the
     # tailnet). The token file is there so the same unit can never run open if
     # someone later flips --host (the script refuses a non-loopback bind without it).
