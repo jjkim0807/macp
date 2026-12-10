@@ -316,7 +316,9 @@ class DefaultModeGoldenTest(unittest.TestCase):
     """Invariance pin, not a RED→GREEN test: the golden was rendered from the
     generator BEFORE installed mode existed (13c). With no engine-python knob every
     unit, timer and env template must stay byte-identical, so a host that reruns
-    gen_units.py without opting in gets exactly the units it already runs."""
+    gen_units.py without opting in gets exactly the units it already runs. Deliberate
+    default-mode changes re-render it (2026-12-11: the unit-health ExecStopPost= line
+    on macp-planner and macp-todo-sync, the only two lines that moved)."""
 
     def test_default_mode_matches_golden_byte_for_byte(self):
         self.assertEqual(_render(_neutral_gen_units()),
@@ -357,6 +359,27 @@ def _exec_start(text):
     return line[len("ExecStart="):]
 
 
+def _exec_stop_post(text):
+    """Every ``ExecStopPost=`` value of a unit (normally zero or one)."""
+    return [ln[len("ExecStopPost="):] for ln in text.splitlines()
+            if ln.startswith("ExecStopPost=")]
+
+
+def _strip_exec(text, env_line):
+    """The unit's lines minus everything that legitimately differs between default
+    and installed mode: the interpreter-bearing ExecStart/ExecStopPost lines and
+    the installed-mode MACP_VAULT_ROOT line."""
+    return [ln for ln in text.splitlines()
+            if not ln.startswith(("ExecStart=", "ExecStopPost=")) and ln != env_line]
+
+
+# Units whose runs land in Worker/_state/unit-health/<unit>.json through an
+# ExecStopPost= `record %N` (todo_system/unit_health.py). macp-maintenance is NOT
+# here on purpose: cmd_maintenance records its own tick into the same file, so a
+# second record from ExecStopPost would count one failed tick twice.
+UNIT_HEALTH_UNITS = ("macp-planner", "macp-todo-sync")
+
+
 def _export_excluded():
     lines = (REPO / "scripts" / "public_export_exclude.txt").read_text(encoding="utf-8").splitlines()
     return {ln.split("#", 1)[0].strip() for ln in lines} - {""}
@@ -389,14 +412,10 @@ class InstalledModeTest(unittest.TestCase):
 
     def test_converted_units_keep_working_directory_and_lifecycle(self):
         env_line = f"Environment=MACP_VAULT_ROOT={self.mod.VAULT}"
-
-        def strip(text):
-            return [ln for ln in text.splitlines()
-                    if not ln.startswith("ExecStart=") and ln != env_line]
-
         for stem in CONVERTED:
             name = f"{stem}.service"
-            self.assertEqual(strip(self.inst[name]), strip(self.default[name]), stem)
+            self.assertEqual(_strip_exec(self.inst[name], env_line),
+                             _strip_exec(self.default[name], env_line), stem)
 
     def test_module_units_run_from_installed_interpreter(self):
         env_line = f"Environment=MACP_VAULT_ROOT={self.mod.VAULT}"
@@ -408,14 +427,10 @@ class InstalledModeTest(unittest.TestCase):
 
     def test_module_units_keep_everything_but_exec_and_vault_root(self):
         env_line = f"Environment=MACP_VAULT_ROOT={self.mod.VAULT}"
-
-        def strip(text):
-            return [ln for ln in text.splitlines()
-                    if not ln.startswith("ExecStart=") and ln != env_line]
-
         for stem in MODULE_UNITS:
             name = f"{stem}.service"
-            self.assertEqual(strip(self.inst[name]), strip(self.default[name]), stem)
+            self.assertEqual(_strip_exec(self.inst[name], env_line),
+                             _strip_exec(self.default[name], env_line), stem)
         # The runner keeps its OOM policy (order inside [Service] is irrelevant).
         self.assertIn("OOMPolicy=continue", self.inst["macp-runner-worker-default.service"])
 
@@ -425,9 +440,9 @@ class InstalledModeTest(unittest.TestCase):
         for name, text in self.inst.items():
             if not name.startswith("macp-") or not name.endswith(".service"):
                 continue
-            exec_start = _exec_start(text)
-            self.assertNotIn(f"{self.mod.UV} run", exec_start, name)
-            self.assertNotIn(f"{self.mod.VAULT}/scripts/", exec_start, name)
+            for cmd in (_exec_start(text), *_exec_stop_post(text)):
+                self.assertNotIn(f"{self.mod.UV} run", cmd, name)
+                self.assertNotIn(f"{self.mod.VAULT}/scripts/", cmd, name)
 
     def test_everything_else_is_untouched(self):
         self.assertEqual(list(self.inst), list(self.default))
@@ -468,6 +483,54 @@ class InstalledModeTest(unittest.TestCase):
         # default-mode golden.
         self.assertNotIn("macp-worker.service", self.inst)
         self.assertNotIn("macp-worker.service", self.default)
+
+
+class UnitHealthExecStopPostTest(unittest.TestCase):
+    """planner and todo-sync record every run into the unit-health state files
+    (todo_system/unit_health.py) through ``ExecStopPost=-<python> -m
+    todo_system.unit_health record %N``: with no --ok/--failed flag ``record``
+    reads SERVICE_RESULT/EXIT_CODE/EXIT_STATUS, which systemd sets for
+    ExecStopPost=. The leading ``-`` keeps a failed record from changing the
+    unit's own result. The interpreter is the one that mode's python units run
+    (``<uv> run python`` by default, ``<engine python> -P`` installed). The
+    end-to-end run of the line is todo_system/tests/test_unit_health_execstoppost_wiring.py."""
+
+    def setUp(self):
+        self.mod = _neutral_gen_units()
+        self.default = _default_build(self.mod)
+        self.inst = self.mod.build(ENGINE_PY)
+
+    def test_default_mode_line_uses_the_todo_sync_interpreter(self):
+        # todo-sync's ExecStart is `<uv> run python -u -m ...`: same interpreter.
+        py = f"{self.mod.UV} run python"
+        self.assertTrue(_exec_start(self.default["macp-todo-sync.service"]).startswith(f"{py} "))
+        for stem in UNIT_HEALTH_UNITS:
+            text = self.default[f"{stem}.service"]
+            self.assertEqual(_exec_stop_post(text),
+                             [f"-{py} -m todo_system.unit_health record %N"], stem)
+            self.assertIn("ExecStopPost=", _service_section(text), stem)
+
+    def test_installed_mode_line_uses_the_engine_interpreter(self):
+        for stem in UNIT_HEALTH_UNITS:
+            text = self.inst[f"{stem}.service"]
+            self.assertEqual(_exec_stop_post(text),
+                             [f"-{ENGINE_PY} -P -m todo_system.unit_health record %N"], stem)
+            # Same interpreter as the unit's ExecStart.
+            self.assertTrue(_exec_start(text).startswith(f"{ENGINE_PY} -P "), stem)
+            # record resolves the state dir from MACP_VAULT_ROOT, which the unit sets.
+            self.assertIn(f"Environment=MACP_VAULT_ROOT={self.mod.VAULT}",
+                          _service_section(text), stem)
+
+    def test_no_other_unit_records_through_exec_stop_post(self):
+        # maintenance records its own tick into the same state file
+        # (worker.cmd_maintenance → unit_health.record("macp-maintenance")); an
+        # ExecStopPost record there would count one failed tick twice.
+        for units in (self.default, self.inst):
+            for name, text in units.items():
+                if name.rsplit(".", 1)[0] in UNIT_HEALTH_UNITS and name.endswith(".service"):
+                    continue
+                self.assertEqual(_exec_stop_post(text), [], name)
+        self.assertNotIn("ExecStopPost", self.default["macp-maintenance.service"])
 
 
 class ClassificationMatchesExportExcludeTest(unittest.TestCase):
