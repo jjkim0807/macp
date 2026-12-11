@@ -20,7 +20,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from todo_system import sms
+from todo_system import i18n, sms
 
 VAULT = Path(__file__).resolve().parents[2]
 
@@ -115,7 +115,7 @@ class AlertThrottleTests(_StoreCase):
             self.assertLessEqual(len(msg), sms.ALERT_MAX_CHARS)
             self.assertIn(str(code), msg)
             if kind in sms.INGEST_ALERT_HINTS:
-                self.assertIn(sms.INGEST_ALERT_HINTS[kind], msg)
+                self.assertIn(i18n.t(sms.INGEST_ALERT_HINTS[kind]), msg)
 
 
 class ExtractCodeTests(unittest.TestCase):

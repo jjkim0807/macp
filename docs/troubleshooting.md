@@ -76,7 +76,7 @@ usual cause. Name the exact local command in `acceptance_criteria`.
 - Never edit `Worker/assignments/*.json` by hand. The orchestrator owns the ledger, and
   a hand edit races the next tick.
 
-## The vault stopped pushing ("macp 볼트 push 정지")
+## The vault stopped pushing ("macp vault push stalled")
 
 Each maintenance tick commits the vault state and pushes `main`. When the push is
 rejected because another host pushed first, `sync_vault_state` repairs the common

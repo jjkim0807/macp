@@ -204,10 +204,10 @@ the web page does. `active` and `queue` keep their old meaning.
 ],
 "waiting": [
   {"slug": "demo-4-ui", "title": "UI", "project": "demo", "group": "demo",
-   "wait": "assigned", "reason": "`worker-default`에 배정됨 — 곧 시작",
+   "wait": "assigned", "reason": "assigned to `worker-default` — starting shortly",
    "agent": "worker-default", "since": "2026-11-25T17:30:02+09:00"},
   {"slug": "demo-5-docs", "title": "Docs", "project": "demo", "group": "demo",
-   "wait": "no_slot", "reason": "`worker-default` 빈 슬롯 없음 (2/2 사용 중)",
+   "wait": "no_slot", "reason": "`worker-default` has no free slot (2/2 in use)",
    "agent": "", "since": "2026-11-24"}
 ]
 ```

@@ -535,3 +535,31 @@ def test_en_human_nudges_have_no_hangul(monkeypatch):
         _no_hangul(text, type_)
     bare = m.Envelope(to="human-1", type=m.RESULT)
     assert human.compose_kakao(bare, _human_agent()) == "✉️ A message arrived — please take a look"
+
+
+# --- leftover strings: sms alert hints, ff-only pull failures, vault push stall ----
+
+
+def test_ko_sms_alert_and_pull_failure_are_byte_identical(monkeypatch):
+    from todo_system import sms, worker
+    monkeypatch.setenv("MACP_LANGUAGE", "ko")
+    assert sms.compose_ingest_alert("auth", 401) == (
+        "📵 SMS 릴레이 수신 거부 (HTTP 401): "
+        "SMS 토큰 불일치·누락 — 폰이면 /sms-setup 재적용(외부 스캔일 수도 있음) · 같은 종류 6시간 1회")
+    assert sms.compose_ingest_alert("x", 500) == (
+        "📵 SMS 릴레이 수신 거부 (HTTP 500): 수신 실패 — 대시보드 저널 확인 · 같은 종류 6시간 1회")
+    assert i18n.t("pull.ff_only_failed") == "ff-only pull 실패 (로컬 커밋?)"
+    stall = worker._compose_vault_push_stall(31, "why", "2", "3")
+    assert "🤖⚠️ macp 볼트 push 정지: 31분째 원격에 못 올림 (로컬 앞섬 2 · 원격 앞섬 3)" in stall
+    assert "원인: why" in stall
+
+
+def test_en_sms_alert_and_pull_failure_have_no_hangul(monkeypatch):
+    from todo_system import sms, worker
+    monkeypatch.setenv("MACP_LANGUAGE", "en")
+    for kind in (*sms.INGEST_ALERT_HINTS, "other"):
+        _no_hangul(sms.compose_ingest_alert(kind, 401), kind)
+    _no_hangul(i18n.t("pull.ff_only_failed"))
+    stall = worker._compose_vault_push_stall(31, "why", "2", "3")
+    _no_hangul(stall)
+    assert "vault push stalled" in stall
