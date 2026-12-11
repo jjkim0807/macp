@@ -352,6 +352,18 @@ retry on the default agent is never refused for the capability. With no such rem
 task goes to its owner exactly as before. `orchestrator status` marks a task sent this way
 `(heavy; fallback worker-default)`.
 
+**Overflow (ordinary tasks).** A remote that also advertises `general`
+(`capabilities: [general, heavy]`) takes ordinary tasks too, but only when the `"*"`
+catch-all owner (`worker-default`) has **no free slot**. A free slot on the dispatching
+host always wins. The remote must pass the same check as for heavy tasks: online, not in
+game mode, a free slot, a mailbox that can publish. The envelope carries no `requires`.
+The ledger keeps `fallback_agent`, so the task comes back exactly like a heavy one (table
+below). Some tasks are never overflowed and wait for the dispatching host instead:
+vault tasks (no `repo`), tasks with a `long_job:` (the job's data cache lives on the
+dispatching host), tasks with `local_only: true` in their frontmatter, decision tasks, and
+tasks a remote has REJECTed. The queue view (`cli queue`, dashboard) shows a task about
+to overflow as going to that remote on the next tick, not as `no_slot worker-default`.
+
 **Coming back.** At the start of every tick the dispatcher moves a heavy task back to its
 owner when its remote:
 

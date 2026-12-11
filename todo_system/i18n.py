@@ -559,6 +559,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "wait.checkout_busy": "같은 체크아웃({label})에서 `{holder}` 실행 중; 사유: {reason}",
         "wait.gradle_cap": "gradle 동시 빌드 상한 {cap} 도달 ({n} 실행 중)",
         "wait.next_tick": "다음 틱에 디스패치",
+        "wait.next_tick_remote": "다음 틱에 원격 `{agent}`로 디스패치",
         "wait.slot_silent": "`{agent}` 슬롯 하트비트 없음 ({minutes}분) — 러너가 다시 알리면 배정",
         "wait.no_slot": "`{agent}` 빈 슬롯 없음 ({used}/{cap} 사용 중)",
         # unit failure page + recovery line (unit_health.py)
@@ -1140,6 +1141,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "wait.checkout_busy": "`{holder}` is running in the same checkout ({label}); reason: {reason}",
         "wait.gradle_cap": "gradle concurrent build cap {cap} reached ({n} running)",
         "wait.next_tick": "dispatched on the next tick",
+        "wait.next_tick_remote": "dispatched to remote `{agent}` on the next tick",
         "wait.slot_silent": "`{agent}` slot heartbeat missing ({minutes} min) — assigned once the runner reports again",
         "wait.no_slot": "`{agent}` has no free slot ({used}/{cap} in use)",
         # unit failure page + recovery line (unit_health.py)
