@@ -324,6 +324,16 @@ class ReconcileHumanReadySweepTest(_SweepBase):
         self.assertEqual(out, [])
         self.assertIn("no-such-task", printed)
 
+    def test_cancelled_dep_warning_is_printed_and_nothing_is_sent(self):
+        """A cancelled upstream never makes it the person's turn — the tick log
+        names the stall on the same line shape as the unknown-dep warning."""
+        self._chain(up_status="cancelled")
+        out, printed = self._sweep()
+        self.assertEqual(out, [])
+        self.assertEqual(self.sent, [])
+        self.assertIn("[orchestrator] reconcile_human_ready: task-a: dep 'upstream-1' "
+                      "is cancelled — this task will stay blocked", printed)
+
 
 class FirstSweepBackfillTest(_SweepBase):
     """The first-ever sweep (no state file) must not page a month of history.

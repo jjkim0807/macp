@@ -562,3 +562,168 @@ class OrchestratorAutoUnblockTest(unittest.TestCase):
         def boom(**_):
             raise RuntimeError("disk gone")
         self.assertEqual(O.auto_unblock(self.db, self.tmp, _apply=boom), [])
+
+    def test_cancelled_dep_is_logged_every_tick_and_never_flipped(self):
+        """The tick route: the cancelled-dep warning reaches the orchestrator log."""
+        import contextlib
+        import io
+
+        from todo_system.orchestrator import orchestrator as O
+        (self.tmp / "up.md").write_text(_md("cancelled", "auto"), encoding="utf-8")
+        (self.tmp / "down.md").write_text(
+            _md("open", "blocked", depends_on=["up"], on_unblock="auto"), encoding="utf-8")
+        calls = []
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            flips = O.auto_unblock(self.db, self.tmp, _import=lambda: calls.append(1))
+        self.assertEqual(flips, [])
+        self.assertEqual(calls, [])
+        self.assertIn("[orchestrator] auto_unblock: down: dep 'up' is cancelled"
+                      " — this task will stay blocked", buf.getvalue())
+        self.assertEqual(TD.scan_items(self.tmp)["down"]["worker_mode"], "blocked")
+
+
+class CancelledDepWarningTest(unittest.TestCase):
+    """A `depends_on` that points at a cancelled task can never close.
+
+    The discovery probe (2026-12-12): `up` cancelled, `down` blocked on it,
+    `human` a manual task on it → both resolvers returned nothing and printed
+    nothing, so cancelling an upstream stalled the chain below it silently and
+    forever. Now both name it — and still release nothing.
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.db = self.tmp / "nodb.db"
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _probe(self, up_status="cancelled"):
+        (self.tmp / "up.md").write_text(_md(up_status, "auto"), encoding="utf-8")
+        (self.tmp / "down.md").write_text(
+            _md("open", "blocked", depends_on=["up"]), encoding="utf-8")
+        (self.tmp / "human.md").write_text(
+            _md("open", "manual", depends_on=["up"]), encoding="utf-8")
+
+    def _db(self, rows):
+        import sqlite3
+        db = self.tmp / "todo.db"
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE tasks (slug TEXT, status TEXT)")
+        con.executemany("INSERT INTO tasks VALUES (?, ?)", rows)
+        con.commit()
+        con.close()
+        return db
+
+    def test_probe_both_paths_warn_and_release_nothing(self):
+        self._probe()
+        tasks = TD.scan_items(self.tmp)
+        w: list[str] = []
+        flips, cyclic = TD.resolve_unblocks(tasks, self.db, warnings=w)
+        self.assertEqual((flips, cyclic), ([], []))
+        self.assertEqual(w, ["down: dep 'up' is cancelled — this task will stay blocked"])
+        rows, hw = TD.human_deps_ready(tasks, self.db)
+        self.assertEqual(rows, [])
+        self.assertEqual(hw, ["human: dep 'up' is cancelled — this task will stay blocked"])
+
+    def test_the_two_paths_word_it_identically(self):
+        """One helper — the same task under both resolvers yields the same line."""
+        (self.tmp / "up.md").write_text(_md("cancelled", "auto"), encoding="utf-8")
+        (self.tmp / "both.md").write_text(
+            _md("open", "blocked", depends_on=["up"], on_unblock="manual"),
+            encoding="utf-8")
+        tasks = TD.scan_items(self.tmp)
+        w: list[str] = []
+        TD.resolve_unblocks(tasks, self.db, warnings=w)
+        _, hw = TD.human_deps_ready(tasks, self.db)
+        self.assertEqual(w, hw)
+        self.assertEqual(len(w), 1)
+
+    def test_one_l_spelling_counts(self):
+        self._probe(up_status="canceled")
+        w: list[str] = []
+        TD.resolve_unblocks(TD.scan_items(self.tmp), self.db, warnings=w)
+        self.assertEqual(len(w), 1)
+        self.assertIn("'up'", w[0])
+
+    def test_only_the_cancelled_deps_are_named(self):
+        (self.tmp / "a.md").write_text(_md("done", "auto"), encoding="utf-8")
+        (self.tmp / "b.md").write_text(_md("cancelled", "auto"), encoding="utf-8")
+        (self.tmp / "c.md").write_text(_md("open", "auto"), encoding="utf-8")
+        (self.tmp / "down.md").write_text(
+            _md("open", "blocked", depends_on=["a", "b", "c"]), encoding="utf-8")
+        w: list[str] = []
+        TD.resolve_unblocks(TD.scan_items(self.tmp), self.db, warnings=w)
+        self.assertEqual(w, ["down: dep 'b' is cancelled — this task will stay blocked"])
+
+    def test_archived_cancelled_dep_is_read_from_the_db(self):
+        (self.tmp / "down.md").write_text(
+            _md("open", "blocked", depends_on=["gone"]), encoding="utf-8")
+        db = self._db([("gone", "cancelled")])
+        w: list[str] = []
+        flips, _ = TD.resolve_unblocks(TD.scan_items(self.tmp), db, warnings=w)
+        self.assertEqual(flips, [])
+        self.assertEqual(len(w), 1)
+
+    def test_a_reopened_md_beats_a_stale_db_row(self):
+        """The md is the source of truth: reopened upstream, db not yet synced."""
+        self._probe(up_status="open")
+        db = self._db([("up", "cancelled")])
+        tasks = TD.scan_items(self.tmp)
+        w: list[str] = []
+        TD.resolve_unblocks(tasks, db, warnings=w)
+        _, hw = TD.human_deps_ready(tasks, db)
+        self.assertEqual((w, hw), ([], []))
+
+    def test_done_or_open_dep_is_not_warned(self):
+        for st in ("done", "open"):
+            self._probe(up_status=st)
+            w: list[str] = []
+            TD.resolve_unblocks(TD.scan_items(self.tmp), self.db, warnings=w)
+            _, hw = TD.human_deps_ready(TD.scan_items(self.tmp), self.db)
+            self.assertEqual((w, hw), ([], []), st)
+
+    def test_opted_out_blocked_task_is_still_warned(self):
+        (self.tmp / "up.md").write_text(_md("cancelled", "auto"), encoding="utf-8")
+        (self.tmp / "gated.md").write_text(
+            _md("open", "blocked", depends_on=["up"], human_gate=True), encoding="utf-8")
+        (self.tmp / "off.md").write_text(
+            _md("open", "blocked", depends_on=["up"], auto_activate=False),
+            encoding="utf-8")
+        w: list[str] = []
+        TD.resolve_unblocks(TD.scan_items(self.tmp), self.db, warnings=w)
+        self.assertEqual(sorted(x.split(":")[0] for x in w), ["gated", "off"])
+
+    def test_apply_unblocks_leaves_the_md_untouched(self):
+        self._probe()
+        before = (self.tmp / "down.md").read_text(encoding="utf-8")
+        w: list[str] = []
+        flips, _ = TD.apply_unblocks(self.tmp, self.db, warnings=w)
+        self.assertEqual(flips, [])
+        self.assertEqual(len(w), 1)
+        self.assertEqual((self.tmp / "down.md").read_text(encoding="utf-8"), before)
+
+    def test_warnings_is_optional(self):
+        self._probe()
+        self.assertEqual(TD.resolve_unblocks(TD.scan_items(self.tmp), self.db), ([], []))
+
+    def _main(self, *extra):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = TD.main(["--items", str(self.tmp), "--db", str(self.db), *extra])
+        return rc, buf.getvalue()
+
+    def test_cli_main_prints_the_warning(self):
+        """The CLI route (`python -m todo_system.task_deps`, planner_tick.sh)."""
+        self._probe()
+        for extra in (("--dry-run",), ()):
+            rc, out = self._main(*extra)
+            self.assertEqual(rc, 0)
+            self.assertIn("⚠ down: dep 'up' is cancelled — this task will stay blocked",
+                          out)
+            self.assertIn("no blocked tasks ready to activate", out)
+            # planner_tick.sh counts `^unblocked:` lines — a warning is not one.
+            self.assertNotIn("\nunblocked:", "\n" + out)
