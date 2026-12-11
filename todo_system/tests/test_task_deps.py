@@ -657,6 +657,27 @@ class CancelledDepWarningTest(unittest.TestCase):
         TD.resolve_unblocks(TD.scan_items(self.tmp), self.db, warnings=w)
         self.assertEqual(w, ["down: dep 'b' is cancelled — this task will stay blocked"])
 
+    def test_several_cancelled_deps_are_one_plural_line(self):
+        (self.tmp / "a.md").write_text(_md("cancelled", "auto"), encoding="utf-8")
+        (self.tmp / "b.md").write_text(_md("canceled", "auto"), encoding="utf-8")
+        (self.tmp / "down.md").write_text(
+            _md("open", "blocked", depends_on=["a", "b"]), encoding="utf-8")
+        w: list[str] = []
+        TD.resolve_unblocks(TD.scan_items(self.tmp), self.db, warnings=w)
+        self.assertEqual(
+            w, ["down: deps 'a', 'b' are cancelled — this task will stay blocked"])
+
+    def test_a_closed_task_on_a_cancelled_chain_is_not_reported(self):
+        """A cancelled chain keeps `worker_mode: blocked` on every link — only an
+        open task can be stuck."""
+        (self.tmp / "up.md").write_text(_md("cancelled", "auto"), encoding="utf-8")
+        for slug, st in (("mid", "cancelled"), ("old", "done"), ("odd", "Canceled")):
+            (self.tmp / f"{slug}.md").write_text(
+                _md(st, "blocked", depends_on=["up"]), encoding="utf-8")
+        w: list[str] = []
+        flips, _ = TD.resolve_unblocks(TD.scan_items(self.tmp), self.db, warnings=w)
+        self.assertEqual((flips, w), ([], []))
+
     def test_archived_cancelled_dep_is_read_from_the_db(self):
         (self.tmp / "down.md").write_text(
             _md("open", "blocked", depends_on=["gone"]), encoding="utf-8")

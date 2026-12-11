@@ -33,7 +33,7 @@ from pathlib import Path
 
 from . import not_before as _nb
 from .cli import DB_PATH, ITEMS_DIR, parse_frontmatter
-from .orchestrator.statuses import is_cancelled
+from .orchestrator.statuses import is_cancelled, is_closed
 
 # `review` = run nothing until a human looks (not in DISPATCHABLE_MODES). It was
 # missing here, and an unknown value fell through to "auto" — so
@@ -242,8 +242,9 @@ def _cancelled_deps(tasks: dict[str, dict], dbstat: dict[str, str],
 def _cancelled_warning(slug: str, cancelled: list[str]) -> str:
     """One warning line per task, the same `<slug>: …` shape as the unknown-dep
     warning so both read alike wherever warnings are printed."""
-    return (f"{slug}: dep {', '.join(repr(d) for d in cancelled)} is cancelled"
-            " — this task will stay blocked")
+    names = ", ".join(repr(d) for d in cancelled)
+    verb = "dep {} is" if len(cancelled) == 1 else "deps {} are"
+    return f"{slug}: {verb.format(names)} cancelled — this task will stay blocked"
 
 
 def resolve_unblocks(tasks: dict[str, dict], db: Path | str = DB_PATH, *,
@@ -259,7 +260,9 @@ def resolve_unblocks(tasks: dict[str, dict], db: Path | str = DB_PATH, *,
     return value because every caller unpacks the pair. Such a task is never
     flipped — the warning only makes the stall visible. It is reported even with
     `auto_activate: false` or `human_gate`: a task a person will release by hand
-    still waits on that dep forever."""
+    still waits on that dep forever. A task that is itself done or cancelled is
+    not stalled (a cancelled chain often keeps `worker_mode: blocked` on every
+    link), so it is never reported."""
     dbstat = _db_status(db)
     done = _done_test(tasks, dbstat)
 
@@ -269,7 +272,7 @@ def resolve_unblocks(tasks: dict[str, dict], db: Path | str = DB_PATH, *,
             continue
         cancelled = _cancelled_deps(tasks, dbstat, t["depends_on"])
         if cancelled:
-            if warnings is not None:
+            if warnings is not None and not is_closed(t["status"]):
                 warnings.append(_cancelled_warning(slug, cancelled))
             continue
         if not t["auto_activate"]:                 # explicit opt-out
