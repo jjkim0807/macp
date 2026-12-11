@@ -35,7 +35,7 @@ from .assignment import (
 from .lease import Lease
 
 from .mailbox import DEFAULT_ROOT, Mailbox, open_mailbox
-from .registry import CAP_DEVICE, Agent, Registry, load_registry
+from .registry import CAP_DEVICE, CAP_GENERAL, CAP_HEAVY, Agent, Registry, load_registry
 from .state_store import open_state_store
 
 _IN_FLIGHT = (DISPATCHED, ACCEPTED, IN_PROGRESS)
@@ -376,6 +376,10 @@ REROUTE_AGENT_STALE = "agent-stale"
 REROUTE_REJECTED = "rejected"
 REROUTE_PAUSED_GAME = "paused:game"      # the remote's owner switched it to game
 
+# Why _route_decision sent a task to a remote instead of its owner.
+ROUTE_HEAVY = "heavy"          # heavy task → `heavy` remote (envelope requires heavy)
+ROUTE_OVERFLOW = "overflow"    # owner full → idle `general` remote (no requires)
+
 
 def _payload_bool(v) -> bool | None:
     """True/False for a bool or a true/false-ish string; None otherwise."""
@@ -447,6 +451,48 @@ def is_heavy(payload: dict | None, repo_dir: Path | None) -> bool:
             return True
         return False
     except Exception:  # noqa: BLE001 - fail-closed to the existing routing
+        return False
+
+
+def overflow_eligible(payload: dict | None, existing: Assignment | None = None) -> bool:
+    """May this (non-heavy) task go to an idle `general` remote when its
+    catch-all owner on the dispatching host is full? (Orchestrator._overflow_pick)
+
+    Never:
+    - a vault task (no `repo`): its checkout is the dispatching host's vault;
+    - a `long_job` task: the job's real data cache lives on the dispatching host
+      only (2026-12-08 an ai-stock long_job on desktop-wsl skipped its 12
+      real-cache tests and failed);
+    - `local_only: true` in the frontmatter;
+    - a task a person must decide (`decision` tag / `needs_decision: true`);
+    - a task a remote REJECTed (its latest reroute, or any reroute in its
+      history, was `rejected`).
+    Any error → False, i.e. the existing routing (wait for the owner's slot).
+    """
+    try:
+        p = payload or {}
+        if not p.get("repo") or p.get("long_job"):
+            return False
+        if _payload_bool(p.get("local_only")) is True:
+            return False
+        from .. import task_deps
+        raw_tags = p.get("tags") or []
+        if isinstance(raw_tags, str):
+            raw_tags = raw_tags.split(",")
+        marker = {"tags": [str(t).strip().lower() for t in raw_tags],
+                  "needs_decision": bool(_payload_bool(p.get("needs_decision")))}
+        if task_deps._has_decision_marker(marker):
+            return False
+        if existing is not None:
+            rr = getattr(existing, "rerouted_from", None) or {}
+            if rr.get("reason") == REROUTE_REJECTED:
+                return False
+            if any(isinstance(h, dict) and h.get("type") == "rerouted"
+                   and h.get("reason") == REROUTE_REJECTED
+                   for h in (existing.history or [])):
+                return False
+        return True
+    except Exception:  # noqa: BLE001 - fail-closed to the owner's queue
         return False
 
 
@@ -788,10 +834,15 @@ class Orchestrator:
     def _route_decision(self, slug: str, payload: dict | None,
                         existing: Assignment | None = None,
                         busy: Counter | None = None,
-                        ) -> tuple[Agent | None, Agent | None]:
-        """(agent, fallback). `fallback` is the for_project owner when the heavy
-        router picked a remote instead of it, else None. Only an AI-local owner
-        is ever bypassed: a human or a project-owned remote keeps its task.
+                        ) -> tuple[Agent | None, Agent | None, str]:
+        """(agent, fallback, why). `fallback` is the for_project owner when a
+        remote was picked instead of it, else None; `why` is ROUTE_HEAVY or
+        ROUTE_OVERFLOW then, else "". Only an AI-local owner is ever bypassed: a
+        human or a project-owned remote keeps its task.
+
+        Two reasons to bypass it: the task is heavy (_pick_remote with `heavy`),
+        or — for an ordinary task — the owner is the `"*"` catch-all, it has no
+        free slot, and an idle `general` remote does (_overflow_pick).
 
         One exception to "a human keeps its task": when the human matched the
         slug only by GLOB and the payload is a dispatchable, non-decision task
@@ -808,15 +859,35 @@ class Orchestrator:
             # view (_route_for), so a print would repeat each tick.
             if alt is not None and not alt.is_human:
                 base = alt
-        if (payload is None or base is None or base.is_human or base.is_remote
-                or not is_heavy(payload, self._heavy_repo_dir(payload))):
-            return base, None
+        if payload is None or base is None or base.is_human or base.is_remote:
+            return base, None, ""
         repo_dir = self._heavy_repo_dir(payload)
+        if not is_heavy(payload, repo_dir):
+            pick = self._overflow_pick(base, payload, existing, busy)
+            return (pick, base, ROUTE_OVERFLOW) if pick is not None else (base, None, "")
         device = needs_device(payload, repo_dir, self._app_paths(payload))
-        pick = self._pick_heavy_remote(existing, need_device=device,
-                                       payload=payload, busy=busy,
-                                       job_state=self._job_state(slug, payload))
-        return (pick, base) if pick is not None else (base, None)
+        pick = self._pick_remote(CAP_HEAVY, existing, need_device=device,
+                                 payload=payload, busy=busy,
+                                 job_state=self._job_state(slug, payload))
+        return (pick, base, ROUTE_HEAVY) if pick is not None else (base, None, "")
+
+    def _overflow_pick(self, base: Agent, payload: dict,
+                       existing: Assignment | None = None,
+                       busy: Counter | None = None) -> Agent | None:
+        """An idle `general` remote for an ordinary task whose owner is full, or
+        None (the task waits for its owner, as before).
+
+        Only the dispatching host's `"*"` catch-all (worker-default) overflows,
+        only when its slot gate says no room (`_slot_gate(...).free <= 0` — a
+        free slot there always wins), and only for an overflow_eligible task.
+        Which remote is usable is the same single check heavy routing uses
+        (_pick_remote). The ledger keeps `fallback_agent`, so reroute_remote
+        brings the task back exactly like a heavy one."""
+        if "*" not in (base.projects or []) or not overflow_eligible(payload, existing):
+            return None
+        if self._slot_gate(base, payload, busy).free > 0:
+            return None
+        return self._pick_remote(CAP_GENERAL, existing, payload=payload, busy=busy)
 
     @staticmethod
     def _app_paths(payload: dict | None) -> tuple[str, ...]:
@@ -843,13 +914,15 @@ class Orchestrator:
         except Exception:  # noqa: BLE001 - unresolvable → not gradle-heavy
             return None
 
-    def _pick_heavy_remote(self, existing: Assignment | None = None,
-                           now: float | None = None, *,
-                           need_device: bool = False,
-                           payload: dict | None = None,
-                           busy: Counter | None = None,
-                           job_state: str | None = None) -> Agent | None:
-        """The first heavy-capable remote (registry order) that is usable now.
+    def _pick_remote(self, capability: str = CAP_HEAVY,
+                     existing: Assignment | None = None,
+                     now: float | None = None, *,
+                     need_device: bool = False,
+                     payload: dict | None = None,
+                     busy: Counter | None = None,
+                     job_state: str | None = None) -> Agent | None:
+        """The first remote advertising `capability` (registry order) that is
+        usable now — `heavy` for heavy routing, `general` for overflow.
 
         This is THE single "is this remote available?" check — online by
         agent_liveness (REMOTE_ONLINE_S), not in `game` mode (a game agent
@@ -861,7 +934,7 @@ class Orchestrator:
         publish right now (Mailbox.can_send). With `need_device`
         (needs_device) a remote must also advertise `device`. Any future
         availability rule belongs here."""
-        remotes = self.reg.heavy_remotes()
+        remotes = self.reg.remotes_with(capability)
         if not remotes:
             return None
         liveness = self.agent_liveness(stale_after_s=REMOTE_ONLINE_S, now=now)
@@ -888,7 +961,7 @@ class Orchestrator:
                 logged = self.__dict__.setdefault("_unpublishable_logged", set())
                 if key not in logged:
                     logged.add(key)
-                    print(f"[orchestrator] heavy routing: skipping {a.id} — {why}")
+                    print(f"[orchestrator] remote routing: skipping {a.id} — {why}")
                 continue
             return a
         return None
@@ -925,11 +998,16 @@ class Orchestrator:
             return None
         if g.kind in ("poll", "capacity", "cooldown"):
             return None
-        agent, fallback = self._route_decision(task.slug, task.payload, existing)
+        agent, fallback, why = self._route_decision(task.slug, task.payload, existing)
         if agent is None:
             return None
         extra: dict = {}
-        if fallback is not None:
+        if fallback is not None and why == ROUTE_OVERFLOW:
+            # An ordinary task: no `requires` on the envelope — any `general`
+            # runner can run it, and the fallback path is the heavy one.
+            print(f"[orchestrator] {task.slug}: overflow → {agent.id} "
+                  f"({fallback.id} full; fallback {fallback.id})")
+        elif fallback is not None:
             # Heavy → remote: `requires: [heavy]` rides on the ENVELOPE only. In
             # the ledger payload it would follow a reroute/_retry to the default
             # agent, which lacks the capability and would REJECT it forever.
@@ -949,7 +1027,8 @@ class Orchestrator:
             a.fallback_agent = fallback.id
         if existing is not None and getattr(existing, "rerouted_from", None):
             # Keep the latest reroute on the row: it is what bars a remote that
-            # REJECTED this task from being picked again (_pick_heavy_remote).
+            # REJECTED this task from being picked again (_pick_remote,
+            # overflow_eligible).
             a.rerouted_from = dict(existing.rerouted_from)
         if existing and existing.state in (FAILED, REJECTED):
             # carry the accumulated count forward; only a real failure escalates it
@@ -1399,6 +1478,9 @@ class Orchestrator:
                 "slug": t.slug,
                 "wait": wait,
                 "wait_text": (self._slot_text(*slot) if wait == WAIT_NO_SLOT else
+                              # heavy or overflow: say which remote takes it
+                              i18n.t("wait.next_tick_remote", agent=agent.id)
+                              if wait == WAIT_NEXT_TICK and remote else
                               self._wait_text(wait, lg, existing, cg, key, usage_hold, now)),
                 "holder": holder,
                 "checkout": self._checkout_label(key),

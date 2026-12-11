@@ -25,6 +25,9 @@ CAP_HEAVY = "heavy"
 # (screen check / emulator) itself. Without it a remote never gets a task that may
 # need one — see orchestrator.needs_device.
 CAP_DEVICE = "device"
+# Capability a remote advertises to take ordinary tasks when the dispatching
+# host's catch-all agent is full (overflow — Orchestrator._overflow_pick).
+CAP_GENERAL = "general"
 
 
 @dataclass
@@ -114,10 +117,14 @@ class Registry:
     def humans(self) -> list[Agent]:
         return [a for a in self.agents if a.is_human]
 
+    def remotes_with(self, capability: str) -> list[Agent]:
+        """Remote agents advertising `capability`, in registry order."""
+        return [a for a in self.agents
+                if a.is_remote and capability in (a.capabilities or [])]
+
     def heavy_remotes(self) -> list[Agent]:
         """Remote agents advertising the `heavy` capability, in registry order."""
-        return [a for a in self.agents
-                if a.is_remote and CAP_HEAVY in (a.capabilities or [])]
+        return self.remotes_with(CAP_HEAVY)
 
 
 def load_registry(path: str | Path | None = None, base: Path | None = None) -> Registry:

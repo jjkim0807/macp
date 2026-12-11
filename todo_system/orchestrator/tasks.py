@@ -209,6 +209,11 @@ def load_dispatchable(db_path: str | Path = DEFAULT_DB,
             raw_decision = raw_decision.split("#")[0]
         if _fm_bool(raw_decision) is True:
             payload["needs_decision"] = True
+        # Routing input (orchestrator.overflow_eligible): `local_only: true`
+        # keeps the task on the dispatching host even when its slot is full and
+        # a `general` remote idles. Only when true (byte-identical otherwise).
+        if _fm_bool(fm.get("local_only")) is True:
+            payload["local_only"] = True
         if repos.task_bypass_guard_from_fm(fm):
             payload["bypass_guard"] = True   # run despite a cost hold; see tick()
         tools = repos.task_allowed_tools_from_fm(fm)
