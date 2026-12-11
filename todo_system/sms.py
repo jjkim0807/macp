@@ -57,6 +57,8 @@ import threading
 import time
 from pathlib import Path
 
+from . import i18n
+
 RETENTION_DAYS = 7
 MAX_BODY = 4000
 # wait-code: how far the phone's sent_at may sit before the wait's start (phone
@@ -137,10 +139,11 @@ ALERT_MAX_CHARS = 180  # scripts/kakao_send.sh cuts messages here
 _ALERT_MEMORY: dict[str, dt.datetime] = {}
 _ALERT_MEMORY_LOCK = threading.Lock()
 
+# kind -> i18n key; resolved when the alert is composed, never at import.
 INGEST_ALERT_HINTS = {
-    "auth": "SMS 토큰 불일치·누락 — 폰이면 /sms-setup 재적용(외부 스캔일 수도 있음)",
-    "bad_payload": "잘못된 payload — 릴레이 앱 버전·전송 형식 확인",
-    "too_large": "본문 크기 초과 — 릴레이 앱 배치 크기 확인",
+    "auth": "sms.alert.auth",
+    "bad_payload": "sms.alert.bad_payload",
+    "too_large": "sms.alert.too_large",
 }
 
 
@@ -202,8 +205,8 @@ def should_alert(kind: str, now: dt.datetime | None = None,
 def compose_ingest_alert(kind: str, code: int) -> str:
     """Fixed per-kind template + status code only — never the body, sender,
     token, request path or parse-error text."""
-    hint = INGEST_ALERT_HINTS.get(kind, "수신 실패 — 대시보드 저널 확인")
-    msg = f"📵 SMS 릴레이 수신 거부 (HTTP {int(code)}): {hint} · 같은 종류 6시간 1회"
+    hint = i18n.t(INGEST_ALERT_HINTS.get(kind, "sms.alert.default"))
+    msg = i18n.t("sms.alert.msg", code=int(code), hint=hint)
     return msg[:ALERT_MAX_CHARS]
 
 

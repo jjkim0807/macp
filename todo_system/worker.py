@@ -1131,7 +1131,7 @@ def pull_engine_checkout(
                 return []
     if not _pull_with_lock_heal(lambda: _git("pull", "--ff-only", "origin", "main"),
                                 engine, "engine-pull"):
-        return ["engine-pull: ff-only pull 실패 (로컬 커밋?)"]
+        return [f"engine-pull: {i18n.t('pull.ff_only_failed')}"]
     _engine_pull_went_through(vault)
     after = _git("rev-parse", "--short", "HEAD").stdout.strip()
     marker = _engine_sync_marker(vault)
@@ -1673,7 +1673,7 @@ def pull_browser_checkout(
             return ["browser-pull: fetch 실패"]
         if not _pull_with_lock_heal(lambda: _git("pull", "--ff-only", "origin", "main"),
                                     d, "browser-pull"):
-            return ["browser-pull: ff-only pull 실패 (로컬 커밋?)"]
+            return [f"browser-pull: {i18n.t('pull.ff_only_failed')}"]
         after = _git("rev-parse", "--short", "HEAD").stdout.strip()
         # `diff --quiet` exits 1 when package-lock.json differs between the two.
         lock_changed = before != after and _git(
@@ -2542,9 +2542,8 @@ def _integrate_origin_main(git) -> tuple[bool, str]:
 
 def _compose_vault_push_stall(stalled_min: int, reason: str, ahead: str, behind: str) -> str:
     return compose_alert(
-        f"🤖⚠️ macp 볼트 push 정지: {stalled_min}분째 원격에 못 올림 "
-        f"(로컬 앞섬 {ahead} · 원격 앞섬 {behind}) — 볼트 체크아웃 수동 확인 필요",
-        tail=f"원인: {reason}")
+        i18n.t("alert.vault_push_stall", stalled_min=stalled_min, ahead=ahead, behind=behind),
+        tail=i18n.t("alert.vault_push_stall_tail", reason=reason))
 
 
 def _note_push_outcome(git, gitdir: Path | None, *, ok: bool, reason: str = "",

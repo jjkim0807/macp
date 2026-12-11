@@ -50,6 +50,17 @@ MESSAGES: dict[str, dict[str, str]] = {
         "dash.human.parked": "검토/승인 대기",
         "dash.sms.apply": "SMS 릴레이 앱에 설정 적용",
         "dash.sms.title": "SMS 릴레이 설정",
+        # sms ingest-rejection alert (sms.py) + ff-only pull failures + vault push stall (worker.py)
+        "sms.alert.msg": "📵 SMS 릴레이 수신 거부 (HTTP {code}): {hint} · 같은 종류 6시간 1회",
+        "sms.alert.auth": "SMS 토큰 불일치·누락 — 폰이면 /sms-setup 재적용(외부 스캔일 수도 있음)",
+        "sms.alert.bad_payload": "잘못된 payload — 릴레이 앱 버전·전송 형식 확인",
+        "sms.alert.too_large": "본문 크기 초과 — 릴레이 앱 배치 크기 확인",
+        "sms.alert.default": "수신 실패 — 대시보드 저널 확인",
+        "pull.ff_only_failed": "ff-only pull 실패 (로컬 커밋?)",
+        "alert.vault_push_stall": (
+            "🤖⚠️ macp 볼트 push 정지: {stalled_min}분째 원격에 못 올림 "
+            "(로컬 앞섬 {ahead} · 원격 앞섬 {behind}) — 볼트 체크아웃 수동 확인 필요"),
+        "alert.vault_push_stall_tail": "원인: {reason}",
         # daily digest + route() merge suffix (kakao_format)
         "digest.headline_fyi": "📮 macp 알림 요약 {n}건 — 조치 불필요",
         "digest.empty_entry": "(빈 항목)",
@@ -608,6 +619,16 @@ MESSAGES: dict[str, dict[str, str]] = {
         "dash.human.parked": "awaiting review/approval",
         "dash.sms.apply": "Apply settings in the SMS Relay app",
         "dash.sms.title": "SMS relay setup",
+        "sms.alert.msg": "📵 SMS relay rejected an ingest (HTTP {code}): {hint} · once per 6 h per kind",
+        "sms.alert.auth": "SMS token mismatch or missing — re-apply /sms-setup on the phone (could be an outside scan)",
+        "sms.alert.bad_payload": "Bad payload — check the relay app version and send format",
+        "sms.alert.too_large": "Body too large — check the relay app batch size",
+        "sms.alert.default": "Ingest failed — check the dashboard journal",
+        "pull.ff_only_failed": "ff-only pull failed (local commits?)",
+        "alert.vault_push_stall": (
+            "🤖⚠️ macp vault push stalled: could not push to the remote for {stalled_min} min "
+            "(local ahead {ahead} · remote ahead {behind}) — check the vault checkout by hand"),
+        "alert.vault_push_stall_tail": "Cause: {reason}",
         "digest.headline_fyi": "📮 macp digest — {n} alert(s), no action needed",
         "digest.empty_entry": "(empty entry)",
         "digest.merged": "+{n} more merged",
