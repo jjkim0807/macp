@@ -48,6 +48,12 @@ def parse_not_before(v: object) -> dt.datetime | None:
     s = str(v).strip().strip("\"'").strip()
     if s in _ABSENT:
         return None
+    try:
+        aware = dt.datetime.fromisoformat(s)
+    except ValueError:
+        aware = None
+    if aware is not None and aware.tzinfo is not None:
+        return aware.astimezone().replace(tzinfo=None)
     s = s.replace("T", " ", 1)
     for fmt in _FORMATS:
         try:
