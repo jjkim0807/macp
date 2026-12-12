@@ -3845,15 +3845,25 @@ def auto_unblock(db: Path, items_dir: Path, *, _apply=None, _import=None) -> lis
     anything flipped, sync todo.db so this tick's load_dispatchable sees them.
     Fail-open: any error is one log line and an empty result, never a dead tick.
     The same step planner_tick.sh runs; both are idempotent (an already-flipped
-    task is no longer `blocked`, so a second pass finds nothing)."""
+    task is no longer `blocked`, so a second pass finds nothing).
+
+    A blocked task waiting on a cancelled dep is never flipped; task_deps names it
+    in `warnings` and each line is logged here, every tick, the way
+    reconcile_human_ready logs human_deps_ready's warnings — no alert channel.
+    An injected `_apply` (tests) is called with the old two-argument shape."""
+    warnings: list[str] = []
     try:
         if _apply is None:
             from .. import task_deps
-            _apply = task_deps.apply_unblocks
-        flips, _cyclic = _apply(items_dir=items_dir, db=db)
+            flips, _cyclic = task_deps.apply_unblocks(
+                items_dir=items_dir, db=db, warnings=warnings)
+        else:
+            flips, _cyclic = _apply(items_dir=items_dir, db=db)
     except Exception as e:
         print(f"[orchestrator] dependency unblock skipped (fail-open): {e}")
         return []
+    for w in warnings:
+        print(f"[orchestrator] auto_unblock: {w}")
     if not flips:
         return []
     for slug, mode in flips:

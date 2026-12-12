@@ -33,6 +33,7 @@ from pathlib import Path
 
 from . import not_before as _nb
 from .cli import DB_PATH, ITEMS_DIR, parse_frontmatter
+from .orchestrator.statuses import is_cancelled, is_closed
 
 # `review` = run nothing until a human looks (not in DISPATCHABLE_MODES). It was
 # missing here, and an unknown value fell through to "auto" — so
@@ -212,18 +213,67 @@ def _known(tasks: dict[str, dict], dbstat: dict[str, str], dep: str) -> bool:
     return dep in tasks or dep in dbstat
 
 
-def resolve_unblocks(tasks: dict[str, dict], db: Path | str = DB_PATH
+def _cancelled_deps(tasks: dict[str, dict], dbstat: dict[str, str],
+                    deps: list[str]) -> list[str]:
+    """The deps of one task that were cancelled — a chain that can never close.
+
+    The ONE cancelled test, shared by `resolve_unblocks` and `human_deps_ready`
+    for the same reason `_done_test` is shared. A cancelled dep is still NOT
+    satisfied: nothing here unblocks or pings anyone, it only names the deps so a
+    person can decide whether to rewire `depends_on` (2026-12-12 — cancelling an
+    upstream used to stall the chain below it silently, forever).
+
+    The md is the source of truth, so its status wins when the md exists; the db
+    is read only for a dep whose md is gone (archived). That keeps a reopened
+    upstream whose db row still says `cancelled` from raising a false warning. A
+    dep that is already done by the `_done_test` rule is never reported.
+    """
+    done = _done_test(tasks, dbstat)
+    out = []
+    for d in deps:
+        if done(d):
+            continue
+        status = tasks[d].get("status") if d in tasks else dbstat.get(d)
+        if is_cancelled(status):
+            out.append(d)
+    return out
+
+
+def _cancelled_warning(slug: str, cancelled: list[str]) -> str:
+    """One warning line per task, the same `<slug>: …` shape as the unknown-dep
+    warning so both read alike wherever warnings are printed."""
+    names = ", ".join(repr(d) for d in cancelled)
+    verb = "dep {} is" if len(cancelled) == 1 else "deps {} are"
+    return f"{slug}: {verb.format(names)} cancelled — this task will stay blocked"
+
+
+def resolve_unblocks(tasks: dict[str, dict], db: Path | str = DB_PATH, *,
+                     warnings: list[str] | None = None
                      ) -> tuple[list[tuple[str, str]], list[str]]:
     """(flips, cyclic) — flips = [(slug, new_mode)] for blocked tasks whose every
     dependency is done and that aren't opted out; cyclic = slugs skipped for cycles.
     A dependency counts as done if its md OR the db says so (a done+archived upstream
-    still unblocks)."""
+    still unblocks).
+
+    `warnings`, when given, collects one line per blocked task that waits on a
+    cancelled dep (`_cancelled_deps`). It is an out-parameter rather than a third
+    return value because every caller unpacks the pair. Such a task is never
+    flipped — the warning only makes the stall visible. It is reported even with
+    `auto_activate: false` or `human_gate`: a task a person will release by hand
+    still waits on that dep forever. A task that is itself done or cancelled is
+    not stalled (a cancelled chain often keeps `worker_mode: blocked` on every
+    link), so it is never reported."""
     dbstat = _db_status(db)
     done = _done_test(tasks, dbstat)
 
     flips, cyclic = [], []
     for slug, t in tasks.items():
         if not _is_blocked(t) or not t["depends_on"]:
+            continue
+        cancelled = _cancelled_deps(tasks, dbstat, t["depends_on"])
+        if cancelled:
+            if warnings is not None and not is_closed(t["status"]):
+                warnings.append(_cancelled_warning(slug, cancelled))
             continue
         if not t["auto_activate"]:                 # explicit opt-out
             continue
@@ -320,7 +370,9 @@ def human_deps_ready(tasks: dict[str, dict], db: Path | str = DB_PATH, *,
 
     A dependency that names no known task makes the task not-ready and adds a
     warning — a typo'd slug can never be "done", and silently treating it as a
-    satisfied dep would page someone for work still blocked in reality.
+    satisfied dep would page someone for work still blocked in reality. A
+    cancelled dependency does the same (`_cancelled_deps`, shared with
+    `resolve_unblocks`): not ready, one warning line, no ping.
 
     Never raises: one bad task becomes a warning and is skipped.
     """
@@ -344,6 +396,12 @@ def human_deps_ready(tasks: dict[str, dict], db: Path | str = DB_PATH, *,
             unknown = [d for d in deps if not _known(tasks, dbstat, d)]
             if unknown:
                 warnings.append(f"{slug}: unknown dep {', '.join(repr(d) for d in unknown)}")
+                continue
+            cancelled = _cancelled_deps(tasks, dbstat, deps)
+            if cancelled:
+                # Same helper and wording as resolve_unblocks: never ready, never
+                # pinged as "your turn" — only named, so a person can rewire it.
+                warnings.append(_cancelled_warning(slug, cancelled))
                 continue
             if not all(done(d) for d in deps):
                 continue
@@ -377,14 +435,16 @@ def human_deps_ready(tasks: dict[str, dict], db: Path | str = DB_PATH, *,
     return rows, warnings
 
 
-def apply_unblocks(items_dir: Path | str = ITEMS_DIR, db: Path | str = DB_PATH
+def apply_unblocks(items_dir: Path | str = ITEMS_DIR, db: Path | str = DB_PATH, *,
+                   warnings: list[str] | None = None
                    ) -> tuple[list[tuple[str, str]], list[str]]:
     """Flip eligible blocked tasks in place (rewrite worker_mode + progress note).
     A status-blocked task also has its `status:` put back to `open`, without which
     the flip would not stick and the resolver would re-report it every cycle.
-    Returns (flipped, cyclic-skipped). Caller runs import-md to sync the db."""
+    Returns (flipped, cyclic-skipped). Caller runs import-md to sync the db.
+    `warnings` is passed through to `resolve_unblocks` (cancelled deps)."""
     tasks = scan_items(items_dir)
-    flips, cyclic = resolve_unblocks(tasks, db)
+    flips, cyclic = resolve_unblocks(tasks, db, warnings=warnings)
     today = dt.date.today().isoformat()
     for slug, mode in flips:
         p = tasks[slug]["path"]
@@ -418,14 +478,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--items", default=str(ITEMS_DIR))
     ap.add_argument("--db", default=str(DB_PATH))
     a = ap.parse_args(argv)
+    warnings: list[str] = []
     if a.dry_run:
-        flips, cyclic = resolve_unblocks(scan_items(a.items), a.db)
+        flips, cyclic = resolve_unblocks(scan_items(a.items), a.db, warnings=warnings)
     else:
-        flips, cyclic = apply_unblocks(a.items, a.db)
+        flips, cyclic = apply_unblocks(a.items, a.db, warnings=warnings)
     for slug, mode in flips:
         print(f"{'would unblock' if a.dry_run else 'unblocked'}: {slug} → worker_mode {mode}")
     for slug in cyclic:
         print(f"⚠ skipped (dependency cycle): {slug}")
+    # planner_tick.sh counts only `^unblocked:` lines, so these never inflate it.
+    for w in warnings:
+        print(f"⚠ {w}")
     if not flips and not cyclic:
         print("no blocked tasks ready to activate")
     return 0
