@@ -13,6 +13,24 @@ D = dt.datetime
 
 
 class ParseNotBefore(unittest.TestCase):
+    def test_offset_and_z_become_local_naive(self):
+        for v in ("2026-12-20T09:00+09:00", "2026-12-20T00:00:00Z",
+                  "2026-12-20 09:00+00:00"):
+            with self.subTest(v=v):
+                want = (dt.datetime.fromisoformat(v.replace(" ", "T"))
+                        .astimezone().replace(tzinfo=None))
+                self.assertEqual(nb.parse_not_before(v), want)
+
+    def test_offset_gate_boundary(self):
+        v = "2026-12-20T09:00+09:00"
+        local = (dt.datetime.fromisoformat(v).astimezone().replace(tzinfo=None))
+        self.assertTrue(nb.is_deferred(v, now=local - dt.timedelta(minutes=1)))
+        self.assertFalse(nb.is_deferred(v, now=local))
+        z = "2026-12-20T00:00:00Z"
+        zl = dt.datetime.fromisoformat(z.replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
+        self.assertTrue(nb.is_deferred(z, now=zl - dt.timedelta(minutes=1)))
+        self.assertFalse(nb.is_deferred(z, now=zl))
+
     def test_date_only_is_midnight(self):
         self.assertEqual(nb.parse_not_before("2026-10-12"), D(2026, 10, 12))
 
