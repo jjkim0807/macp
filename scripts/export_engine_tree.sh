@@ -47,7 +47,7 @@ fi
 mkdir -p "$dest"
 dest="$(cd "$dest" && pwd)"   # normalize to an absolute path
 
-REPO="$(git rev-parse --show-toplevel)"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXPORT_EXCLUDE="$REPO/scripts/public_export_exclude.txt"
 if [ ! -f "$EXPORT_EXCLUDE" ]; then
   echo "ERROR: export exclude list not found: $EXPORT_EXCLUDE" >&2

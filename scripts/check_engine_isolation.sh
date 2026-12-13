@@ -58,7 +58,7 @@
 set -euo pipefail
 
 # All git access is read-only relative to the repo root (`git -C "$REPO"`).
-REPO="$(git rev-parse --show-toplevel)"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # Isolated temp: the engine archive and the throwaway vaults are placed separately.
 TMPROOT="$(mktemp -d)"
