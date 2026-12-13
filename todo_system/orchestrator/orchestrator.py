@@ -454,7 +454,27 @@ def is_heavy(payload: dict | None, repo_dir: Path | None) -> bool:
         return False
 
 
-def overflow_eligible(payload: dict | None, existing: Assignment | None = None) -> bool:
+# A repo whose tasks must never overflow to a remote declares it with this
+# file at its root (its content is comments only; presence is the signal).
+REPO_LOCAL_ONLY_FILE = ".macp/local_only"
+
+
+def repo_local_only(repo_dir: Path | None) -> bool:
+    """Does the repo's shared clone (`repo_dir`) declare `.macp/local_only`?
+
+    The engine repo does: its full test suite runs 11~20 minutes on the
+    dispatching host but overran a slower remote's 25-minute tool cap, so the
+    run could not verify and parked for a person (#288 on macbook, 2026-12-13).
+    None (a vault task, a clone not on disk) or any error → False, which keeps
+    today's routing."""
+    try:
+        return repo_dir is not None and (Path(repo_dir) / REPO_LOCAL_ONLY_FILE).is_file()
+    except Exception:  # noqa: BLE001 - an unreadable clone declares nothing
+        return False
+
+
+def overflow_eligible(payload: dict | None, existing: Assignment | None = None,
+                      repo_dir: Path | None = None) -> bool:
     """May this (non-heavy) task go to an idle `general` remote when its
     catch-all owner on the dispatching host is full? (Orchestrator._overflow_pick)
 
@@ -463,7 +483,8 @@ def overflow_eligible(payload: dict | None, existing: Assignment | None = None) 
     - a `long_job` task: the job's real data cache lives on the dispatching host
       only (2026-12-08 an ai-stock long_job on desktop-wsl skipped its 12
       real-cache tests and failed);
-    - `local_only: true` in the frontmatter;
+    - `local_only: true` in the frontmatter, or a repo whose shared clone
+      (`repo_dir`) declares `.macp/local_only` (repo_local_only);
     - a task a person must decide (`decision` tag / `needs_decision: true`);
     - a task a remote REJECTed (its latest reroute, or any reroute in its
       history, was `rejected`).
@@ -473,7 +494,7 @@ def overflow_eligible(payload: dict | None, existing: Assignment | None = None) 
         p = payload or {}
         if not p.get("repo") or p.get("long_job"):
             return False
-        if _payload_bool(p.get("local_only")) is True:
+        if _payload_bool(p.get("local_only")) is True or repo_local_only(repo_dir):
             return False
         from .. import task_deps
         raw_tags = p.get("tags") or []
@@ -931,8 +952,11 @@ class Orchestrator:
         free slot there always wins), and only for an overflow_eligible task.
         Which remote is usable is the same single check heavy routing uses
         (_pick_remote). The ledger keeps `fallback_agent`, so reroute_remote
-        brings the task back exactly like a heavy one."""
-        if "*" not in (base.projects or []) or not overflow_eligible(payload, existing):
+        brings the task back exactly like a heavy one. A repo that declares
+        `.macp/local_only` (the engine repo) never overflows; heavy routing in
+        _route_decision does not read that file, so its heavy tasks go as before."""
+        if "*" not in (base.projects or []) or not overflow_eligible(
+                payload, existing, repo_dir=self._heavy_repo_dir(payload)):
             return None
         if self._slot_gate(base, payload, busy).free > 0:
             return None

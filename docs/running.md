@@ -360,8 +360,11 @@ game mode, a free slot, a mailbox that can publish. The envelope carries no `req
 The ledger keeps `fallback_agent`, so the task comes back exactly like a heavy one (table
 below). Some tasks are never overflowed and wait for the dispatching host instead:
 vault tasks (no `repo`), tasks with a `long_job:` (the job's data cache lives on the
-dispatching host), tasks with `local_only: true` in their frontmatter, decision tasks, and
-tasks a remote has REJECTed. The queue view (`cli queue`, dashboard) shows a task about
+dispatching host), tasks with `local_only: true` in their frontmatter, tasks of a repo
+whose shared clone has a `.macp/local_only` file (the engine repo has one: its full test
+suite overran a slower remote's tool cap, so those runs could not verify and parked),
+decision tasks, and tasks a remote has REJECTed. `.macp/local_only` stops overflow only;
+a `heavy` task of that repo still goes to a heavy remote. The queue view (`cli queue`, dashboard) shows a task about
 to overflow as going to that remote on the next tick, not as `no_slot worker-default`.
 
 **Coming back.** At the start of every tick the dispatcher moves a heavy task back to its

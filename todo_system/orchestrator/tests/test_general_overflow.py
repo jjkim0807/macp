@@ -197,6 +197,65 @@ class OverflowDispatchTest(_Base):
         self.assertNotIn(DEFAULT, row["wait_text"])
 
 
+class RepoLocalOnlyTest(_Base):
+    """A repo whose shared clone declares `.macp/local_only` (the engine repo)
+    never overflows — #288 (2026-12-13) went to macbook this way and its full
+    pytest overran the remote's tool cap. Heavy routing ignores the file."""
+
+    REMOTE_CAPS = ["general", "heavy"]      # desktop-wsl / macbook as registered
+
+    def declare_local_only(self) -> None:
+        (self.clone / ".macp").mkdir(exist_ok=True)
+        (self.clone / ".macp" / "local_only").write_text("# engine repo\n",
+                                                         encoding="utf-8")
+
+    def test_engine_repo_task_waits_for_hq_instead_of_overflowing(self):
+        self.declare_local_only()
+        self.hq_full()
+        self.seen(REMOTE, 60)
+        t = self.task("engine-quick", worker_mode="quick")
+        res = _tick(self.orch, [t])
+        self.assertEqual(res["dispatched"], [])
+        self.assertEqual(self.assign_envs(REMOTE), [])
+        self.assertIsNone(self.ledger.load("engine-quick"))
+        row = self.wait_row([t], "engine-quick")
+        self.assertEqual(row["wait"], "no_slot")
+        self.assertIn(DEFAULT, row["wait_text"])
+        # The slot frees → it runs on HQ.
+        self.hq_free()
+        res = _tick(self.orch, [t])
+        self.assertEqual([a.task_id for a in res["dispatched"]], ["engine-quick"])
+        self.assertEqual(self.ledger.load("engine-quick").agent_id, DEFAULT)
+
+    def test_engine_repo_delegate_task_is_not_a_remote_candidate(self):
+        self.declare_local_only()
+        self.hq_full()
+        self.seen(REMOTE, 60)
+        t = self.task("engine-delegate", worker_mode="delegate")
+        self.assertEqual(self.orch.route(t.slug, t.payload).id, DEFAULT)
+
+    def test_engine_repo_heavy_task_still_goes_remote(self):
+        self.declare_local_only()
+        self.seen(REMOTE, 60)
+        _tick(self.orch, [self.task("engine-heavy", heavy=True)])
+        [env] = self.assign_envs(REMOTE)
+        self.assertEqual(env.payload["requires"], ["heavy"])
+        self.assertEqual(self.ledger.load("engine-heavy").fallback_agent, DEFAULT)
+
+    def test_repo_without_the_file_still_overflows(self):
+        self.hq_full()
+        self.seen(REMOTE, 60)
+        _tick(self.orch, [self.task()])
+        self.assertEqual([e.task_id for e in self.assign_envs(REMOTE)], ["plain"])
+
+    def test_this_repo_declares_local_only(self):
+        # The engine repo itself carries the declaration — without it the
+        # routing rule above never applies to the tasks it exists for.
+        root = Path(__file__).resolve().parents[3]
+        self.assertTrue((root / "pyproject.toml").is_file(), root)
+        self.assertTrue((root / ".macp" / "local_only").is_file())
+
+
 class OverflowFallbackTest(_Base):
     """⑤ An overflowed task comes back to worker-default like a heavy one."""
 
@@ -332,6 +391,19 @@ class OverflowEligibleTableTest(unittest.TestCase):
         for payload, existing, want in cases:
             with self.subTest(payload=payload, existing=existing):
                 self.assertIs(overflow_eligible(payload, existing), want)
+
+    def test_repo_dir_declaration(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        plain = tmp / "plain"
+        plain.mkdir()
+        engine = tmp / "engine"
+        (engine / ".macp").mkdir(parents=True)
+        (engine / ".macp" / "local_only").write_text("", encoding="utf-8")
+        self.assertTrue(overflow_eligible({"repo": REPO}, repo_dir=plain))
+        self.assertTrue(overflow_eligible({"repo": REPO}, repo_dir=None))
+        self.assertTrue(overflow_eligible({"repo": REPO}, repo_dir=tmp / "absent"))
+        self.assertFalse(overflow_eligible({"repo": REPO}, repo_dir=engine))
 
 
 class LocalOnlyLoaderWiringTest(unittest.TestCase):
