@@ -63,12 +63,12 @@ maintenance tick copies them to `~/.local/bin/` after it pulls the engine checko
 These stay silent unless their config file exists in the vault; see
 [NOTIFICATIONS.md](NOTIFICATIONS.md).
 
-- **Notifications:** `kakao_send.sh` (dispatcher), `slack_send.py` (Slack backend),
-  `kakao_route.py` (noise tiers), `kakao_digest_send.py` (daily digest),
-  `notify_kakao.sh` and `_build_brief_message.py` (brief summary),
-  `kakao_token_refresh.sh`, `kakao_oauth_helper.sh`, and
-  `install_kakao_refresh_launchagent.sh`. The Korean guides `KAKAO_SETUP.md` and
-  `KAKAO_ALERTS.md` cover setup and alert tiers.
+- **Notifications (Slack):** `notify_send.sh` (send one alert), `slack_send.py`
+  (Slack delivery), `kakao_route.py` (noise tiers), `kakao_digest_send.py` (daily
+  digest), `notify_brief.sh` and `_build_brief_message.py` (brief summary).
+  `kakao_send.sh` and `notify_kakao.sh` are old-name shims of `notify_send.sh` /
+  `notify_brief.sh`, deleted in the next clean-up task. Setup and names:
+  [NOTIFICATIONS.md](NOTIFICATIONS.md); alert tiers: the Korean guide `KAKAO_ALERTS.md`.
 
 ## Engine repository upkeep
 

@@ -2,7 +2,7 @@
 """Flush the kakao digest queue as ONE daily memo (macp-kakao-digest.timer).
 
 Digest-tier alerts (scripts/KAKAO_ALERTS.md) are never sent individually —
-kakao_format.route() appends them to logs/kakao_digest.jsonl and this sender,
+notify_format.route() appends them to logs/kakao_digest.jsonl and this sender,
 run once a day by the systemd --user timer gen_units.py emits, delivers the
 whole queue as a single self-limiting memo. Deliberately NOT the morning brief:
 brief.sh runs a Claude call that has died to quota exhaustion before
@@ -31,7 +31,7 @@ from pathlib import Path
 _INSTALL_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_INSTALL_DIR))          # bootstrap — raw install location
 from todo_system import paths  # noqa: E402
-from todo_system.kakao_format import compose_digest, read_digest_entries  # noqa: E402
+from todo_system.notify_format import compose_digest, read_digest_entries  # noqa: E402
 # Engine root through the resolver: dev checkout -> repo root (same value as the
 # bootstrap above); wheel install -> todo_system/_engine, where scripts/ and
 # .claude/commands ship in repo layout. The bootstrap only puts the engine on
@@ -64,12 +64,14 @@ def _flock(fh) -> None:
 
 
 def default_send(text: str) -> bool:
-    """One strict kakao send. KAKAO_LEVEL/KAKAO_EVENT_KEY are stripped so the
-    digest memo itself can never be routed back into the queue it drains."""
-    env = {k: v for k, v in os.environ.items() if k not in ("KAKAO_LEVEL", "KAKAO_EVENT_KEY")}
+    """One strict send. The routing env (NOTIFY_LEVEL/NOTIFY_EVENT_KEY and their
+    old names KAKAO_LEVEL/KAKAO_EVENT_KEY) is stripped so the digest memo itself
+    can never be routed back into the queue it drains."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("NOTIFY_LEVEL", "NOTIFY_EVENT_KEY", "KAKAO_LEVEL", "KAKAO_EVENT_KEY")}
     env["KAKAO_SEND_STRICT"] = "1"
-    # Route the Slack fanout of the digest memo to its own 'digest' channel
-    # (slack_send.py reads NOTIFY_CHANNEL_KEY first). The Kakao path is untouched.
+    # Send the digest memo to its own 'digest' Slack channel (slack_send.py reads
+    # NOTIFY_CHANNEL_KEY first).
     env["NOTIFY_CHANNEL_KEY"] = "digest"
     try:
         r = subprocess.run(["bash", str(SEND_SH), text],

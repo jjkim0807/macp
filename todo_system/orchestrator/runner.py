@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 
 from ..claude_auth import claude_env
-from ..kakao_format import compose_alert
+from ..notify_format import compose_alert
 from .. import paths
 from .. import worker as _worker
 from . import background

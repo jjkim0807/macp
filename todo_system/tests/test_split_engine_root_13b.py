@@ -29,13 +29,14 @@ from pathlib import Path
 
 import pytest
 
+from todo_system.tests._notify_harness import SlackRecorder, write_slack_secret
+
 _REAL_ENGINE = Path(__file__).resolve().parents[2]
 _TICK = "orchestrator_tick.sh"
 _BRIEF = "brief.sh"
-_SEND = "kakao_send.sh"
-_NOTIFY = "notify_kakao.sh"
+_SEND = "notify_send.sh"
+_NOTIFY = "notify_brief.sh"
 _DAEMON_SCRIPTS = (_TICK, _BRIEF, _SEND, _NOTIFY)
-_UNTOUCHED_SCRIPTS = ("kakao_token_refresh.sh", "kakao_oauth_helper.sh")
 _BRANCH_LINE = 'if [[ ! -f "$ENGINE_DIR/pyproject.toml" && -n "${MACP_PYTHON:-}" ]]; then'
 _FAKE_SLUG = "acme/fake-engine"
 _PROMPT_MARKER = "ENGINE-PROMPT-13B"
@@ -88,14 +89,6 @@ _STUB_NOTIFY = r'''#!/bin/sh
 printf '{"tool":"notify","script":"%s","cwd":"%s"}\n' "$0" "$PWD" >> "$SEAM_TEST_LOG"
 '''
 
-# Stand-in for curl: one argv element per line, then a canned 200.
-_FAKE_CURL = r'''#!/bin/sh
-for a in "$@"; do printf '%s\n' "$a"; done >> "$SEAM_CURL_LOG"
-printf -- '--END--\n' >> "$SEAM_CURL_LOG"
-printf '{}\nHTTP_CODE:200'
-'''
-
-
 def _write_exec(path: Path, body: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body, encoding="utf-8")
@@ -107,7 +100,6 @@ class _Harness:
     def __init__(self, tmp: Path):
         self.tmp = tmp
         self.log = tmp / "calls.jsonl"
-        self.curl_log = tmp / "curl.log"
         self.bin = tmp / "bin"
         self.home = tmp / "home"
         # The fake uv sits both at the front of PATH and in $HOME/.local/bin
@@ -115,7 +107,6 @@ class _Harness:
         for d in (self.bin, self.home / ".local" / "bin"):
             _write_exec(d / "uv", _FAKE_UV)
         self.fakepy = _write_exec(self.bin / "fakepy", _FAKE_PY)
-        _write_exec(self.bin / "curl", _FAKE_CURL)
         _write_exec(self.home / ".local" / "bin" / "claude", _FAKE_CLAUDE)
         self.vault = tmp / "vault"
         (self.vault / ".macp").mkdir(parents=True)
@@ -140,7 +131,6 @@ class _Harness:
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(self.home),
             "SEAM_TEST_LOG": str(self.log),
-            "SEAM_CURL_LOG": str(self.curl_log),
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
             "TZ": "UTC",
@@ -159,28 +149,6 @@ class _Harness:
         rows = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()
                 if line.strip()]
         return [r for r in rows if r["tool"] == tool]
-
-    def curl_calls(self) -> list[list[str]]:
-        if not self.curl_log.exists():
-            return []
-        calls, current = [], []
-        for line in self.curl_log.read_text(encoding="utf-8", errors="replace").splitlines():
-            if line == "--END--":
-                calls.append(current)
-                current = []
-            else:
-                current.append(line)
-        return calls
-
-    def sent_template(self) -> dict:
-        memo = [c for c in self.curl_calls() if any("talk/memo/default/send" in a for a in c)]
-        assert len(memo) == 1, memo
-        for i, arg in enumerate(memo[0]):
-            if arg == "--data-urlencode" and i + 1 < len(memo[0]):
-                key, _, value = memo[0][i + 1].partition("=")
-                if key == "template_object":
-                    return json.loads(value)
-        raise AssertionError(memo)
 
 
 def _opt(argv: list[str], flag: str) -> str | None:
@@ -293,13 +261,13 @@ def _brief_engine(h: _Harness) -> Path:
     engine = h.engine([_BRIEF], pyproject=False)
     scripts = engine / "scripts"
     (scripts / "export_db_snapshot.py").write_text("# marker, never executed\n", encoding="utf-8")
-    _write_exec(scripts / "notify_kakao.sh", _STUB_NOTIFY)
+    _write_exec(scripts / "notify_brief.sh", _STUB_NOTIFY)
     commands = engine / ".claude" / "commands"
     commands.mkdir(parents=True)
     (commands / "brief.md").write_text(f"---\ndescription: x\n---\n{_PROMPT_MARKER}\n",
                                        encoding="utf-8")
     (h.vault / ".secrets").mkdir()
-    (h.vault / ".secrets" / "kakao-token.json").write_text("{}", encoding="utf-8")
+    (h.vault / ".secrets" / "notify-slack.json").write_text("{}", encoding="utf-8")
     return engine
 
 
@@ -342,7 +310,7 @@ def test_installed_layout_brief_uses_macp_python(tmp_path):
     assert len(claude) == 1 and claude[0]["cwd"] == str(h.vault), claude
     assert _PROMPT_MARKER in claude[0]["argv"][claude[0]["argv"].index("-p") + 1]
     notify = h.calls("notify")
-    assert len(notify) == 1 and notify[0]["script"] == f"{engine}/scripts/notify_kakao.sh", notify
+    assert len(notify) == 1 and notify[0]["script"] == f"{engine}/scripts/notify_brief.sh", notify
     today = dt.datetime.now(dt.timezone.utc).date().isoformat()
     assert (h.vault / "Todo" / "Briefings" / f"{today}.md").is_file()
     for name in ("logs", "Todo", ".secrets"):
@@ -374,53 +342,46 @@ def test_installed_layout_brief_without_macp_python_falls_back_to_uv(tmp_path):
                       "brief-section", "--vault-root", str(h.vault)]], uv
 
 
-# --- kakao_send.sh / notify_kakao.sh: the resolver runs under MACP_PYTHON --------
+# --- notify_send.sh / notify_brief.sh: engine calls run under MACP_PYTHON --------
 
 
 @needs_system_python
-def test_installed_layout_kakao_send_resolver_and_router_use_macp_python(tmp_path):
+def test_installed_layout_notify_send_router_uses_macp_python(tmp_path):
     h = _Harness(tmp_path)
     engine = h.engine([_SEND], pyproject=False)
     shutil.copy2(_REAL_ENGINE / "scripts" / "kakao_route.py", engine / "scripts" / "kakao_route.py")
-    (h.vault / ".secrets").mkdir()
-    (h.vault / ".secrets" / "kakao-token.json").write_text(
-        json.dumps({"access_token": "AT-13b"}), encoding="utf-8")
 
-    r = h.run(engine / "scripts" / _SEND, macp_python=True, args=("hello",), KAKAO_LEVEL="digest")
+    r = h.run(engine / "scripts" / _SEND, macp_python=True, args=("hello",), NOTIFY_LEVEL="digest")
 
     assert r.returncode == 0, (r.stdout, r.stderr)
     py = h.calls("py")
-    assert len(py) == 2, (py, r.stderr)
-    resolver, router = py
-    assert resolver["argv"][:2] == ["-P", "-c"], resolver
-    assert resolver["argv"][-2:] == [str(engine), str(h.vault)], resolver
+    assert len(py) == 1, (py, r.stderr)
+    router = py[0]
     assert router["argv"] == ["-P", f"{engine}/scripts/kakao_route.py", "hello"], router
-    for call in py:
-        assert call["PYTHONPATH"] is None, call
-    # The fake router answers nothing, so the script delivers (fail-open) and the
-    # card link is what the fake resolver printed, not the placeholder.
+    assert router["PYTHONPATH"] is None, router
+    # The fake router answers nothing, so the script delivers (fail-open); this
+    # vault has no Slack secret, so delivery is skipped with a WARN.
     assert "route verdict unreadable" in r.stderr, r.stderr
-    template = h.sent_template()
-    assert template["link"]["web_url"] == f"https://github.com/{_FAKE_SLUG}", template
+    assert "no Slack secret" in r.stderr, r.stderr
 
 
 @needs_system_python
-def test_installed_layout_notify_kakao_resolver_uses_macp_python(tmp_path):
+def test_installed_layout_notify_brief_resolver_uses_macp_python(tmp_path):
     h = _Harness(tmp_path)
-    engine = h.engine([_NOTIFY], pyproject=False)
-    shutil.copy2(_REAL_ENGINE / "scripts" / "_build_brief_message.py",
-                 engine / "scripts" / "_build_brief_message.py")
-    (h.vault / ".secrets").mkdir()
-    (h.vault / ".secrets" / "kakao-token.json").write_text(
-        json.dumps({"access_token": "AT-13b"}), encoding="utf-8")
-    briefs = h.vault / "Todo" / "Briefings"
-    briefs.mkdir(parents=True)
-    today = dt.datetime.now(dt.timezone.utc).date()
-    for day in (today, today + dt.timedelta(days=1)):
-        (briefs / f"{day.isoformat()}.md").write_text("# Brief\n\n- 요약: 13b smoke\n",
-                                                      encoding="utf-8")
+    engine = h.engine([_NOTIFY, "_build_brief_message.py", "slack_send.py"], pyproject=False)
+    slack = SlackRecorder()
+    try:
+        write_slack_secret(h.vault, {"default": slack.url("default")})
+        briefs = h.vault / "Todo" / "Briefings"
+        briefs.mkdir(parents=True)
+        today = dt.datetime.now(dt.timezone.utc).date()
+        for day in (today, today + dt.timedelta(days=1)):
+            (briefs / f"{day.isoformat()}.md").write_text("# Brief\n\n- 요약: 13b smoke\n",
+                                                          encoding="utf-8")
 
-    r = h.run(engine / "scripts" / _NOTIFY, macp_python=True)
+        r = h.run(engine / "scripts" / _NOTIFY, macp_python=True)
+    finally:
+        slack.close()
 
     assert r.returncode == 0, (r.stdout, r.stderr)
     py = h.calls("py")
@@ -428,9 +389,9 @@ def test_installed_layout_notify_kakao_resolver_uses_macp_python(tmp_path):
     assert py[0]["argv"][:2] == ["-P", "-c"], py
     assert py[0]["argv"][-2:] == [str(engine), str(h.vault)], py
     assert py[0]["PYTHONPATH"] is None, py
-    template = h.sent_template()
-    assert template["link"]["web_url"] == f"https://github.com/{_FAKE_SLUG}", template
-    assert "Authorization: Bearer AT-13b" in h.curl_calls()[0]
+    # The link the fake resolver printed rides on the Slack text.
+    assert len(slack.requests) == 1, slack.requests
+    assert slack.texts()[0].endswith(f"<https://github.com/{_FAKE_SLUG}|열기>"), slack.texts()
 
 
 # --- the script bodies ------------------------------------------------------------
@@ -445,6 +406,6 @@ def test_scripts_declare_the_installed_branch_once():
         assert "ENGINE_PY=(/usr/bin/python3)" in text, name
         assert 'ENGINE_PY=("$MACP_PYTHON" -P)' in text, name
         assert '"${ENGINE_PY[@]}"' in text, name
-    for name in _UNTOUCHED_SCRIPTS:
-        text = (_REAL_ENGINE / "scripts" / name).read_text(encoding="utf-8")
-        assert "MACP_PYTHON" not in text, name
+    for old, new in (("kakao_send.sh", _SEND), ("notify_kakao.sh", _NOTIFY)):
+        text = (_REAL_ENGINE / "scripts" / old).read_text(encoding="utf-8")
+        assert f'exec bash "$(dirname "$0")/{new}" "$@"' in text, old

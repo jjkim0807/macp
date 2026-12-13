@@ -1,9 +1,9 @@
 #!/bin/zsh
 set -euo pipefail
 
-# Two anchors, same as notify_kakao.sh. ENGINE_DIR is this script's own
+# Two anchors, same as notify_brief.sh. ENGINE_DIR is this script's own
 # checkout: .claude/commands/brief.md, scripts/export_db_snapshot.py,
-# scripts/notify_kakao.sh and the todo_system package live there. VAULT_DIR is
+# scripts/notify_brief.sh and the todo_system package live there. VAULT_DIR is
 # where the data lives (logs/, Todo/, Worker/_state/, .secrets/):
 # MAESTRO_VAULT_DIR wins, then MACP_VAULT_ROOT (split install, engine checkout
 # != vault), then the engine checkout itself (combined layout: unchanged
@@ -230,15 +230,16 @@ if [[ -n "$UV_SECTION" ]]; then
   fi
 fi
 
-# Push to KakaoTalk if configured. Non-fatal if token missing or push fails.
-if [[ -f "$VAULT_DIR/.secrets/kakao-token.json" ]]; then
-  if bash "$ENGINE_DIR/scripts/notify_kakao.sh" 2>>"$LOG_DIR/brief.out.log"; then
-    echo "[$NOW_TS] brief.sh: kakao push OK"
+# Push to Slack if configured. Non-fatal if the secret is missing or push fails.
+# The gate is the Slack secret itself — the channel notify_brief.sh sends to.
+if [[ -f "$VAULT_DIR/.secrets/notify-slack.json" ]]; then
+  if bash "$ENGINE_DIR/scripts/notify_brief.sh" 2>>"$LOG_DIR/brief.out.log"; then
+    echo "[$NOW_TS] brief.sh: slack push OK"
   else
-    echo "[$NOW_TS] brief.sh: kakao push failed (non-fatal, see logs/notify_kakao.out.log)"
+    echo "[$NOW_TS] brief.sh: slack push failed (non-fatal, see logs/notify_kakao.out.log)"
   fi
 else
-  echo "[$NOW_TS] brief.sh: kakao token not configured — skipping push"
+  echo "[$NOW_TS] brief.sh: Slack secret not configured — skipping push"
 fi
 
 exit 0

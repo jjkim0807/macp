@@ -35,7 +35,7 @@ import hashlib
 
 from . import browser_watch
 from . import i18n
-from . import kakao_format
+from . import notify_format
 from . import maintenance_disk
 from . import maintenance_embed
 from . import not_before as nb_gate
@@ -43,7 +43,7 @@ from . import ops_alerts
 from . import paths
 from . import unit_health
 from .frontmatter_lists import parse_inline_list
-from .kakao_format import compose_alert
+from .notify_format import compose_alert
 from .orchestrator import stages as _stages
 from .orchestrator.statuses import is_closed
 from .orchestrator import worktree_sweep as _worktree_sweep
@@ -595,9 +595,8 @@ def save_queue(queue: dict[str, Any]) -> None:
 KAKAO_SEND_SCRIPT = _ENGINE_ROOT / "scripts" / "kakao_send.sh"
 
 # Notifications are an author-only opt-in. A channel is "configured" iff the
-# vault holds a Slack secret (slack backend) OR the default Kakao token — the
-# exact two files scripts/kakao_send.sh resolves a backend from. With neither,
-# every send is a silent no-op after a single process-lifetime warning, so a
+# vault holds the Slack secret — the one file scripts/notify_send.sh sends
+# through. Without it, every send is a silent no-op after a single process-lifetime warning, so a
 # bare checkout does not emit one WARN line per alert. This once-flag is
 # module-level (reset by tests): the daemon is tick-per-process, so a disk
 # marker would be wrong-scoped and would touch runtime files the tests block.
@@ -606,26 +605,25 @@ _notify_disabled_warned = False
 
 def _notify_channel_configured() -> bool:
     """True iff a notification channel is set up in the vault. Mirrors
-    scripts/kakao_send.sh's own vault-dir precedence
+    scripts/notify_send.sh's own vault-dir precedence
     (``KAKAO_VAULT_DIR`` → ``MACP_VAULT_ROOT`` → engine root) so the test seam's
-    redirect is honoured, and its backend files (``.secrets/notify-slack.json``,
-    ``.secrets/kakao-token.json``). Never raises — any OSError means "no channel"."""
+    redirect is honoured, and its secret file (``.secrets/notify-slack.json``).
+    Never raises — any OSError means "no channel"."""
     try:
         vault = Path(os.environ.get("KAKAO_VAULT_DIR")
                      or os.environ.get("MACP_VAULT_ROOT")
                      or str(ROOT))
-        secrets = vault / ".secrets"
-        return (secrets / "notify-slack.json").exists() or \
-               (secrets / "kakao-token.json").exists()
+        return (vault / ".secrets" / "notify-slack.json").exists()
     except OSError:
         return False
 
 
 def kakao_notify(message: str, link: str | None = None, *,
                  level: str | None = None, event_key: str | None = None) -> None:
-    """Best-effort KakaoTalk memo. Never raises; failure is logged by the script.
+    """Best-effort Slack notification. Never raises; failure is logged by the script.
 
-    Calls scripts/kakao_send.sh which itself is non-fatal on token issues. We
+    Calls scripts/kakao_send.sh (the old-name shim of notify_send.sh), which is
+    itself non-fatal. We
     intentionally do not block the worker on notification failures. `link`, when
     given, is passed as the script's 2nd arg (the "Open" button target), so detail
     can live at a URL instead of being crammed into — and cut from — the text.
@@ -637,7 +635,7 @@ def kakao_notify(message: str, link: str | None = None, *,
     delivery ("+N more"). Routing fails open to a plain send.
 
     Notifications themselves are an author-only opt-in: with no channel
-    configured in the vault (neither a Slack secret nor a Kakao token) the send
+    configured in the vault (no Slack secret) the send
     is a silent no-op after exactly one "notifications disabled" warning per
     process. The noise-tier routing above still runs first so a digest/silent
     entry is recorded even without a channel; only the immediate spawn is
@@ -645,7 +643,7 @@ def kakao_notify(message: str, link: str | None = None, *,
     """
     if level or event_key:
         try:
-            verdict, final = kakao_format.route(message, level=level, event_key=event_key)
+            verdict, final = notify_format.route(message, level=level, event_key=event_key)
         except Exception:
             verdict, final = "send", message
         if verdict != "send":
@@ -655,7 +653,7 @@ def kakao_notify(message: str, link: str | None = None, *,
         global _notify_disabled_warned
         if not _notify_disabled_warned:
             _notify_disabled_warned = True
-            print("notifications disabled: no Slack secret or Kakao token in "
+            print("notifications disabled: no Slack secret in "
                   "<vault>/.secrets — suppressing sends for this process",
                   file=sys.stderr)
         return
@@ -667,7 +665,7 @@ def kakao_notify(message: str, link: str | None = None, *,
             timeout=15,
             check=False,
             capture_output=True,
-            env=kakao_format.sender_env(ROOT),
+            env=notify_format.sender_env(ROOT),
         )
     except (OSError, subprocess.SubprocessError):
         pass

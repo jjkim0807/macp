@@ -24,13 +24,13 @@ from .registry import Agent, load_registry
 # here so orchestrator-side callers keep the one name `human.KAKAO_TEXT_LIMIT`;
 # the stdlib-only launchd scripts import the leaf directly (they cannot import
 # this module — it pulls PyYAML via .registry).
-from ..kakao_format import (  # noqa: F401
+from ..notify_format import (  # noqa: F401
     KAKAO_TEXT_LIMIT,
     LEVEL_IMMEDIATE,
     clip_words,
     compose_alert,
 )
-from .. import kakao_format as _kakao_format
+from .. import notify_format as _kakao_format
 from .. import i18n, paths
 
 # Two roots, split the way beta_publish._ENGINE_ROOT / _VAULT_DATA_ROOT are.

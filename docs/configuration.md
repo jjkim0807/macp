@@ -308,9 +308,25 @@ command line; they appear in no run log, no note, no result JSON and no exceptio
 
 ## Notifications and other integrations
 
-KakaoTalk/Slack notifications and an app-beta publishing sweep
-ship in the tree, but each turns on only when its config file or token exists in the
+Slack notifications and an app-beta publishing sweep
+ship in the tree, but each turns on only when its config file exists in the
 vault. With none present they stay silent: no network calls, at most one warning per
 process. [scripts/NOTIFICATIONS.md](../scripts/NOTIFICATIONS.md) lists the exact
 switches. Without notifications, the daily brief and the dashboard are where parked
 tasks show up.
+
+Notification entry points and settings (names as of the KakaoTalk removal):
+
+| What | Name | Old name — a shim, deleted in the next clean-up task |
+|---|---|---|
+| send one alert | `scripts/notify_send.sh "<msg>" [link]` | `scripts/kakao_send.sh` |
+| send the morning brief | `scripts/notify_brief.sh` | `scripts/notify_kakao.sh` |
+| compose / route module | `todo_system.notify_format` | `todo_system.kakao_format` |
+| noise tier (`immediate`/`digest`/`silent`) | env `NOTIFY_LEVEL` | env `KAKAO_LEVEL` |
+| duplicate-merge key | env `NOTIFY_EVENT_KEY` | env `KAKAO_EVENT_KEY` |
+| Slack channel key | env `NOTIFY_PROFILE` (or `NOTIFY_CHANNEL_KEY`) | env `KAKAO_PROFILE` |
+| planner alert switches (`Worker/planner_policy.yaml` → `notifications`) | `notify_on_tasks_created`, `notify_on_error`, `notify_on_exhausted` | `kakao_on_*` |
+
+The new name is read first; the old one only when the new one is unset. Old names
+are shims so callers outside the engine keep working while they move; the next
+clean-up task deletes them.

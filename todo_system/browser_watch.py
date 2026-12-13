@@ -57,7 +57,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import ops_alerts
-from .kakao_format import compose_alert
+from .notify_format import compose_alert
 
 STATES = ("logged_in", "logged_out", "no_chrome", "unknown")
 BAD = frozenset({"logged_out", "no_chrome", "unknown"})

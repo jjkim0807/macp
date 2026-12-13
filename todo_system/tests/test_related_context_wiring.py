@@ -175,7 +175,7 @@ class _Harness:
         scripts = self.engine / "scripts"
         (scripts / "export_db_snapshot.py").write_text("# marker, never executed\n",
                                                        encoding="utf-8")
-        _write_exec(scripts / "notify_kakao.sh", _STUB_NOTIFY)
+        _write_exec(scripts / "notify_brief.sh", _STUB_NOTIFY)
         commands = self.engine / ".claude" / "commands"
         commands.mkdir(parents=True)
         (commands / "brief.md").write_text(

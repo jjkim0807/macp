@@ -55,7 +55,6 @@ def build_units(prefix: str) -> dict[str, str]:
         f"{sb}todo-sync": "macp-todo-sync",
         f"{sb}dashboard": "macp-dashboard",
         f"{sb}brief": "macp-brief",
-        f"{sb}kakao-refresh": "macp-kakao-refresh",
         f"{sb}health": "macp-health",
         f"{prefix}claude-auth-watch": "claude-auth-watch",
         f"{prefix}claude-upgrade": "claude-upgrade",

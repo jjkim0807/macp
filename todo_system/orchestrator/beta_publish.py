@@ -67,7 +67,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from .. import paths
-from ..kakao_format import compose_alert
+from ..notify_format import compose_alert
 from .. import worker as _worker
 from . import beta_smoke
 from . import jobs

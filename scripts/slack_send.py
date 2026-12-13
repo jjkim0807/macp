@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
-"""Slack incoming-webhook backend for the notification dispatcher (kakao_send.sh).
+"""Slack delivery for the notification scripts (notify_send.sh, notify_brief.sh).
 
-A stdlib-only (urllib) sibling of the Kakao send path, so it runs under bare
-``/usr/bin/python3`` from launchd / systemd just like kakao_digest_send.py.
-kakao_send.sh fans the *already-routed* message out to this backend when the
-caller opts in (``NOTIFY_BACKENDS``) or a ``.secrets/notify-slack.json`` secret
-exists; it is also called directly by notify_kakao.sh (morning brief).
+stdlib-only (urllib), so it runs under bare ``/usr/bin/python3`` from launchd /
+systemd just like kakao_digest_send.py. notify_send.sh hands it the
+*already-routed* message when ``.secrets/notify-slack.json`` exists;
+notify_brief.sh calls it for the morning brief.
 
 Usage:  scripts/slack_send.py "<message text>" [link_url]
 
-Channel selection, in order: ``NOTIFY_CHANNEL_KEY`` -> ``KAKAO_PROFILE`` ->
-``default``. The resolved key picks a webhook from the secret's ``webhooks`` map;
+Channel selection, in order: ``NOTIFY_CHANNEL_KEY`` -> ``NOTIFY_PROFILE`` ->
+``KAKAO_PROFILE`` (old name) -> ``default``. The resolved key picks a webhook from the secret's ``webhooks`` map;
 a key absent from the map falls back to ``default``. No ``default`` webhook
 either -> warn (masked) and exit non-zero with zero HTTP calls.
 
@@ -24,7 +23,7 @@ shapes are accepted, and the bot shape wins when both keys are present::
 ``chat.postMessage`` with an ``Authorization: Bearer`` header and a
 ``{channel, text, unfurl_links}`` JSON body; because Slack answers HTTP 200 even
 on failure, the response's ``ok`` field decides success. Channel-key resolution
-(``NOTIFY_CHANNEL_KEY`` -> ``KAKAO_PROFILE`` -> ``default``) and the ``default``
+(``NOTIFY_CHANNEL_KEY`` -> ``NOTIFY_PROFILE`` -> ``KAKAO_PROFILE`` -> ``default``) and the ``default``
 fallback are identical for both shapes. The method base URL can be redirected
 with the ``SLACK_API_BASE`` env var for local-fixture tests.
 
@@ -32,8 +31,7 @@ Message handling:
   * mrkdwn-safe escape of ``& < >`` only (``*_~`` preserved as formatting);
   * an *explicit* link_url is appended as `` <url|열기>`` with the URL's ``|`` and
     ``>`` percent-encoded so they cannot break the link grammar;
-  * cut only when the body exceeds 4000 code points (``…``); NO 180자 cut — the
-    Kakao-only budget must not shrink Slack.
+  * cut only when the body exceeds 4000 code points (``…``).
 
 Transport: ``POST`` with ``Content-Type: application/json`` and body
 ``{"text": ...}``. Success = HTTP 200 **and** response body ``ok`` (Slack's
@@ -61,13 +59,13 @@ from pathlib import Path
 
 # The body cut: Slack's section text tops out near 40,000 chars, but a single
 # memo that long is almost certainly a bug upstream, so the practical cut is
-# 4000. Unlike the Kakao path there is no 180자 budget here.
+# 4000.
 SLACK_TEXT_LIMIT = 4000
 RETRY_AFTER_CAP_SECONDS = 10
 
 
 def _vault_root() -> Path:
-    """Same anchor order as the kakao scripts: KAKAO_VAULT_DIR (historical test
+    """Same anchor order as the notify scripts: KAKAO_VAULT_DIR (historical test
     seam) -> MACP_VAULT_ROOT (split install) -> this checkout (combined layout)."""
     env = os.environ.get("KAKAO_VAULT_DIR") or os.environ.get("MACP_VAULT_ROOT")
     if env:
@@ -76,9 +74,10 @@ def _vault_root() -> Path:
 
 
 def _channel_key() -> str:
-    """NOTIFY_CHANNEL_KEY wins (digest sender sets it), then KAKAO_PROFILE, then
-    the shared 'default' channel."""
-    key = os.environ.get("NOTIFY_CHANNEL_KEY") or os.environ.get("KAKAO_PROFILE") or "default"
+    """NOTIFY_CHANNEL_KEY wins (digest sender sets it), then NOTIFY_PROFILE, then
+    its old name KAKAO_PROFILE, then the shared 'default' channel."""
+    key = (os.environ.get("NOTIFY_CHANNEL_KEY") or os.environ.get("NOTIFY_PROFILE")
+           or os.environ.get("KAKAO_PROFILE") or "default")
     key = key.strip()
     return key or "default"
 

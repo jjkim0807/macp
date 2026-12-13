@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import agent_mode, human, message as m, stages
-from .. import i18n, kakao_format, not_before as _nb, paths
+from .. import i18n, notify_format, not_before as _nb, paths
 from ..vault_git_lock import vault_git_lock
 from .atomic_io import atomic_write_text
 from .dashboard import _MERGED_BUT_BLOCKED
@@ -620,7 +620,7 @@ class Orchestrator:
         # its paths from KAKAO_VAULT_DIR at call time (same seam kakao_send.sh
         # honours). `notify` keeps its (text, link) shape — injected fakes only
         # ever see send-verdict deliveries.
-        self.alert_route = alert_route or kakao_format.route
+        self.alert_route = alert_route or notify_format.route
         self.max_attempts = max_attempts
         self.fail_cooldown_s = fail_cooldown_s          # cap on the tiered cooldown
         self.fail_cooldown_base_s = fail_cooldown_base_s  # 1st re-dispatch delay
@@ -2444,7 +2444,7 @@ class Orchestrator:
                 # Digest tier: the checks were CREATED automatically and their
                 # outcomes alert on their own — nothing to do right now.
                 self._notify_routed(self._compose_propagate_alert(proj, created),
-                                    None, level=kakao_format.LEVEL_DIGEST,
+                                    None, level=notify_format.LEVEL_DIGEST,
                                     event_key=f"propagate:{proj}")
         except Exception:
             pass
@@ -3293,7 +3293,7 @@ class Orchestrator:
         self._notify_routed(
             human.compose_alert(i18n.t("alert.human_ready"), lines),
             self._dep_run_link(row.get("last_dep") or "", runs_dir),
-            level=kakao_format.LEVEL_IMMEDIATE, event_key=f"human-ready:{slug}")
+            level=notify_format.LEVEL_IMMEDIATE, event_key=f"human-ready:{slug}")
 
     def _is_human_owned(self, slug: str) -> bool:
         """Whether the registry routes this task to a human agent. False on any
@@ -3803,7 +3803,7 @@ class Orchestrator:
         `ledger.root`) so a reservation file can never stall dispatch.
         """
         try:
-            from ..kakao_format import LEVEL_DIGEST
+            from ..notify_format import LEVEL_DIGEST
             from . import resume
             # ledger.root is Worker/assignments -> the vault root is two up.
             vault_root = Path(self.ledger.root).parent.parent
@@ -3832,7 +3832,7 @@ class Orchestrator:
         routing gate, any failure swallowed so it can never stall dispatch.
         """
         try:
-            from ..kakao_format import LEVEL_DIGEST
+            from ..notify_format import LEVEL_DIGEST
             from . import rescope
             vault_root = Path(self.ledger.root).parent.parent
             return rescope.execute_rescope(

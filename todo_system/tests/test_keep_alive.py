@@ -161,7 +161,7 @@ def test_render_context_names_prefixes_decisions_and_rules():
     assert "- [proj-a-] decision: Decisions/a.md" in out
     assert "- [proj-b-] decision: (없음)" in out
     assert sum(1 for line in out.splitlines() if line.startswith("- [")) == 2
-    for needle in ("최소 1건", "exhausted", "verdict: error", "kakao_on_error",
+    for needle in ("최소 1건", "exhausted", "verdict: error", "notify_on_error", "kakao_on_error",
                    "max_new_tasks_per_invocation", "blocked_patterns", "required_fields",
                    "auto queue depth limit reached",
                    "no trigger events since last exhausted plan", "not_before"):

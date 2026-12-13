@@ -11,13 +11,13 @@ What it pins, from site-packages, with ``python -P`` and ``PYTHONPATH`` /
 
 * ``todo_system/_engine`` ships no ``pyproject.toml`` — the premise of the
   scripts' layout test — and the installed scripts carry the 13b branch.
-* ``engine_script kakao_send.sh`` resolves the card link through the
-  site-packages ``paths.repo_slug`` under ``MACP_PYTHON`` (the positive
-  control): before 13b the ``/usr/bin/python3`` call could not import
-  ``todo_system`` from ``_engine`` and the link degraded to the neutral
-  placeholder. Likewise ``KAKAO_LEVEL=digest`` reaches ``kakao_route.py``'s
-  real router (queued, nothing sent) instead of its import-failure fail-open
-  (sent anyway). The network is a fake ``curl`` that records its argv.
+* ``engine_script kakao_send.sh`` (the old-name shim) runs the shipped
+  ``notify_send.sh`` from site-packages and delivers to Slack; with
+  ``KAKAO_LEVEL=digest`` it reaches ``kakao_route.py``'s real router under
+  ``MACP_PYTHON`` (queued, nothing sent) instead of its import-failure
+  fail-open (sent anyway): before 13b the ``/usr/bin/python3`` call could not
+  import ``todo_system`` from ``_engine``. The network is a local fake Slack
+  endpoint.
 
 The two script-running cases need zsh (the scripts are ``#!/bin/zsh``); the
 build and layout cases have no skip, the leaf-12 stance. No literal from the
@@ -27,13 +27,14 @@ tree.
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from todo_system.tests._notify_harness import SlackRecorder, write_slack_secret
 
 REPO = Path(__file__).resolve().parents[2]
 # Env that would point uv or the children back at this checkout / the live vault,
@@ -50,13 +51,17 @@ _SCRUB = (
     "KAKAO_LEVEL",
     "KAKAO_EVENT_KEY",
     "KAKAO_PROFILE",
+    "NOTIFY_LEVEL",
+    "NOTIFY_EVENT_KEY",
+    "NOTIFY_PROFILE",
     "MACP_REPO_SLUG",
 )
 _REPO_SLUG = "acme/smoke-13b"
 _BRANCH = '[[ ! -f "$ENGINE_DIR/pyproject.toml" && -n "${MACP_PYTHON:-}" ]]'
 _DAEMON_SCRIPTS = ("orchestrator_tick.sh", "brief.sh",
-                   "kakao_send.sh", "notify_kakao.sh")
-_UNTOUCHED_SCRIPTS = ("kakao_token_refresh.sh", "kakao_oauth_helper.sh")
+                   "notify_send.sh", "notify_brief.sh")
+# old name -> the body it execs
+_SHIMS = {"kakao_send.sh": "notify_send.sh", "notify_kakao.sh": "notify_brief.sh"}
 _SAMPLE_TASK = """---
 tags:
   - todo
@@ -85,12 +90,6 @@ _UV_TRIPWIRE = """#!/bin/sh
 printf 'uv %s\\n' "$*" >> "$SMOKE_UV_LOG"
 exit 97
 """
-# Stand-in for curl: one argv element per line, then a canned 200.
-_FAKE_CURL = """#!/bin/sh
-for a in "$@"; do printf '%s\\n' "$a"; done >> "$SMOKE_CURL_LOG"
-printf -- '--END--\\n' >> "$SMOKE_CURL_LOG"
-printf '{}\\nHTTP_CODE:200'
-"""
 
 needs_zsh = pytest.mark.skipif(shutil.which("zsh") is None,
                                reason="the daemon scripts are #!/bin/zsh")
@@ -116,7 +115,6 @@ def _script_env(vault: Path, home: Path, *, extra_path: Path | None = None) -> d
     env = _child_env(vault)
     env["HOME"] = str(home)
     env["SMOKE_UV_LOG"] = str(home / "uv-tripwire.log")
-    env["SMOKE_CURL_LOG"] = str(home / "curl-argv.log")
     env["PYTHONUTF8"] = "1"
     if extra_path is not None:
         env["PATH"] = f"{extra_path}{os.pathsep}{env['PATH']}"
@@ -161,10 +159,17 @@ def installed(installed_wheel):
 
 
 @pytest.fixture(scope="module")
-def vault(tmp_path_factory) -> Path:
+def slack():
+    srv = SlackRecorder()
+    yield srv
+    srv.close()
+
+
+@pytest.fixture(scope="module")
+def vault(tmp_path_factory, slack) -> Path:
     """Throwaway vault: the isolation script's skeleton, the .macp marker with a
-    repo_slug (what the kakao card link resolves to), a kakao token for the
-    send script. The scripts create logs/ and Worker/_state themselves."""
+    repo_slug, a Slack secret pointing at the local fake endpoint. The scripts
+    create logs/ and Worker/_state themselves."""
     root = tmp_path_factory.mktemp("smoke-vault-13b")
     for rel in ("Todo/items", "Memory/sessions", "Memory/episodes", "Notes",
                 "Decisions", "Worker", ".macp", ".secrets"):
@@ -172,9 +177,7 @@ def vault(tmp_path_factory) -> Path:
     (root / ".macp" / "config.toml").write_text(f'repo_slug = "{_REPO_SLUG}"\n', encoding="utf-8")
     (root / "Todo" / "items" / "sample-installed-smoke-13b.md").write_text(
         _SAMPLE_TASK, encoding="utf-8")
-    (root / ".secrets" / "kakao-token.json").write_text(
-        json.dumps({"access_token": "AT-smoke-13b", "refresh_token": "RT-smoke-13b"}),
-        encoding="utf-8")
+    write_slack_secret(root, {"default": slack.url("default")})
     return root
 
 
@@ -189,14 +192,6 @@ def home(tmp_path_factory) -> Path:
     """Tmp HOME with the uv tripwire in ``.local/bin``."""
     root = tmp_path_factory.mktemp("smoke-home-13b")
     _write_exec(root / ".local" / "bin" / "uv", _UV_TRIPWIRE)
-    return root
-
-
-@pytest.fixture(scope="module")
-def fake_bin(tmp_path_factory) -> Path:
-    """A bin dir holding the fake curl, to be put ahead of PATH for kakao runs."""
-    root = tmp_path_factory.mktemp("smoke-bin-13b")
-    _write_exec(root / "curl", _FAKE_CURL)
     return root
 
 
@@ -227,65 +222,35 @@ def test_wheel_scripts_carry_the_installed_branch(site_engine):
     for name in _DAEMON_SCRIPTS:
         text = (site_engine / "scripts" / name).read_text(encoding="utf-8")
         assert text.count(_BRANCH) == 1, name
-    for name in _UNTOUCHED_SCRIPTS:
+    for name, body in _SHIMS.items():
         text = (site_engine / "scripts" / name).read_text(encoding="utf-8")
-        assert "MACP_PYTHON" not in text, name
+        assert body in text and "MACP_PYTHON" not in text, name
 
 
-# --- positive control: the kakao script imports todo_system from site-packages ----
-
-
-def _curl_calls(log_path: Path) -> list[list[str]]:
-    if not log_path.exists():
-        return []
-    calls, current = [], []
-    for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if line == "--END--":
-            calls.append(current)
-            current = []
-        else:
-            current.append(line)
-    return calls
-
-
-def _sent_template(call: list[str]) -> dict:
-    for i, arg in enumerate(call):
-        if arg == "--data-urlencode" and i + 1 < len(call):
-            key, _, value = call[i + 1].partition("=")
-            if key == "template_object":
-                return json.loads(value)
-    raise AssertionError(f"no template_object in {call}")
+# --- positive control: the shim runs the shipped body from site-packages ----------
 
 
 @needs_zsh
 @needs_system_python
-def test_engine_script_runs_kakao_send_with_site_packages_resolver(installed, vault, empty_cwd,
-                                                                   home, fake_bin):
-    env = _script_env(vault, home, extra_path=fake_bin)
+def test_engine_script_runs_kakao_send_shim_from_site_packages(installed, vault, empty_cwd,
+                                                               home, slack):
+    env = _script_env(vault, home)
+    before = len(slack.requests)
     proc = _engine_script(installed, empty_cwd, env, "kakao_send.sh", "smoke 13b")
     out = proc.stdout + proc.stderr
     print(f"--- engine_script kakao_send.sh rc={proc.returncode} ---\n{out}")
     assert proc.returncode == 0, f"rc={proc.returncode}\n{out}"
-    assert "sent (200)" in out, out
-
-    memo = [c for c in _curl_calls(Path(env["SMOKE_CURL_LOG"]))
-            if any("talk/memo/default/send" in a for a in c)]
-    assert len(memo) == 1, memo
-    assert "Authorization: Bearer AT-smoke-13b" in memo[0], memo[0]
-    template = _sent_template(memo[0])
-    assert template["text"] == "smoke 13b"
-    # RED before 13b: /usr/bin/python3 could not import todo_system from
-    # _engine, so the link fell back to the neutral placeholder.
-    assert template["link"]["web_url"] == f"https://github.com/{_REPO_SLUG}", template
+    assert "sent (slack)" in out, out
+    assert slack.texts()[before:] == ["smoke 13b"], slack.requests
 
 
 @needs_zsh
 @needs_system_python
-def test_engine_script_kakao_digest_routes_through_site_packages(installed, vault, empty_cwd,
-                                                                 home, fake_bin):
-    env = _script_env(vault, home, extra_path=fake_bin)
+def test_engine_script_digest_routes_through_site_packages(installed, vault, empty_cwd,
+                                                           home, slack):
+    env = _script_env(vault, home)
     env["KAKAO_LEVEL"] = "digest"
-    before = len(_curl_calls(Path(env["SMOKE_CURL_LOG"])))
+    before = len(slack.requests)
     proc = _engine_script(installed, empty_cwd, env, "kakao_send.sh", "digest 13b")
     out = proc.stdout + proc.stderr
     print(f"--- engine_script kakao_send.sh (digest) rc={proc.returncode} ---\n{out}")
@@ -293,7 +258,7 @@ def test_engine_script_kakao_digest_routes_through_site_packages(installed, vaul
     # RED before 13b: kakao_route.py failed its import, printed SEND (fail-open)
     # and the memo went out. Routed for real, it is queued and nothing is sent.
     assert "route: QUEUED" in out, out
-    assert len(_curl_calls(Path(env["SMOKE_CURL_LOG"]))) == before
+    assert len(slack.requests) == before
     queue = vault / "logs" / "kakao_digest.jsonl"
     assert queue.is_file(), sorted(p.name for p in (vault / "logs").iterdir())
     assert "digest 13b" in queue.read_text(encoding="utf-8")

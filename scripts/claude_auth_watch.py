@@ -63,7 +63,7 @@ from todo_system import ops_alerts  # noqa: E402
 from todo_system import paths  # noqa: E402
 # Single source of the length budget + self-limiting composer. Leaf module,
 # stdlib-only, so it stays safe under launchd's bare /usr/bin/python3 (no venv).
-from todo_system.kakao_format import compose_alert, sender_env  # noqa: E402
+from todo_system.notify_format import compose_alert, sender_env  # noqa: E402
 # Engine root through the resolver: dev checkout -> repo root (same value as the
 # bootstrap above); wheel install -> todo_system/_engine, where scripts/ and
 # .claude/commands ship in repo layout. The bootstrap only puts the engine on

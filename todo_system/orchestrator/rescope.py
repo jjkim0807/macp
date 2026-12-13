@@ -58,7 +58,7 @@ ALERT_RESCOPE_PENDING = "rescope-pending"
 # hands off to a human (= orchestrator.ALERT_BLOCKED).
 _ALERT_BLOCKED = "blocked"
 
-# notify levels (= kakao_format.LEVEL_DIGEST / LEVEL_IMMEDIATE). Mirrored as
+# notify levels (= notify_format.LEVEL_DIGEST / LEVEL_IMMEDIATE). Mirrored as
 # strings instead of importing kakao_format, for engine isolation — the caller
 # (_notify_routed) does the mapping.
 _LEVEL_DIGEST = "digest"
@@ -794,14 +794,14 @@ def flip_parent_to_bundle(parent_path, child_slugs: list[str]) -> None:
 
 def compose_rescope_alert(parent_slug: str, child_slugs: list[str]) -> str:
     """Informational auto-split alert (🔀, digest). count+ask is the headline, the slugs are a word-clipped tail."""
-    from ..kakao_format import compose_alert
+    from ..notify_format import compose_alert
 
     headline = f"🔀 자동 분할: {parent_slug} → 하위 {len(child_slugs)}개 · 첫 태스크 시작"
     return compose_alert(headline, tail=", ".join(child_slugs))
 
 
 def _fallback_alert(parent_slug: str, reason: str) -> str:
-    from ..kakao_format import compose_alert
+    from ..notify_format import compose_alert
 
     headline = "⛔ 자동 재조정 불가 — 사람 판단이 필요해요 (분할안을 손보거나 태스크를 접어주세요)"
     return compose_alert(headline, [f"📋 {parent_slug}"], tail=reason)

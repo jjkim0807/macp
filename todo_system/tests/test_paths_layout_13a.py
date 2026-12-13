@@ -309,7 +309,7 @@ _ANCHORED_SOURCES = (
     "todo_system/session_end.py",
     "todo_system/usage_guard.py",
     "todo_system/task_export.py",
-    "todo_system/kakao_format.py",
+    "todo_system/notify_format.py",
     "scripts/health_report.py",
     "scripts/macp_dashboard.py",
     "scripts/kakao_digest_send.py",

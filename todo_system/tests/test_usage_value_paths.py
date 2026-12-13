@@ -410,7 +410,7 @@ class _BriefHarness:
         scripts.mkdir(parents=True)
         shutil.copy2(_REPO / "scripts" / "brief.sh", scripts / "brief.sh")
         (scripts / "export_db_snapshot.py").write_text("# marker, never executed\n", encoding="utf-8")
-        _write_exec(scripts / "notify_kakao.sh", _NOTIFY)
+        _write_exec(scripts / "notify_brief.sh", _NOTIFY)
         commands = self.engine / ".claude" / "commands"
         commands.mkdir(parents=True)
         (commands / "brief.md").write_text("---\ndescription: x\n---\nPROMPT-BODY\n", encoding="utf-8")
@@ -530,7 +530,7 @@ def test_brief_survives_a_crashing_usage_value_cli(pv, tmp_path):
     command substitution would end the script before the notification."""
     h = _BriefHarness(tmp_path / "run", pv.root)
     (pv.root / ".secrets").mkdir()
-    (pv.root / ".secrets" / "kakao-token.json").write_text("{}", encoding="utf-8")
+    (pv.root / ".secrets" / "notify-slack.json").write_text("{}", encoding="utf-8")
 
     r = h.run(SEAM_UV_CRASH="1")
 
@@ -538,7 +538,7 @@ def test_brief_survives_a_crashing_usage_value_cli(pv, tmp_path):
     assert len(h.uv_calls()) == 1
     assert set(h.briefs().values()) == {_AGENT_BRIEF}
     assert "appended the weekly" not in r.stdout
-    assert "brief.sh: kakao push OK" in r.stdout               # the rest of the script still ran
+    assert "brief.sh: slack push OK" in r.stdout               # the rest of the script still ran
     assert [c for c in h.calls() if c["tool"] == "notify"] == [{"tool": "notify", "marked": 0}]
 
 
@@ -547,7 +547,7 @@ def test_brief_survives_a_crashing_usage_value_cli(pv, tmp_path):
 def test_table_is_appended_after_the_agent_and_before_the_notification(pv, tmp_path):
     h = _BriefHarness(tmp_path / "run", pv.root)
     (pv.root / ".secrets").mkdir()
-    (pv.root / ".secrets" / "kakao-token.json").write_text("{}", encoding="utf-8")
+    (pv.root / ".secrets" / "notify-slack.json").write_text("{}", encoding="utf-8")
 
     r = h.run()
 
