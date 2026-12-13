@@ -1,0 +1,7 @@
+# This repo's tasks never overflow to a remote runner (orchestrator.repo_local_only).
+# Presence of this file is the signal; it holds comments only.
+#
+# The full engine suite takes 11~20 minutes on the dispatching host but overran
+# a slower remote's 25-minute tool cap, so the run could not verify and parked
+# for a person (2026-12-13). Heavy tasks (`heavy: true`) still route as before.
+# See docs/running.md "Overflow (ordinary tasks)".
