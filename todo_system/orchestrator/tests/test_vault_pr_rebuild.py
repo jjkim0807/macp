@@ -474,7 +474,10 @@ class ExternalRepoNeverRebuildsTest(unittest.TestCase):
             rebuild = stack.enter_context(mock.patch.object(vpr, "rebuild_and_merge"))
             StagedExecutor().execute(msg, _agent(), progress=lambda _: None)
         rebuild.assert_not_called()
-        merge.assert_not_called()
+        # The external delegate publish (runner._publish_external_delegate, since
+        # 2026-12-13) tries the merge ONCE; a conflict there is real and parks —
+        # it is never retried through the vault rebuild.
+        merge.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -541,6 +541,39 @@ def needs_device(payload: dict | None, repo_dir: Path | None,
         return True
 
 
+# A repo declares the host tools its build/tests need, one per line (`#`
+# comments allowed), so every task on it inherits them without frontmatter.
+REPO_REQUIRES_TOOLS_FILE = ".macp/requires_tools"
+
+
+def _tool_names(raw) -> set[str]:
+    """`requires_tools` as written — a list, or a comma/space-separated string."""
+    if isinstance(raw, str):
+        raw = raw.replace(",", " ").split()
+    if not isinstance(raw, (list, tuple, set)):
+        return set()
+    return {str(t).strip() for t in raw if str(t).strip()}
+
+
+def required_tools(payload: dict | None, repo_dir: Path | None) -> set[str]:
+    """Host tools this task's run needs: the task's `requires_tools` plus the
+    repo's `.macp/requires_tools` at its shared clone (`repo_dir`; None for a
+    vault task or a clone not on disk). Compared with a runner's reported
+    `missing_tools` in _pick_remote. Never raises; an unreadable declaration
+    adds nothing, which keeps today's routing."""
+    try:
+        need = _tool_names((payload or {}).get("requires_tools"))
+        if repo_dir is not None:
+            f = Path(repo_dir) / REPO_REQUIRES_TOOLS_FILE
+            if f.is_file():
+                lines = (ln.split("#", 1)[0] for ln in
+                         f.read_text(encoding="utf-8", errors="replace").splitlines())
+                need |= _tool_names(" ".join(lines))
+        return need
+    except Exception:  # noqa: BLE001 - an unreadable declaration requires nothing
+        return set()
+
+
 class Orchestrator:
     def __init__(self, mailbox: Mailbox, registry: Registry, ledger: Ledger,
                  notify: human.Notifier = human.kakao_notifier, max_attempts: int = 2,
@@ -714,10 +747,18 @@ class Orchestrator:
         """Keep the `slots` a runner's HEARTBEAT carries. A heartbeat without
         them (a runner on older code) changes nothing. Never raises."""
         try:
-            slots = (msg.payload or {}).get("slots")
+            p = msg.payload or {}
+            slots = p.get("slots")
             rec = {"max": max(0, int(slots["max"])),
                    "used": max(0, int(slots.get("used") or 0)), "ts": m.now_iso()}
             known = self.agent_slots()
+            # The runner's tool probe (runner.probe_tools). A heartbeat without
+            # it (a runner on older code) keeps the last report it had, if any.
+            prev = known.get(msg.frm) if isinstance(known.get(msg.frm), dict) else {}
+            for key in ("missing_tools", "probed_tools"):
+                val = p.get(key, prev.get(key))
+                if isinstance(val, list):
+                    rec[key] = [str(t) for t in val if str(t).strip()]
             known[msg.frm] = rec
             p = self._slots_path()
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -725,6 +766,14 @@ class Orchestrator:
                               encoding="utf-8")
         except Exception:
             pass
+
+    def agent_missing_tools(self, agent_id: str) -> list[str]:
+        """The tools `agent_id`'s runner last reported missing (its HEARTBEAT's
+        `missing_tools`, kept in agent_slots.json). [] when it never reported —
+        unknown is read as "has everything", the routing before the probe."""
+        rec = self.agent_slots().get(agent_id)
+        tools = rec.get("missing_tools") if isinstance(rec, dict) else None
+        return [str(t) for t in tools] if isinstance(tools, list) else []
 
     def _busy_by_agent(self, skip: str | None = None) -> Counter:
         """agent id -> how many of its ledger rows are in flight (`skip` = a
@@ -932,11 +981,15 @@ class Orchestrator:
         rerouted away from and now waits in the queue for its fallback — without
         that bar it would bounce straight back), and whose mailbox can
         publish right now (Mailbox.can_send). With `need_device`
-        (needs_device) a remote must also advertise `device`. Any future
-        availability rule belongs here."""
+        (needs_device) a remote must also advertise `device`. A remote whose
+        runner reported a tool missing (HEARTBEAT `missing_tools`) that the task
+        needs (required_tools) is skipped — its tests would fail for the host's
+        sake, not the task's. Any future availability rule belongs here."""
         remotes = self.reg.remotes_with(capability)
         if not remotes:
             return None
+        needed = required_tools(payload, self._heavy_repo_dir(payload)) \
+            if payload is not None else set()
         liveness = self.agent_liveness(stale_after_s=REMOTE_ONLINE_S, now=now)
         modes = self.agent_modes()
         rr = (getattr(existing, "rerouted_from", None) or {}) if existing else {}
@@ -954,6 +1007,15 @@ class Orchestrator:
             if a.id == refused:
                 continue
             if self._slot_gate(a, payload, busy, now, job_state=job_state).free <= 0:
+                continue
+            lacking = sorted(needed & set(self.agent_missing_tools(a.id)))
+            if lacking:
+                key = (a.id, "tools", tuple(lacking))
+                logged = self.__dict__.setdefault("_unpublishable_logged", set())
+                if key not in logged:
+                    logged.add(key)
+                    print(f"[orchestrator] remote routing: skipping {a.id} — "
+                          f"runner lacks {', '.join(lacking)}")
                 continue
             why = self._mailbox_for(a).can_send()
             if why:
@@ -1606,6 +1668,7 @@ class Orchestrator:
                     elif msg.type == m.RESULT:
                         if (msg.payload or {}).get("review_required"):
                             a.state = AWAITING_HUMAN      # PR opened, not merged —
+                            self._explain_remote_park(a, msg)
                             self._notify_review(a, msg)   # park for human approval
                         else:
                             # A proven no-op (runner tagged the payload `no_op`)
@@ -2030,6 +2093,47 @@ class Orchestrator:
         self._notify_routed(text, link,
                             event_key=f"review:{a.last_alert_kind}:{a.task_id}",
                             cooldown_s=REVIEW_RENOTIFY_COOLDOWN_S)
+
+    def _explain_remote_park(self, a: Assignment, msg: m.Envelope) -> None:
+        """Put the cause a remote runner's park note cannot see in front of it.
+
+        Three desktop-wsl parks (2026-12-12~13) all read "auto_merge did NOT land
+        (conflict/red check/perm)": one branch had never reached origin, one run
+        failed tests for want of zsh on that host. HQ can tell both apart: it
+        asks origin for the RESULT's branch (stages.branch_missing_on_origin —
+        definitely absent AND its PR not MERGED; any unknown adds nothing), and
+        it has the runner's last tool report (agent_missing_tools). Remote
+        agents only — an HQ run's own note already says what it saw. Edits
+        `last_note` (and leaves a history line) before the alert reads it;
+        never raises into collect."""
+        try:
+            agent = self.reg.get(msg.frm)
+            if not agent.is_remote:
+                return
+        except Exception:  # noqa: BLE001 - unregistered sender: nothing to add
+            return
+        try:
+            p = msg.payload or {}
+            causes: list[str] = []
+            repo, branch = str(p.get("repo") or ""), str(p.get("branch") or "")
+            note = a.last_note or ""
+            if repo and branch and stages.BRANCH_NOT_ON_ORIGIN_NOTE not in note \
+                    and stages.branch_missing_on_origin(branch, url=repo):
+                causes.append(f"{stages.BRANCH_NOT_ON_ORIGIN_NOTE}({msg.frm})")
+            missing = self.agent_missing_tools(msg.frm)
+            if missing:
+                causes.append(f"러너 환경: {msg.frm}에 {', '.join(missing)} 없음 — "
+                              "테스트 실패면 환경 탓일 수 있어 본부 재검증 필요")
+            if not causes:
+                return
+            a.last_note = (" · ".join(causes) + (f" · {note}" if note else ""))[:200]
+            a.history.append({"ts": m.now_iso(), "type": "remote-park-diagnosis",
+                              "from": "orchestrator", "causes": causes})
+            print(f"[orchestrator] {a.task_id}: remote park from {msg.frm} — "
+                  + "; ".join(causes))
+        except Exception as e:  # noqa: BLE001 - a diagnosis must never break collect
+            print(f"[orchestrator] {a.task_id}: remote park diagnosis skipped "
+                  f"({type(e).__name__}: {e})")
 
     def _persist_remote_rescope(self, run_dir: str, plan) -> None:
         """A remote runner's plan-stage park carried its split plan inline (its run
