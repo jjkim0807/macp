@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import i18n
-from .kakao_format import compose_alert
+from .notify_format import compose_alert
 
 STATE_DIR_REL = Path("Worker") / "_state" / "unit-health"
 # Page when a streak reaches this many failed runs...

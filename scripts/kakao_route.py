@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 message = sys.argv[1] if len(sys.argv) > 1 else ""
 try:
-    from todo_system.kakao_format import route
+    from todo_system.notify_format import route
     verdict, final = route(
         message,
         level=os.environ.get("KAKAO_LEVEL"),

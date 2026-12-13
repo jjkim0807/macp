@@ -35,7 +35,7 @@ import hashlib
 
 from . import browser_watch
 from . import i18n
-from . import kakao_format
+from . import notify_format
 from . import maintenance_disk
 from . import maintenance_embed
 from . import not_before as nb_gate
@@ -43,7 +43,7 @@ from . import ops_alerts
 from . import paths
 from . import unit_health
 from .frontmatter_lists import parse_inline_list
-from .kakao_format import compose_alert
+from .notify_format import compose_alert
 from .orchestrator import stages as _stages
 from .orchestrator.statuses import is_closed
 from .orchestrator import worktree_sweep as _worktree_sweep
@@ -645,7 +645,7 @@ def kakao_notify(message: str, link: str | None = None, *,
     """
     if level or event_key:
         try:
-            verdict, final = kakao_format.route(message, level=level, event_key=event_key)
+            verdict, final = notify_format.route(message, level=level, event_key=event_key)
         except Exception:
             verdict, final = "send", message
         if verdict != "send":
@@ -667,7 +667,7 @@ def kakao_notify(message: str, link: str | None = None, *,
             timeout=15,
             check=False,
             capture_output=True,
-            env=kakao_format.sender_env(ROOT),
+            env=notify_format.sender_env(ROOT),
         )
     except (OSError, subprocess.SubprocessError):
         pass

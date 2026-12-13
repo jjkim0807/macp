@@ -435,7 +435,7 @@ from todo_system import daemonctl  # noqa: E402
 from todo_system import paths  # noqa: E402
 # Single source of the length budget + self-limiting composer. Leaf module,
 # stdlib-only, so it is safe under launchd's bare /usr/bin/python3 (no venv).
-from todo_system.kakao_format import compose_alert  # noqa: E402
+from todo_system.notify_format import compose_alert  # noqa: E402
 # The run-start disk guard owns the "disk is low" line (MIN_FREE_BYTES) and the
 # measurement. Stdlib plus three stdlib-only siblings — safe under bare python3.
 from todo_system.orchestrator import disk_guard  # noqa: E402

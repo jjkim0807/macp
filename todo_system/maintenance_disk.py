@@ -89,7 +89,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import ops_alerts, paths
-from .kakao_format import compose_alert
+from .notify_format import compose_alert
 from .orchestrator import disk_guard
 
 GIB = disk_guard.GIB

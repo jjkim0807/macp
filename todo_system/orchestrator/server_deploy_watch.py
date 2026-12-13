@@ -49,7 +49,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .. import paths
-from ..kakao_format import compose_alert
+from ..notify_format import compose_alert
 
 CONFIG_REL = Path(".macp") / "server_deploy_watch.json"
 STATE_REL = Path("Worker") / "_state" / "server_deploy_watch.json"
