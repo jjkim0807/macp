@@ -425,6 +425,16 @@ A `worker_mode: delegate` run on an external repo is pushed by the runner, which
 its PR and, with `auto_merge: true`, squash-merges it. The same happens for a vault
 delegate run. If git refuses the push, the run parks with git's reason in its note.
 
+The runner also pushes an external delegate run that fails: a stage FAIL, a stage timeout
+or any other exception. It opens a PR whose body says the run failed (`런이 실패했다 —
+자동 머지하지 않음`), and it never merges that PR, even with `auto_merge: true`. Without
+this push, the commits stay on the runner's disk only, and a retry on HQ or on another
+runner cannot see them. A retry of the same task continues that branch. Its push
+fast-forwards and reuses the open PR. A branch that git will not fast-forward is left as
+it is and the refusal is logged. The runner never force-pushes. A run with no commits
+pushes nothing. A cancelled or superseded run pushes nothing, the same as a vault
+delegate run.
+
 #### Game mode (pause a heavy remote)
 
 A heavy remote is often someone's own desktop. When its owner wants the machine back (say,
