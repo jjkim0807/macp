@@ -24,6 +24,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from todo_system.orchestrator import assignment as A
 from todo_system.orchestrator import message as m
 from todo_system.orchestrator import repos, stages, tasks
 from todo_system.orchestrator import runner as runner_mod
@@ -406,6 +407,102 @@ class DispatchSkipsRunnerLackingToolsTest(_OrchBase):
     def test_control_task_not_needing_it_still_goes_remote(self):
         self.heartbeat(missing=["zsh"])
         self.assertEqual(self._dispatched_to(self.task()), REMOTE)
+
+
+GENERIC = ("staged pipeline complete (1 stages) — auto_merge did NOT land "
+           "(conflict/red check/perm); needs review")
+
+
+class RemoteResultParkNoteTest(_OrchBase):
+    """A fake remote runner's RESULT through the real collect(): the park note
+    names the cause HQ can see — the branch missing on origin, the runner's
+    missing tools — instead of only the conflict/check/perm guess."""
+
+    def setUp(self):
+        super().setUp()
+        # A real bare origin stands in for GitHub: ls-remote really runs.
+        self.origin = self.tmp / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)],
+                       check=True)
+        gh = mock.patch.object(stages, "gh_pr_state", return_value=None)  # no PR
+        gh.start()
+        self.addCleanup(gh.stop)
+
+    def _push_branch(self, branch: str) -> None:
+        work = self.tmp / "work"
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(work)],
+                       check=True, capture_output=True)
+        for k, v in (("user.email", "t@example.invalid"), ("user.name", "t"),
+                     ("commit.gpgsign", "false")):
+            _git(work, "config", k, v)
+        (work / "r.md").write_text("r\n", encoding="utf-8")
+        _git(work, "add", "r.md")
+        _git(work, "commit", "-q", "-m", "report")
+        _git(work, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+
+    def _dispatch_and_reply(self, *, missing=(), frm=REMOTE, summary=GENERIC):
+        self.heartbeat(missing=list(missing))
+        task = Task("retro", {"summary": "retro", "branch": "worker/retro",
+                              "repo": str(self.origin), "heavy": True})
+        _tick(self.orch, [task])
+        row = self.ledger.load("retro")
+        self.assertEqual(row.agent_id, REMOTE)
+        self.mb.send(m.Envelope(
+            to=m.ORCHESTRATOR, frm=frm, type=m.RESULT, task_id="retro",
+            corr_id=row.corr_id,
+            payload={"summary": summary, "review_required": True,
+                     "branch": "worker/retro", "repo": str(self.origin),
+                     "run_dir": "/remote/Worker/runs/20261213T140850-retro"}))
+        self.orch.collect()
+        return self.ledger.load("retro")
+
+    def test_branch_missing_on_origin_is_named(self):
+        row = self._dispatch_and_reply()
+        self.assertEqual(row.state, A.AWAITING_HUMAN)
+        self.assertTrue(row.last_note.startswith(
+            f"{stages.BRANCH_NOT_ON_ORIGIN_NOTE}({REMOTE})"), row.last_note)
+        self.assertIn("did NOT land", row.last_note)          # the runner's note stays
+        self.assertEqual(row.history[-1]["type"], "remote-park-diagnosis")
+
+    def test_branch_on_origin_keeps_the_runner_note(self):
+        self._push_branch("worker/retro")
+        row = self._dispatch_and_reply()
+        self.assertEqual(row.state, A.AWAITING_HUMAN)
+        self.assertEqual(row.last_note, GENERIC)
+
+    def test_runner_missing_tool_is_classified_as_environment(self):
+        self._push_branch("worker/retro")
+        row = self._dispatch_and_reply(missing=["zsh"])
+        self.assertIn(f"러너 환경: {REMOTE}에 zsh 없음", row.last_note)
+        self.assertIn("본부 재검증", row.last_note)
+        self.assertNotIn(stages.BRANCH_NOT_ON_ORIGIN_NOTE, row.last_note)
+
+    def test_runner_note_that_already_names_it_is_not_doubled(self):
+        own = f"auto_merge did NOT land: {stages.BRANCH_NOT_ON_ORIGIN_NOTE}; needs review"
+        with mock.patch.object(stages, "branch_missing_on_origin") as probe:
+            row = self._dispatch_and_reply(summary=own)
+        probe.assert_not_called()
+        self.assertEqual(row.last_note, own)
+
+    def test_local_runner_result_is_not_probed(self):
+        row = self.ledger.load("retro")
+        self.assertIsNone(row)
+        # The same RESULT from the HQ's own runner: its note already says what
+        # it saw, and HQ must not spend a network call on it.
+        self.heartbeat(missing=[])
+        from todo_system.orchestrator.assignment import Assignment
+        a = Assignment(task_id="local", agent_id=DEFAULT, corr_id="C1",
+                       state=A.DISPATCHED, kind="ai-local")
+        self.ledger.save(a)
+        self.mb.send(m.Envelope(
+            to=m.ORCHESTRATOR, frm=DEFAULT, type=m.RESULT, task_id="local",
+            corr_id="C1",
+            payload={"summary": GENERIC, "review_required": True,
+                     "branch": "worker/local", "repo": str(self.origin)}))
+        with mock.patch.object(stages, "branch_missing_on_origin") as probe:
+            self.orch.collect()
+        probe.assert_not_called()
+        self.assertEqual(self.ledger.load("local").last_note, GENERIC)
 
 
 if __name__ == "__main__":

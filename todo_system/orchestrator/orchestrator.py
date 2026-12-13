@@ -1668,6 +1668,7 @@ class Orchestrator:
                     elif msg.type == m.RESULT:
                         if (msg.payload or {}).get("review_required"):
                             a.state = AWAITING_HUMAN      # PR opened, not merged —
+                            self._explain_remote_park(a, msg)
                             self._notify_review(a, msg)   # park for human approval
                         else:
                             # A proven no-op (runner tagged the payload `no_op`)
@@ -2092,6 +2093,47 @@ class Orchestrator:
         self._notify_routed(text, link,
                             event_key=f"review:{a.last_alert_kind}:{a.task_id}",
                             cooldown_s=REVIEW_RENOTIFY_COOLDOWN_S)
+
+    def _explain_remote_park(self, a: Assignment, msg: m.Envelope) -> None:
+        """Put the cause a remote runner's park note cannot see in front of it.
+
+        Three desktop-wsl parks (2026-12-12~13) all read "auto_merge did NOT land
+        (conflict/red check/perm)": one branch had never reached origin, one run
+        failed tests for want of zsh on that host. HQ can tell both apart: it
+        asks origin for the RESULT's branch (stages.branch_missing_on_origin —
+        definitely absent AND its PR not MERGED; any unknown adds nothing), and
+        it has the runner's last tool report (agent_missing_tools). Remote
+        agents only — an HQ run's own note already says what it saw. Edits
+        `last_note` (and leaves a history line) before the alert reads it;
+        never raises into collect."""
+        try:
+            agent = self.reg.get(msg.frm)
+            if not agent.is_remote:
+                return
+        except Exception:  # noqa: BLE001 - unregistered sender: nothing to add
+            return
+        try:
+            p = msg.payload or {}
+            causes: list[str] = []
+            repo, branch = str(p.get("repo") or ""), str(p.get("branch") or "")
+            note = a.last_note or ""
+            if repo and branch and stages.BRANCH_NOT_ON_ORIGIN_NOTE not in note \
+                    and stages.branch_missing_on_origin(branch, url=repo):
+                causes.append(f"{stages.BRANCH_NOT_ON_ORIGIN_NOTE}({msg.frm})")
+            missing = self.agent_missing_tools(msg.frm)
+            if missing:
+                causes.append(f"러너 환경: {msg.frm}에 {', '.join(missing)} 없음 — "
+                              "테스트 실패면 환경 탓일 수 있어 본부 재검증 필요")
+            if not causes:
+                return
+            a.last_note = (" · ".join(causes) + (f" · {note}" if note else ""))[:200]
+            a.history.append({"ts": m.now_iso(), "type": "remote-park-diagnosis",
+                              "from": "orchestrator", "causes": causes})
+            print(f"[orchestrator] {a.task_id}: remote park from {msg.frm} — "
+                  + "; ".join(causes))
+        except Exception as e:  # noqa: BLE001 - a diagnosis must never break collect
+            print(f"[orchestrator] {a.task_id}: remote park diagnosis skipped "
+                  f"({type(e).__name__}: {e})")
 
     def _persist_remote_rescope(self, run_dir: str, plan) -> None:
         """A remote runner's plan-stage park carried its split plan inline (its run
