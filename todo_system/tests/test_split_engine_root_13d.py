@@ -39,18 +39,6 @@ _CASES = {
                      "com.macp.secondbrain.orchestrator", "orchestrator_tick.sh", {}),
     "health": ("install_health_launchagent.sh", "com.macp.secondbrain.health",
                "health_report.py", {}),
-    # KAKAO_REFRESH_INSTALL=1 opts in past the default-off guard (Slack-only
-    # cutover): the installer refuses to install without it, so the real install
-    # path these tests exercise requires the opt-in.
-    "kakao_refresh": ("install_kakao_refresh_launchagent.sh",
-                      "com.macp.secondbrain.kakao-refresh", "kakao_token_refresh.sh",
-                      {"KAKAO_REFRESH_INSTALL": "1",
-                       "KAKAO_REST_API_KEY": "test-rest-key",
-                       "KAKAO_CLIENT_SECRET": "test-client-secret"}),
-    "kakao_refresh_nosecret": ("install_kakao_refresh_launchagent.sh",
-                               "com.macp.secondbrain.kakao-refresh", "kakao_token_refresh.sh",
-                               {"KAKAO_REFRESH_INSTALL": "1",
-                                "KAKAO_REST_API_KEY": "test-rest-key"}),
 }
 
 # `print` fails so the bootout branch is skipped (nothing loaded yet); every
@@ -208,65 +196,10 @@ _HEALTH = """\
 </plist>
 """
 
-_KAKAO_REFRESH = """\
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.macp.secondbrain.kakao-refresh</string>
-
-  <key>ProgramArguments</key>
-  <array>
-    <string>/bin/zsh</string>
-    <string>@VAULT@/scripts/kakao_token_refresh.sh</string>
-  </array>
-
-  <key>WorkingDirectory</key>
-  <string>@VAULT@</string>
-
-  <key>StartCalendarInterval</key>
-  <array>
-    <dict><key>Hour</key><integer>0</integer><key>Minute</key><integer>30</integer></dict>
-    <dict><key>Hour</key><integer>4</integer><key>Minute</key><integer>30</integer></dict>
-    <dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
-    <dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>30</integer></dict>
-    <dict><key>Hour</key><integer>16</integer><key>Minute</key><integer>30</integer></dict>
-    <dict><key>Hour</key><integer>20</integer><key>Minute</key><integer>30</integer></dict>
-  </array>
-
-  <key>RunAtLoad</key>
-  <true/>
-
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key>
-    <string>/opt/homebrew/bin:@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin</string>
-    <key>KAKAO_REST_API_KEY</key>
-    <string>test-rest-key</string>
-    <key>KAKAO_CLIENT_SECRET</key>
-    <string>test-client-secret</string>
-  </dict>
-
-  <key>StandardOutPath</key>
-  <string>@VAULT@/logs/kakao-refresh.out.log</string>
-
-  <key>StandardErrorPath</key>
-  <string>@VAULT@/logs/kakao-refresh.err.log</string>
-</dict>
-</plist>
-"""
-
-# Without a secret the installer still emits the (empty) entry line.
-_KAKAO_REFRESH_NOSECRET = _KAKAO_REFRESH.replace(
-    "    <key>KAKAO_CLIENT_SECRET</key>\n    <string>test-client-secret</string>", "")
-
 _EXPECTED = {
     "brief": _BRIEF,
     "orchestrator": _ORCHESTRATOR,
     "health": _HEALTH,
-    "kakao_refresh": _KAKAO_REFRESH,
-    "kakao_refresh_nosecret": _KAKAO_REFRESH_NOSECRET,
 }
 
 
@@ -374,16 +307,12 @@ def test_installed_mode_program_arguments(tmp_path, case):
     # Only ProgramArguments changes, plus MACP_VAULT_ROOT where it was missing.
     assert env == {**default["EnvironmentVariables"], "MACP_VAULT_ROOT": str(h.vault)}, env
     keys = {"PATH", "MACP_VAULT_ROOT"}
-    if case.startswith("kakao_refresh"):
-        # KAKAO_REFRESH_INSTALL is the opt-in gate, not a plist EnvironmentVariables
-        # key — only the Kakao credentials are embedded in the plist.
-        keys |= set(h.case_env) - {"KAKAO_REFRESH_INSTALL"}
     assert set(env) == keys, env
     assert {**plist, "ProgramArguments": None, "EnvironmentVariables": None} == \
         {**default, "ProgramArguments": None, "EnvironmentVariables": None}
 
 
-@pytest.mark.parametrize("case", ["brief", "orchestrator", "health", "kakao_refresh"])
+@pytest.mark.parametrize("case", ["brief", "orchestrator", "health"])
 def test_relative_engine_python_is_refused(tmp_path, case):
     h = _Harness(tmp_path, case)
 
@@ -391,21 +320,6 @@ def test_relative_engine_python_is_refused(tmp_path, case):
 
     assert r.returncode != 0, (r.stdout, r.stderr)
     assert "absolute" in r.stderr, r.stderr
-    assert not h.plist_path.exists()
-    assert not (h.home / "Library").exists()
-    assert h.calls() == [] and h.plutil_calls() == []
-
-
-def test_kakao_refresh_installer_is_default_off_without_opt_in(tmp_path):
-    """Slack-only cutover: the Kakao refresh LaunchAgent installer refuses to
-    install unless KAKAO_REFRESH_INSTALL=1. A plain run is a no-op SUCCESS (exit 0,
-    nothing written, no launchctl), so it never errors a caller — it just declines."""
-    h = _Harness(tmp_path, "kakao_refresh")
-
-    r = h.run(KAKAO_REFRESH_INSTALL="")  # override the opt-in that _CASES sets
-
-    assert r.returncode == 0, (r.stdout, r.stderr)
-    assert "기본 비활성" in r.stderr, r.stderr
     assert not h.plist_path.exists()
     assert not (h.home / "Library").exists()
     assert h.calls() == [] and h.plutil_calls() == []

@@ -58,12 +58,6 @@ CONVERTED = {
     "install_orchestrator_launchagent.sh": ("com.macp.secondbrain.orchestrator",
                                             "orchestrator_tick.sh", {}),
     "install_health_launchagent.sh": ("com.macp.secondbrain.health", "health_report.py", {}),
-    # KAKAO_REFRESH_INSTALL=1 opts in past the default-off guard (Slack-only
-    # cutover): without it the installer declines and writes no plist.
-    "install_kakao_refresh_launchagent.sh": ("com.macp.secondbrain.kakao-refresh",
-                                             "kakao_token_refresh.sh",
-                                             {"KAKAO_REFRESH_INSTALL": "1",
-                                              "KAKAO_REST_API_KEY": "test-rest-key"}),
 }
 _DECOY_EXIT = 3
 _DECOY = f"""print("DECOY engine_script from the cwd checkout")

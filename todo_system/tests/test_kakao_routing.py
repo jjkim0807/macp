@@ -196,14 +196,14 @@ def _recorder_script(tmp_path) -> tuple[Path, Path]:
 
 
 def _configure_channel(monkeypatch) -> None:
-    """Make the author-configured path active: drop a dummy Kakao token in the
+    """Make the author-configured path active: drop a dummy Slack secret in the
     KAKAO_VAULT_DIR the autouse fixture already points at, so kakao_notify's
     opt-in channel gate sees a channel and still spawns the send script."""
     import os as _os
 
     secrets = Path(_os.environ["KAKAO_VAULT_DIR"]) / ".secrets"
     secrets.mkdir(parents=True, exist_ok=True)
-    (secrets / "kakao-token.json").write_text('{"access_token": "x"}', encoding="utf-8")
+    (secrets / "notify-slack.json").write_text('{"webhooks": {}}', encoding="utf-8")
 
 
 def test_kakao_notify_without_level_reaches_the_send_script(tmp_path, monkeypatch):
@@ -215,7 +215,7 @@ def test_kakao_notify_without_level_reaches_the_send_script(tmp_path, monkeypatc
 
 
 def test_kakao_notify_no_channel_warns_once_and_noops(tmp_path, monkeypatch, capsys):
-    """Author-only opt-in: with no Slack secret and no Kakao token, two sends
+    """Author-only opt-in: with no Slack secret, two sends
     spawn nothing and warn exactly once per process, without raising."""
     script, rec = _recorder_script(tmp_path)
     monkeypatch.setattr(worker, "KAKAO_SEND_SCRIPT", script)
@@ -227,6 +227,17 @@ def test_kakao_notify_no_channel_warns_once_and_noops(tmp_path, monkeypatch, cap
     warnings = [ln for ln in capsys.readouterr().err.splitlines()
                 if "notifications disabled" in ln]
     assert len(warnings) == 1                      # warned exactly once
+
+
+def test_kakao_token_alone_is_not_a_channel(tmp_path, monkeypatch):
+    """The Kakao backend is gone: a leftover kakao-token.json must not make the
+    worker spawn sends that can only be skipped."""
+    import os as _os
+
+    secrets = Path(_os.environ["KAKAO_VAULT_DIR"]) / ".secrets"
+    secrets.mkdir(parents=True, exist_ok=True)
+    (secrets / "kakao-token.json").write_text('{"access_token": "x"}', encoding="utf-8")
+    assert worker._notify_channel_configured() is False
 
 
 def test_kakao_notify_digest_never_spawns_and_lands_in_the_queue(tmp_path, monkeypatch):

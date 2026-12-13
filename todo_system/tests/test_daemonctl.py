@@ -120,7 +120,6 @@ _LEGACY_UNITS = {
     "com.example.secondbrain.todo-sync": "macp-todo-sync",
     "com.example.secondbrain.dashboard": "macp-dashboard",
     "com.example.secondbrain.brief": "macp-brief",
-    "com.example.secondbrain.kakao-refresh": "macp-kakao-refresh",
     "com.example.secondbrain.health": "macp-health",
     "com.example.claude-auth-watch": "claude-auth-watch",
     "com.example.claude-upgrade": "claude-upgrade",
