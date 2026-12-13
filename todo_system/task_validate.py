@@ -31,6 +31,7 @@ import re
 from functools import lru_cache
 
 from . import cases as _cases
+from . import paths as _paths
 from . import recur as _recur
 from . import worker as _worker
 from .not_before import parse_not_before
@@ -419,6 +420,59 @@ def _check_status_and_dates(fm: dict, contaminated: set[str]) -> list[Issue]:
     return issues
 
 
+_TEMPLATE_FIELDS = ("outcome", "next_action", "if_then")
+
+
+@lru_cache(maxsize=8)
+def _template_defaults_in(dirs: tuple[Path, ...]) -> dict[str, frozenset[str]]:
+    found: dict[str, set[str]] = {f: set() for f in _TEMPLATE_FIELDS}
+    for d in dirs:
+        for tpl in sorted(d.glob("*.md")) if d.is_dir() else []:
+            try:
+                fm, _ = _worker.parse_frontmatter(tpl.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                continue
+            for f in _TEMPLATE_FIELDS:
+                v = fm.get(f)
+                if isinstance(v, str) and v.strip():
+                    found[f].add(v.strip())
+    return {f: frozenset(v) for f, v in found.items()}
+
+
+def _template_defaults() -> dict[str, frozenset[str]]:
+    """Default outcome/next_action/if_then text, read from the templates.
+
+    Read from the packaged vault-template and the live vault's own templates, so
+    the check follows whatever wording the templates carry.
+    """
+    dirs: list[Path] = []
+    try:
+        dirs.append(_paths.engine_root() / "vault-template" / "Todo" / "templates")
+    except Exception:
+        pass
+    try:
+        dirs.append(_paths.vault_root() / "Todo" / "templates")
+    except Exception:
+        pass
+    return _template_defaults_in(tuple(dict.fromkeys(dirs)))
+
+
+def _check_template_placeholders(fm: dict) -> list[Issue]:
+    defaults = _template_defaults()
+    issues: list[Issue] = []
+    for f in _TEMPLATE_FIELDS:
+        v = fm.get(f)
+        if isinstance(v, str) and v.strip() in defaults[f]:
+            issues.append(
+                Issue(
+                    WARN,
+                    f,
+                    "still holds the template placeholder text; fill in a real value.",
+                )
+            )
+    return issues
+
+
 def validate_frontmatter(fm: dict, body: str = "") -> list[Issue]:
     """Check the fields worker.py reads. Order: errors first, then warnings."""
     issues: list[Issue] = []
@@ -608,6 +662,7 @@ def validate_frontmatter(fm: dict, body: str = "") -> list[Issue]:
             )
         )
 
+    issues.extend(_check_template_placeholders(fm))
     issues.extend(_check_actions_dependency(fm))
     issues.extend(_check_human_time_block(fm))
     issues.extend(_check_location(fm))

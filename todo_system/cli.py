@@ -1303,8 +1303,10 @@ def cmd_validate(args: argparse.Namespace) -> int:
         findings = _task_validate.validate_dir(ITEMS_DIR, only_open=not args.all)
 
     if not findings:
-        scope = "all" if args.all else "open"
-        print(f"worker contract OK ({scope} tasks)")
+        if args.slug:
+            print(f"worker contract OK ({args.slug})")
+        else:
+            print(f"worker contract OK ({'all' if args.all else 'open'} tasks)")
         return 0
 
     errors = 0
