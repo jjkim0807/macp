@@ -1,0 +1,7 @@
+# Host tools this repo's own checks need (orchestrator.required_tools).
+# A remote runner whose heartbeat reports one of these missing is not sent
+# this repo's tasks. See docs/running.md "Heartbeats carry missing tools".
+#
+# The LaunchAgent installer smoke tests (test_installed_wheel_smoke_13d/13e)
+# assert zsh is present; without it `pytest` fails 8 tests, 7 errors (#285).
+zsh

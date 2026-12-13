@@ -399,6 +399,32 @@ minutes). The 600 s / 900 s bounds leave room for that.
 `max_parallel_gradle_builds` (off by default) still counts
 heavy runs that went to a remote.
 
+<a id="runner-tools"></a>
+**Heartbeats carry missing tools.** Every heartbeat also lists which of `git`, `gh`, `uv`,
+`zsh` and `bash` (plus anything in the runner's `MACP_RUNNER_PROBE_TOOLS`, comma- or
+space-separated) its host's `PATH` lacks, as `missing_tools`. The dispatcher keeps the
+last report in `Worker/_state/agent_slots.json`, so installing a tool shows on the next
+heartbeat without a restart. A task needs a tool when its frontmatter lists it in
+`requires_tools:` or its repo's shared clone has it in `.macp/requires_tools` (one per
+line, `#` comments). A remote missing a needed tool is skipped, for heavy tasks and
+overflow alike; the dispatcher logs `remote routing: skipping <agent> — runner lacks
+<tool>` once. A task that declares nothing is routed as before.
+
+**Why a remote run parked.** When a remote runner's RESULT parks for review, the
+dispatcher checks two things the runner's own note cannot show and puts them first in
+the ledger note (the reason on the dashboard and in `trace <slug>`):
+
+- origin has no branch for the run and no merged PR for it:
+  `브랜치가 원격에 없음 — 러너 push 실패(<agent>)` ("the branch is not on origin — the
+  runner did not push"). The runner writes the same words when its own check finds it.
+- the runner reported tools missing: `러너 환경: <agent>에 <tools> 없음 — …`
+  ("runner environment: <agent> lacks <tools>"). A test failure there may be the host's,
+  not the change's. Re-run the checks on the dispatching host before deciding.
+
+A `worker_mode: delegate` run on an external repo is pushed by the runner, which opens
+its PR and, with `auto_merge: true`, squash-merges it. The same happens for a vault
+delegate run. If git refuses the push, the run parks with git's reason in its note.
+
 #### Game mode (pause a heavy remote)
 
 A heavy remote is often someone's own desktop. When its owner wants the machine back (say,

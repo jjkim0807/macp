@@ -362,6 +362,12 @@ class RequiredToolsTest(unittest.TestCase):
         self.assertEqual(required_tools({"requires_tools": ["gh"]}, tmp), {"gh", "zsh"})
         self.assertEqual(required_tools(None, None), set())
 
+    def test_this_repo_declares_zsh(self):
+        # The engine's own suite needs zsh (#285); the tracked declaration says so.
+        root = Path(__file__).resolve().parents[3]
+        self.assertTrue((root / ".macp" / "requires_tools").is_file())
+        self.assertEqual(required_tools({}, root), {"zsh"})
+
     def test_loader_carries_requires_tools_only_when_present(self):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
