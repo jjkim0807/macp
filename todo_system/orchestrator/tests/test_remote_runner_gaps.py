@@ -261,6 +261,274 @@ class ExternalDelegatePublishTest(unittest.TestCase):
         self.assertNotIn(stages.BRANCH_NOT_ON_ORIGIN_NOTE, out.summary)
 
 
+_REAL_RUN = subprocess.run
+_REAL_PUBLISH = stages.publish_branch
+_PR_URL = "https://github.com/acme/retro/pull/77"
+
+
+class FailedExternalDelegatePushTest(_OriginFixture):
+    """An external-repo delegate run that does NOT end on the success path —
+    a stage FAIL, a stage timeout, any other exception — still gets its branch
+    onto origin, from `_execute`'s `finally`, and is never merged.
+
+    The real `StagedExecutor.execute` runs against a local bare origin with real
+    git: only `gh` is faked (it records `pr create` and answers `pr view` for a
+    PR it created), so `git ls-remote` on the bare repo is the proof."""
+
+    def setUp(self):
+        super().setUp()
+        # Start each run's branch at main: the delegate stage makes the commits.
+        _git(self.clone, "checkout", "-q", "-B", "worker/t", "main")
+        self.runs = self.tmp / "runs"
+        self.runs.mkdir()
+        self.gh_calls: list[list[str]] = []
+        self.open_prs: dict[str, str] = {}
+        self.notes: list[str] = []
+
+    # -- fakes -------------------------------------------------------------
+    def _fake_run(self, argv, *a, **kw):
+        argv = list(argv)
+        if argv and argv[0] == "git":
+            return _REAL_RUN(argv, *a, **kw)
+        if argv and argv[0] == "gh":
+            self.gh_calls.append(argv)
+            if argv[1:3] == ["pr", "create"]:
+                head = argv[argv.index("--head") + 1]
+                self.open_prs[head] = _PR_URL
+                return subprocess.CompletedProcess(argv, 0, _PR_URL + "\n", "")
+            if argv[1:3] == ["pr", "view"] and argv[3] in self.open_prs:
+                return subprocess.CompletedProcess(
+                    argv, 0, '{"url": "%s", "state": "OPEN"}' % self.open_prs[argv[3]], "")
+            return subprocess.CompletedProcess(argv, 1, "", "no pull requests found")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def _commit(self, name: str) -> None:
+        (self.clone / name).write_text(name + "\n", encoding="utf-8")
+        _git(self.clone, "add", name)
+        _git(self.clone, "commit", "-q", "-m", f"delegate: {name}")
+
+    def _run_dir(self) -> Path:
+        return max((d for d in self.runs.iterdir() if d.is_dir()), key=lambda d: d.name)
+
+    def _run(self, payload: dict, stage_effect, *, superseded: bool = False,
+             cancel_after_stage: bool = False):
+        state = {"stage_ran": False}
+
+        def fake_stage(argv, **kw):
+            state["stage_ran"] = True
+            return stage_effect(argv)
+
+        def cancel_now():
+            return cancel_after_stage and state["stage_ran"]
+
+        def superseded_exit(self_, payload, **kw):
+            if not superseded:
+                return None
+            return runner_mod.ExecOutcome(
+                True, "superseded", {runner_mod.superseded_mod.RESULT_KEY: "task closed",
+                                     "branch": kw["branch"]})
+
+        pub = mock.Mock(wraps=_REAL_PUBLISH)
+        merge = mock.Mock(return_value={"merged": True, "note": "squash-merged"})
+        msg = m.Envelope(to="desktop-wsl", type=m.TASK_ASSIGN, task_id="t",
+                         payload=payload)
+        with contextlib.ExitStack() as st:
+            for p in (
+                mock.patch.object(repos, "ensure_worktree", return_value=self.clone),
+                mock.patch.object(stages, "restore_main"),
+                mock.patch.object(stages, "install_push_guard"),
+                mock.patch.object(stages, "default_branch", return_value="main"),
+                mock.patch.object(stages, "prepare_external_branch",
+                                  return_value=subprocess.CompletedProcess([], 0, "", "")),
+                mock.patch.object(stages, "RUNS_DIR", self.runs),
+                mock.patch.object(stages, "build_stage_argv", return_value=["true"]),
+                mock.patch.object(stages, "cleanup_build_daemons", return_value={}),
+                mock.patch.object(stages, "remove_worktree"),
+                mock.patch.object(stages, "merge_landed", return_value=True),
+                mock.patch.object(stages, "no_op_run", return_value=False),
+                mock.patch.object(stages, "publish_branch", pub),
+                mock.patch.object(stages, "merge_pr", merge),
+                mock.patch.object(runner_mod.followups, "append_followups"),
+                mock.patch.object(runner_mod, "_cancel_requested_now",
+                                  side_effect=cancel_now),
+                mock.patch.object(StagedExecutor, "_superseded_exit", superseded_exit),
+                mock.patch.object(StagedExecutor, "_account_env", return_value=(None, "")),
+                mock.patch.object(StagedExecutor, "_live_sibling_hold", return_value=None),
+                mock.patch.object(StagedExecutor, "_acquire_checkout_lease",
+                                  return_value=None),
+                mock.patch.object(StagedExecutor, "_origin_repo_arg",
+                                  return_value=REPO_URL),
+                mock.patch.object(StagedExecutor, "_publish_beta", return_value=""),
+                mock.patch.object(runner_mod.disk_guard, "ensure_free_space",
+                                  return_value={}),
+                mock.patch.object(StagedExecutor, "_pipeline_for",
+                                  return_value=("delegate",)),
+                mock.patch("todo_system.worker.runner_heartbeat_start"),
+                mock.patch.object(stages, "run_stage_subprocess", side_effect=fake_stage),
+                mock.patch("subprocess.run", side_effect=self._fake_run),
+            ):
+                st.enter_context(p)
+            out = StagedExecutor().execute(msg, _agent(), progress=self.notes.append)
+        return out, pub, merge
+
+    def _on_origin(self, branch: str = "worker/t") -> str:
+        """The sha origin has for `branch`, "" when it has none."""
+        r = _REAL_RUN(["git", "ls-remote", str(self.origin), f"refs/heads/{branch}"],
+                      capture_output=True, text=True, check=True)
+        return r.stdout.split()[0] if r.stdout.strip() else ""
+
+    def _tip(self, branch: str = "worker/t") -> str:
+        return _git(self.clone, "rev-parse", branch)
+
+    def _pr_creates(self) -> list[list[str]]:
+        return [c for c in self.gh_calls if c[1:3] == ["pr", "create"]]
+
+    @staticmethod
+    def _payload(**kw) -> dict:
+        p = {"repo": REPO_URL, "worker_mode": "delegate", "auto_merge": True}
+        p.update(kw)
+        return p
+
+    # -- stage effects -------------------------------------------------------
+    def _commits_no_artifact(self, argv):
+        # A delegate that committed but never wrote delegate.md: `missing
+        # delegate.md`, the delegate lane's stage FAIL.
+        self._commit("work.txt")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def _commits_then_times_out(self, argv):
+        self._commit("work.txt")
+        raise subprocess.TimeoutExpired(cmd=argv, timeout=1, output="")
+
+    def _commits_then_crashes(self, argv):
+        self._commit("work.txt")
+        raise RuntimeError("stage blew up")
+
+    def _commits_and_succeeds(self, argv):
+        self._commit("work.txt")
+        (self._run_dir() / "delegate.md").write_text("# delegate\n", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def _commits_nothing(self, argv):
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def _assert_failed_publish(self, pub, merge):
+        self.assertEqual(self._on_origin(), self._tip())
+        pub.assert_called_once()
+        args, kw = pub.call_args
+        self.assertEqual(args[0], self.clone)
+        self.assertEqual(args[1], "worker/t")
+        self.assertEqual(kw["count_base"], "origin/main")
+        self.assertIn("런이 실패했다", kw["body"])
+        self.assertIn("자동 머지하지 않음", kw["body"])
+        merge.assert_not_called()
+        [create] = self._pr_creates()
+        self.assertIn("런이 실패했다", create[create.index("--body") + 1])
+
+    # -- the three failure shapes -------------------------------------------
+    def test_stage_fail_pushes_the_branch_and_opens_an_unmerged_pr(self):
+        out, pub, merge = self._run(self._payload(), self._commits_no_artifact)
+        self.assertFalse(out.ok)
+        self.assertIn("missing delegate.md", out.summary)   # the real failure stands
+        self._assert_failed_publish(pub, merge)
+        self.assertEqual(out.payload.get("pr_url"), _PR_URL)
+        self.assertFalse(out.payload.get("review_required"))
+
+    def test_stage_timeout_pushes_the_branch_and_opens_an_unmerged_pr(self):
+        out, pub, merge = self._run(self._payload(), self._commits_then_times_out)
+        self.assertFalse(out.ok)
+        self.assertTrue(out.payload.get("timed_out"))
+        self.assertIn("timed out", out.summary)
+        self._assert_failed_publish(pub, merge)
+
+    def test_other_exception_pushes_the_branch_and_still_propagates(self):
+        with self.assertRaisesRegex(RuntimeError, "stage blew up"):
+            self._run(self._payload(), self._commits_then_crashes)
+        self.assertEqual(self._on_origin(), self._tip())
+        [create] = self._pr_creates()
+        self.assertIn("런이 실패했다", create[create.index("--body") + 1])
+
+    def test_failed_run_is_never_merged_even_with_auto_merge(self):
+        for effect in (self._commits_no_artifact, self._commits_then_times_out):
+            with self.subTest(effect=effect.__name__):
+                _git(self.clone, "checkout", "-q", "-B", "worker/t", "main")
+                out, pub, merge = self._run(self._payload(auto_merge=True), effect)
+                self.assertFalse(out.ok)
+                merge.assert_not_called()
+
+    def test_failed_run_with_no_commits_pushes_nothing(self):
+        out, pub, merge = self._run(self._payload(), self._commits_nothing)
+        self.assertFalse(out.ok)
+        self.assertEqual(self._on_origin(), "")
+        self.assertEqual(self._pr_creates(), [])
+        merge.assert_not_called()
+
+    # -- unchanged paths -----------------------------------------------------
+    def test_success_path_publishes_once(self):
+        out, pub, merge = self._run(self._payload(), self._commits_and_succeeds)
+        self.assertTrue(out.ok, out.summary)
+        pub.assert_called_once()                        # not again from `finally`
+        self.assertNotIn("런이 실패했다", pub.call_args.kwargs["body"])
+        merge.assert_called_once()
+        self.assertEqual(self._on_origin(), self._tip())
+
+    def test_cancelled_run_publishes_nothing(self):
+        out, pub, merge = self._run(self._payload(), self._commits_no_artifact,
+                                    cancel_after_stage=True)
+        self.assertFalse(out.ok)
+        pub.assert_not_called()
+        self.assertEqual(self._on_origin(), "")
+        self.assertIn("publish: skipped — cancelled by orchestrator", self.notes)
+
+    def test_superseded_run_publishes_nothing(self):
+        self._commit("earlier.txt")         # work already on the branch
+        out, pub, merge = self._run(self._payload(), self._commits_and_succeeds,
+                                    superseded=True)
+        pub.assert_not_called()
+        merge.assert_not_called()
+        self.assertEqual(self._on_origin(), "")
+
+    def test_auto_pipeline_failure_is_not_published_by_the_runner(self):
+        out, pub, merge = self._run({"repo": REPO_URL, "auto_merge": True},
+                                    self._commits_no_artifact)
+        self.assertFalse(out.ok)
+        pub.assert_not_called()
+        self.assertEqual(self._on_origin(), "")
+
+    # -- re-dispatch of the same slug ----------------------------------------
+    def test_redispatch_fast_forwards_and_reuses_the_open_pr(self):
+        self._run(self._payload(), self._commits_no_artifact)
+        first = self._on_origin()
+        self.assertTrue(first)
+        # The retry continues origin/<branch> (prepare_external_branch), so its
+        # commit sits on top: the push fast-forwards and the open PR is reused.
+        out, pub, merge = self._run(
+            self._payload(),
+            lambda argv: (self._commit("more.txt"),
+                          subprocess.CompletedProcess(argv, 0, "", ""))[1])
+        self.assertFalse(out.ok)
+        self.assertEqual(self._on_origin(), self._tip())
+        self.assertNotEqual(self._on_origin(), first)
+        self.assertEqual(len(self._pr_creates()), 1)    # no duplicate PR
+        merge.assert_not_called()
+
+    def test_redispatch_on_a_diverged_lineage_is_refused_not_forced(self):
+        self._run(self._payload(), self._commits_no_artifact)
+        first = self._on_origin()
+        # A retry whose branch was cut fresh from main: its commit does not
+        # contain origin/<branch>, so git refuses the non-fast-forward push.
+        _git(self.clone, "checkout", "-q", "-B", "worker/t", "main")
+        out, pub, merge = self._run(
+            self._payload(),
+            lambda argv: (self._commit("other.txt"),
+                          subprocess.CompletedProcess(argv, 0, "", ""))[1])
+        self.assertFalse(out.ok)
+        self.assertEqual(self._on_origin(), first)       # untouched, never forced
+        self.assertTrue(any("rejected" in n for n in self.notes), self.notes)
+        self.assertEqual(len(self._pr_creates()), 1)
+        merge.assert_not_called()
+
+
 class ProbeToolsTest(unittest.TestCase):
     def test_reports_what_path_lacks(self):
         have = {"git", "gh", "uv", "bash"}
