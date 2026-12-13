@@ -129,10 +129,13 @@ def test_kakao_send_sh_without_vault_env_leaves_no_route_state_in_engine(tmp_pat
     engine = _engine_files(tmp_path / "engine")
 
     # Not strict: route() falls open to an immediate send, and this engine copy
-    # has no token, so the send itself is skipped (exit 0) — the point is where
-    # the routing state went, not delivery.
-    r = h.send(engine / "scripts" / "kakao_send.sh", "digest me",
-               KAKAO_LEVEL="digest", KAKAO_SEND_STRICT="0")
+    # has no Slack secret, so the send itself is skipped (exit 0) — the point is
+    # where the routing state went, not delivery.
+    try:
+        r = h.send(engine / "scripts" / "kakao_send.sh", "digest me",
+                   KAKAO_LEVEL="digest", KAKAO_SEND_STRICT="0")
+    finally:
+        h.close()
 
     assert r.returncode == 0, r.stderr
     assert "route: QUEUED" not in r.stderr

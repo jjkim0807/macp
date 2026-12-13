@@ -32,7 +32,7 @@ import pytest
 _REAL_ENGINE = Path(__file__).resolve().parents[2]
 _TICK = "orchestrator_tick.sh"
 _BRIEF = "brief.sh"
-_SEND = "kakao_send.sh"
+_SEND = "notify_send.sh"
 _NOTIFY = "notify_kakao.sh"
 _DAEMON_SCRIPTS = (_TICK, _BRIEF, _SEND, _NOTIFY)
 _UNTOUCHED_SCRIPTS = ("kakao_token_refresh.sh", "kakao_oauth_helper.sh")
@@ -374,34 +374,27 @@ def test_installed_layout_brief_without_macp_python_falls_back_to_uv(tmp_path):
                       "brief-section", "--vault-root", str(h.vault)]], uv
 
 
-# --- kakao_send.sh / notify_kakao.sh: the resolver runs under MACP_PYTHON --------
+# --- notify_send.sh / notify_kakao.sh: engine calls run under MACP_PYTHON --------
 
 
 @needs_system_python
-def test_installed_layout_kakao_send_resolver_and_router_use_macp_python(tmp_path):
+def test_installed_layout_notify_send_router_uses_macp_python(tmp_path):
     h = _Harness(tmp_path)
     engine = h.engine([_SEND], pyproject=False)
     shutil.copy2(_REAL_ENGINE / "scripts" / "kakao_route.py", engine / "scripts" / "kakao_route.py")
-    (h.vault / ".secrets").mkdir()
-    (h.vault / ".secrets" / "kakao-token.json").write_text(
-        json.dumps({"access_token": "AT-13b"}), encoding="utf-8")
 
-    r = h.run(engine / "scripts" / _SEND, macp_python=True, args=("hello",), KAKAO_LEVEL="digest")
+    r = h.run(engine / "scripts" / _SEND, macp_python=True, args=("hello",), NOTIFY_LEVEL="digest")
 
     assert r.returncode == 0, (r.stdout, r.stderr)
     py = h.calls("py")
-    assert len(py) == 2, (py, r.stderr)
-    resolver, router = py
-    assert resolver["argv"][:2] == ["-P", "-c"], resolver
-    assert resolver["argv"][-2:] == [str(engine), str(h.vault)], resolver
+    assert len(py) == 1, (py, r.stderr)
+    router = py[0]
     assert router["argv"] == ["-P", f"{engine}/scripts/kakao_route.py", "hello"], router
-    for call in py:
-        assert call["PYTHONPATH"] is None, call
-    # The fake router answers nothing, so the script delivers (fail-open) and the
-    # card link is what the fake resolver printed, not the placeholder.
+    assert router["PYTHONPATH"] is None, router
+    # The fake router answers nothing, so the script delivers (fail-open); this
+    # vault has no Slack secret, so delivery is skipped with a WARN.
     assert "route verdict unreadable" in r.stderr, r.stderr
-    template = h.sent_template()
-    assert template["link"]["web_url"] == f"https://github.com/{_FAKE_SLUG}", template
+    assert "no Slack secret" in r.stderr, r.stderr
 
 
 @needs_system_python

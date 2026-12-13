@@ -64,12 +64,14 @@ def _flock(fh) -> None:
 
 
 def default_send(text: str) -> bool:
-    """One strict kakao send. KAKAO_LEVEL/KAKAO_EVENT_KEY are stripped so the
-    digest memo itself can never be routed back into the queue it drains."""
-    env = {k: v for k, v in os.environ.items() if k not in ("KAKAO_LEVEL", "KAKAO_EVENT_KEY")}
+    """One strict send. The routing env (NOTIFY_LEVEL/NOTIFY_EVENT_KEY and their
+    old names KAKAO_LEVEL/KAKAO_EVENT_KEY) is stripped so the digest memo itself
+    can never be routed back into the queue it drains."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("NOTIFY_LEVEL", "NOTIFY_EVENT_KEY", "KAKAO_LEVEL", "KAKAO_EVENT_KEY")}
     env["KAKAO_SEND_STRICT"] = "1"
-    # Route the Slack fanout of the digest memo to its own 'digest' channel
-    # (slack_send.py reads NOTIFY_CHANNEL_KEY first). The Kakao path is untouched.
+    # Send the digest memo to its own 'digest' Slack channel (slack_send.py reads
+    # NOTIFY_CHANNEL_KEY first).
     env["NOTIFY_CHANNEL_KEY"] = "digest"
     try:
         r = subprocess.run(["bash", str(SEND_SH), text],

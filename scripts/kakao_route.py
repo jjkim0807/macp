@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Shell shim for kakao noise-tier routing — kakao_send.sh calls this ONLY when
-KAKAO_LEVEL / KAKAO_EVENT_KEY is set (the opt-in), so unrouted callers never
-enter here. A separate file on purpose: kakao_send.sh's template heredoc lives
-inside a $( ) command substitution where a lone apostrophe breaks the whole
-script, so routing logic must not be inlined there.
+"""Shell entry for noise-tier routing — notify_send.sh calls this ONLY when
+NOTIFY_LEVEL / NOTIFY_EVENT_KEY (or their old names) is set (the opt-in), so
+unrouted callers never enter here. Routing itself is
+todo_system.notify_format.route().
 
 stdin/argv:  argv[1] = the message.
-env:         KAKAO_LEVEL (immediate|digest|silent, else immediate),
-             KAKAO_EVENT_KEY (optional merge key), KAKAO_VAULT_DIR (state root).
+env:         NOTIFY_LEVEL (immediate|digest|silent, else immediate),
+             NOTIFY_EVENT_KEY (optional merge key) — each falls back to its old
+             name KAKAO_LEVEL / KAKAO_EVENT_KEY when unset; KAKAO_VAULT_DIR
+             (state root).
 stdout:      line 1 verdict SEND|QUEUED|SILENT|SUPPRESSED; for SEND the final
              message (possibly with an "외 N건" merge suffix) follows.
 exit code:   always 0 — routing is best-effort like the send script itself; any
@@ -25,8 +26,8 @@ try:
     from todo_system.notify_format import route
     verdict, final = route(
         message,
-        level=os.environ.get("KAKAO_LEVEL"),
-        event_key=os.environ.get("KAKAO_EVENT_KEY"),
+        level=os.environ.get("NOTIFY_LEVEL") or os.environ.get("KAKAO_LEVEL"),
+        event_key=os.environ.get("NOTIFY_EVENT_KEY") or os.environ.get("KAKAO_EVENT_KEY"),
     )
 except Exception:
     verdict, final = "send", message
