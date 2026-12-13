@@ -1175,6 +1175,63 @@ def rebase_conflict_park(run_dir: Path, last_stage: str) -> bool:
         art.read_text(encoding="utf-8", errors="replace"))
 
 
+# Why an expected auto-merge did not land, one fixed note per cause. The runner
+# used to write a single "auto_merge did NOT land (conflict/red check/perm)" for
+# all of them — and for a run whose checks never FINISHED (#288 on macbook,
+# 2026-12-13: the full engine pytest overran the remote's 25-minute tool cap),
+# which sent a person hunting for a conflict or a red check that did not exist.
+MERGE_BLOCKER_TIMEOUT = "timeout"
+MERGE_BLOCKER_CONFLICT = "conflict"
+MERGE_BLOCKER_RED_CHECK = "red_check"
+MERGE_BLOCKER_PERM = "perm"
+MERGE_BLOCKER_NOTES = {
+    MERGE_BLOCKER_TIMEOUT: ("검사가 시간 상한 안에 끝나지 않음 — 검증 안 돼 머지 보류"
+                            "(러너 시간 부족, 코드 결함 아님)"),
+    MERGE_BLOCKER_CONFLICT: "PR 충돌 — 기본 브랜치와 겹쳐 머지 안 됨",
+    MERGE_BLOCKER_RED_CHECK: "검사 실패 — 실패한 검사가 있어 머지 안 됨",
+    MERGE_BLOCKER_PERM: "권한 없음 — gh pr merge가 거부됨",
+}
+MERGE_BLOCKER_UNKNOWN_NOTE = "원인 미상(충돌·검사 실패·권한 중 무엇인지 기록 없음)"
+_MERGE_BLOCKER_RE = re.compile(
+    r"^merge_blocker:\s*['\"]?(timeout|conflict|red_check|perm)\b", re.I | re.M)
+
+
+def parse_merge_blocker(text: str) -> str | None:
+    """A stage artifact's `merge_blocker: timeout | conflict | red_check | perm`
+    frontmatter line (worker-report.md "merged: no requires a reason"), or None
+    when absent or not one of the four."""
+    m = _MERGE_BLOCKER_RE.search(text or "")
+    return m.group(1).lower() if m else None
+
+
+def merge_blocker(run_dir: Path, last_stage: str) -> str | None:
+    """Why the expected auto-merge did not land, as a MERGE_BLOCKER_* key, or None.
+
+    1. verify.md `overall_status: skip` → timeout. worker-verify.md's rule is that
+       a check which could not finish in the time available is `skip` naming it,
+       and the report stage merges only on `pass` — so a SKIP that reached here is
+       the "not verified in time" park, read deterministically.
+    2. The last stage's own `merge_blocker:` line (the report/quick/delegate agent
+       names the cause it saw — the exact `gh` refusal).
+    3. report.md `overall_status: ci_failed` (the `ci: actions` opt-in) → red_check.
+    Missing artifacts / no signal → None (the caller says the cause is unknown)."""
+    run_dir = Path(run_dir)
+
+    def _read(name: str) -> str:
+        p = run_dir / name
+        return p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
+
+    if parse_verify_verdict(_read(STAGE_ARTIFACT["verify"])) == "SKIP":
+        return MERGE_BLOCKER_TIMEOUT
+    last = _read(STAGE_ARTIFACT.get(last_stage, "report.md"))
+    named = parse_merge_blocker(last)
+    if named:
+        return named
+    if re.search(r"^overall_status:\s*ci_failed\b", last, re.I | re.M):
+        return MERGE_BLOCKER_RED_CHECK
+    return None
+
+
 def parse_no_op(text: str) -> bool:
     """report.md/quick.md declares `no_op: true` when the agent EXPLICITLY judged
     the task a verified no-op — nothing to change, 0 commits made. Same shape as

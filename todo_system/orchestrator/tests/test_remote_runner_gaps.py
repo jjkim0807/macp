@@ -124,9 +124,8 @@ def _agent(**kw) -> Agent:
     return Agent(**base)
 
 
-class ExternalDelegatePublishTest(unittest.TestCase):
-    """An external-repo delegate run through the real StagedExecutor: its branch
-    is published from the run checkout and merged when auto_merge is on."""
+class _ExecutorHarness(unittest.TestCase):
+    """The real StagedExecutor with stages faked to write fixed artifacts."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -140,9 +139,13 @@ class ExternalDelegatePublishTest(unittest.TestCase):
         return d
 
     def _run(self, payload: dict, *, publish: dict, landed, missing: bool = False,
-             pipeline=("delegate",), artifact=("delegate.md", "# delegate\n")):
+             pipeline=("delegate",), artifact=("delegate.md", "# delegate\n"),
+             artifacts: dict | None = None):
+        files = dict(artifacts or {artifact[0]: artifact[1]})
+
         def fake_stage(argv, **kw):
-            (self._run_dir() / artifact[0]).write_text(artifact[1], encoding="utf-8")
+            for name, text in files.items():
+                (self._run_dir() / name).write_text(text, encoding="utf-8")
             return subprocess.CompletedProcess(argv, 0, "", "")
 
         pub = mock.Mock(return_value=publish)
@@ -179,6 +182,7 @@ class ExternalDelegatePublishTest(unittest.TestCase):
                 mock.patch.object(runner_mod.disk_guard, "ensure_free_space",
                                   return_value={}),
                 mock.patch.object(StagedExecutor, "_pipeline_for", return_value=pipeline),
+                mock.patch.object(StagedExecutor, "_app_screen_check"),
                 mock.patch("todo_system.worker.runner_heartbeat_start"),
                 mock.patch.object(stages, "run_stage_subprocess", side_effect=fake_stage),
                 mock.patch("subprocess.run",
@@ -187,6 +191,11 @@ class ExternalDelegatePublishTest(unittest.TestCase):
                 st.enter_context(p)
             out = StagedExecutor().execute(msg, _agent(), progress=lambda _: None)
         return out, pub, merge
+
+
+class ExternalDelegatePublishTest(_ExecutorHarness):
+    """An external-repo delegate run through the real StagedExecutor: its branch
+    is published from the run checkout and merged when auto_merge is on."""
 
     @staticmethod
     def _payload(**kw) -> dict:
@@ -252,13 +261,81 @@ class ExternalDelegatePublishTest(unittest.TestCase):
         self.assertIn(stages.BRANCH_NOT_ON_ORIGIN_NOTE, out.summary)
         self.assertNotIn("conflict/red check/perm", out.summary)
 
-    def test_landed_gate_keeps_the_generic_note_when_the_branch_is_there(self):
+    def test_landed_gate_says_unknown_when_nothing_names_the_cause(self):
         out, _, _ = self._run(
             {"repo": REPO_URL, "auto_merge": True}, publish={}, landed=False,
             missing=False, pipeline=("report",),
             artifact=("report.md", "---\nmerged: no\n---\n"))
-        self.assertIn("conflict/red check/perm", out.summary)
+        self.assertIn(stages.MERGE_BLOCKER_UNKNOWN_NOTE, out.summary)
         self.assertNotIn(stages.BRANCH_NOT_ON_ORIGIN_NOTE, out.summary)
+        self.assertTrue(out.payload.get("review_required"))
+
+
+# #288 (macbook, 2026-12-13): the full engine pytest overran the remote's 25-minute
+# tool cap, verify could not finish (overall_status: skip), report held the merge.
+_VERIFY_SKIP = ("---\nstage: verify\noverall_status: skip\n---\n"
+                "# Verification\n- pytest -q: 25분 도구 상한 초과로 미완 — 나머지 green\n")
+_REPORT_HELD = ("---\nstage: report\noverall_status: pass\npr_url: https://gh/pr/288\n"
+                "merged: no\nworker_mode_recommendation: auto\n---\n")
+_VERIFY_PASS = "---\nstage: verify\noverall_status: pass\n---\n"
+
+
+class MergeNotLandedCauseTest(_ExecutorHarness):
+    """Each reason an expected auto-merge did not land gets its own park note
+    through the real StagedExecutor — no more one 'conflict/red check/perm'."""
+
+    def _park(self, verify: str, report: str):
+        out, _, _ = self._run(
+            {"repo": REPO_URL, "auto_merge": True}, publish={}, landed=False,
+            missing=False, pipeline=("verify", "report"),
+            artifacts={"verify.md": verify, "report.md": report})
+        self.assertTrue(out.payload.get("review_required"))      # parked, not closed
+        self.assertNotIn("conflict/red check/perm", out.summary)
+        return out.summary
+
+    def test_verify_timed_out_is_a_runner_time_shortage(self):
+        s = self._park(_VERIFY_SKIP, _REPORT_HELD)
+        self.assertIn(stages.MERGE_BLOCKER_NOTES["timeout"], s)
+        self.assertIn("시간", s)
+
+    def test_each_cause_reads_differently(self):
+        notes = {}
+        for cause in ("conflict", "red_check", "perm", "timeout"):
+            with self.subTest(cause=cause):
+                self.runs = self.tmp / f"runs-{cause}"
+                self.runs.mkdir()
+                s = self._park(_VERIFY_PASS,
+                               _REPORT_HELD + f"merge_blocker: {cause}\n")
+                self.assertIn(stages.MERGE_BLOCKER_NOTES[cause], s)
+                notes[cause] = s
+        self.assertEqual(len(set(notes.values())), 4, notes)
+
+    def test_ci_failed_report_is_a_red_check(self):
+        s = self._park(_VERIFY_PASS, _REPORT_HELD.replace(
+            "overall_status: pass", "overall_status: ci_failed"))
+        self.assertIn(stages.MERGE_BLOCKER_NOTES["red_check"], s)
+
+    def test_deliberate_hold_still_wins(self):
+        out, _, _ = self._run(
+            {"repo": REPO_URL, "auto_merge": True}, publish={}, landed=False,
+            missing=False, pipeline=("verify", "report"),
+            artifacts={"verify.md": _VERIFY_SKIP,
+                       "report.md": _REPORT_HELD.replace("recommendation: auto",
+                                                         "recommendation: review")})
+        self.assertIn("merge withheld for human review", out.summary)
+
+
+class MergeBlockerParseTest(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual(stages.parse_merge_blocker("---\nmerge_blocker: perm\n---\n"), "perm")
+        self.assertEqual(stages.parse_merge_blocker('merge_blocker: "Red_Check"\n'),
+                         "red_check")
+        self.assertIsNone(stages.parse_merge_blocker("merge_blocker: something\n"))
+        self.assertIsNone(stages.parse_merge_blocker("the merge_blocker: perm in prose"))
+        self.assertIsNone(stages.parse_merge_blocker(""))
+
+    def test_missing_run_dir_is_unknown(self):
+        self.assertIsNone(stages.merge_blocker(Path("/nonexistent/run"), "report"))
 
 
 _REAL_RUN = subprocess.run
@@ -750,6 +827,18 @@ class RemoteResultParkNoteTest(_OrchBase):
         self.assertIn(f"러너 환경: {REMOTE}에 zsh 없음", row.last_note)
         self.assertIn("본부 재검증", row.last_note)
         self.assertNotIn(stages.BRANCH_NOT_ON_ORIGIN_NOTE, row.last_note)
+
+    def test_timeout_park_reaches_last_note_by_its_own_words(self):
+        # #288's shape from a remote runner: the ledger note says the checks ran
+        # out of time, not "conflict/red check/perm".
+        self._push_branch("worker/retro")
+        timeout = ("staged pipeline complete (2 stages) — auto_merge did NOT land: "
+                   f"{stages.MERGE_BLOCKER_NOTES['timeout']}; needs review")
+        row = self._dispatch_and_reply(summary=timeout)
+        self.assertEqual(row.state, A.AWAITING_HUMAN)
+        self.assertEqual(row.last_note, timeout[:200])
+        self.assertIn("시간 상한", row.last_note)
+        self.assertNotIn("conflict/red check/perm", row.last_note)
 
     def test_runner_note_that_already_names_it_is_not_doubled(self):
         own = f"auto_merge did NOT land: {stages.BRANCH_NOT_ON_ORIGIN_NOTE}; needs review"

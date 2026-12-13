@@ -127,6 +127,18 @@ frontmatter (the runner reads the first match, so write only the one that applie
                                          # out-of-repo step (never a reversible
                                          # choice — see "Choices" above).
 
+With `auto`, also name what broke in one more frontmatter line, so the park note
+says it instead of a guess:
+
+    merge_blocker: conflict    # gh pr merge: CONFLICTING / not mergeable
+    merge_blocker: red_check   # a check ran and failed
+    merge_blocker: perm        # gh refused for permission / authentication
+    merge_blocker: timeout     # a required check could not finish in the time available
+
+The runner turns each into its own fixed note. A verify.md `overall_status: skip`
+already reads as `timeout` without the line. Leave the line out when none of the
+four fits; the note then says the cause is unknown.
+
 `review` makes the runner report a deliberate hold instead of a failure, and stops
 it burning a retry on something that is not broken. Explain the reason in
 "사람이 검토해야 할 부분" (needs human review) either way — the field routes the alert, the

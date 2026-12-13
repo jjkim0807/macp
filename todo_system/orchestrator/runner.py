@@ -2140,7 +2140,13 @@ class StagedExecutor(ClaudeCodeExecutor):
                             merge_note = (" — auto_merge did NOT land: "
                                           f"{stages.BRANCH_NOT_ON_ORIGIN_NOTE}; needs review")
                         else:
-                            merge_note = " — auto_merge did NOT land (conflict/red check/perm); needs review"
+                            # One note per cause (stages.merge_blocker): a run
+                            # whose checks never finished in time is not a
+                            # conflict, a red check or a permission problem.
+                            cause = stages.merge_blocker(run_dir, last_stage)
+                            why = stages.MERGE_BLOCKER_NOTES.get(
+                                cause or "", stages.MERGE_BLOCKER_UNKNOWN_NOTE)
+                            merge_note = f" — auto_merge did NOT land: {why}; needs review"
                 else:
                     # Merge confirmed — the deterministic, non-LLM "it landed" event
                     # an app-repo Firebase beta follows. Regression-safe: a no-op
