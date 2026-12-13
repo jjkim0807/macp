@@ -183,7 +183,7 @@ def render_context(starved_list: list[dict]) -> str:
         "- 가드레일은 그대로다: `max_new_tasks_per_invocation`이 전체 상한이고 굶은 프로젝트가 "
         "먼저 채운다(넘치는 것은 다음 틱), `blocked_patterns`와 `required_fields`도 그대로 지킨다.",
         "- 생성이 정말 불가능하면 `verdict: error tasks=0 reason=\"keep-alive <접두사>: <사유>\"`로 "
-        "답하고 `notifications.kakao_on_error` 경로로 알린다.",
+        "답하고 `notifications.notify_on_error`(없으면 `kakao_on_error`) 경로로 알린다.",
         "",
     ]
     return "\n".join(lines)

@@ -331,7 +331,7 @@ line per starved project. When that block is present:
    and `blocked_patterns`, `required_fields` and dedup are enforced as usual.
 5. If a task genuinely cannot be created for a listed project, answer
    `verdict: error tasks=0 reason="keep-alive <prefix>: <why>"` and send the
-   `notifications.kakao_on_error` notification (subject to the repeated-error
+   `notifications.notify_on_error` notification (subject to the repeated-error
    de-duplication below).
 
 Project names come only from the vault policy; never assume which projects are listed.
@@ -512,22 +512,25 @@ tasks_created: <N>
 
 ### Notification (conditional)
 
-`scripts/kakao_send.sh` is the engine's notification entry point: it routes to whichever
-channel the host configured (Slack, KakaoTalk) and is a harmless no-op when none is.
-Check `Worker/planner_policy.yaml` → `notifications` (the key names are historical):
+`scripts/notify_send.sh` is the engine's notification entry point: it sends to the host's
+Slack channel and is a harmless no-op (one warning line) when no Slack secret is configured.
+Check `Worker/planner_policy.yaml` → `notifications`. Each switch is read under its
+`notify_on_*` name first; when that key is absent, read the old `kakao_on_*` key of the
+same suffix (`notify_on_error` → `kakao_on_error`, and so on). The old names are still
+honoured until the shim-removal task deletes them.
 
-- **`kakao_on_tasks_created: true`** → If `verdict: tasks_created`, run:
+- **`notify_on_tasks_created: true`** → If `verdict: tasks_created`, run:
   ```bash
-  KAKAO_LEVEL=digest KAKAO_EVENT_KEY=planner-loaded scripts/kakao_send.sh "[Planner] <N> task(s) queued: <slugs>"
+  NOTIFY_LEVEL=digest NOTIFY_EVENT_KEY=planner-loaded scripts/notify_send.sh "[Planner] <N> task(s) queued: <slugs>"
   ```
   (write the message in the vault's language)
 
-- **`kakao_on_error: true`** → If `verdict: error`, run:
+- **`notify_on_error: true`** → If `verdict: error`, run:
   ```bash
-  scripts/kakao_send.sh "[Planner Error] <brief reason>"
+  scripts/notify_send.sh "[Planner Error] <brief reason>"
   ```
 
-- **`kakao_on_exhausted: false`** → Do NOT send notification for exhausted verdicts (noise reduction)
+- **`notify_on_exhausted: false`** → Do NOT send notification for exhausted verdicts (noise reduction)
 
 **Note**: the script handles failures gracefully (non-fatal). If it fails, continue with the rest of the planner flow.
 
@@ -588,7 +591,7 @@ verdict: error tasks=0 reason="<specific error: e.g., 'cannot read planner_state
     "last_run": "<timestamp>"
   }
   ```
-- Send the error notification (if `kakao_on_error: true`)
+- Send the error notification (if `notify_on_error: true`)
 - Create an episode with error details only if the error is new (see "Repeated-error de-duplication")
 - Exit to idle state (do not retry)
 
@@ -611,7 +614,7 @@ verdict: error tasks=0 reason="unexpected error: <brief description>"
 ```
 
 - Record `last_error` in `planner_state.json`
-- Send the error notification (if `kakao_on_error: true`)
+- Send the error notification (if `notify_on_error: true`)
 - Create an episode with error details only if the error is new (see "Repeated-error de-duplication")
 - Exit without retrying
 

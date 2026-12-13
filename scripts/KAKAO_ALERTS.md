@@ -1,4 +1,7 @@
-# KAKAO_ALERTS — 카톡 알림 발신처 전수 표와 노이즈 등급
+# KAKAO_ALERTS — 알림(Slack) 발신처 전수 표와 노이즈 등급
+
+> 카카오톡 백엔드는 삭제됐다(2026-12). 알림은 Slack으로만 간다. 파일 이름·`kakao_*` 상태 파일 이름은
+> 역사적 이름이고, 새 진입점·env 이름은 `scripts/NOTIFICATIONS.md` 「Names」 표를 본다.
 
 > 판정 기준은 하나: **이 알림을 받은 사람이 지금(수 시간 안에) 뭔가를 해야 하는가.**
 > 애매하면 즉시 — 알림을 잃는 비용이 피로보다 크다. (태스크
@@ -8,26 +11,26 @@
 
 | 등급 | 의미 | 전달 |
 |---|---|---|
-| **즉시 (immediate)** | 사람이 지금 행동해야 하거나 돈·보안·데이터 유실이 걸림 | 개별 카톡, 기존과 동일. 같은 사건 키는 10분 창 안에서 1건으로 합침("외 N건") |
+| **즉시 (immediate)** | 사람이 지금 행동해야 하거나 돈·보안·데이터 유실이 걸림 | 개별 Slack 메시지. 같은 사건 키는 10분 창 안에서 1건으로 합침("외 N건") |
 | **요약 (digest)** | 알아두면 좋지만 할 일 없음 (FYI) | 개별 발송 0회. `logs/kakao_digest.jsonl`에 적재 → 하루 1회(08:35) `scripts/kakao_digest_send.py`가 한 통으로 발송. 유실 금지: 발송 성공 시에만 큐를 비우고 `logs/kakao_digest.sent.jsonl`로 이관 |
 | **무음 (silent)** | 기대된 동작이거나 이미 자가 회복됨 | 발송 0회, `logs/kakao_route.log`에만 기록 |
 
 ## 옵트인 사용법 (하위호환: 등급을 안 주면 전부 즉시)
 
-- **셸**: `KAKAO_LEVEL=digest|silent scripts/kakao_send.sh "<msg>"` — env가 없으면 코드 경로
-  무변경(기존 호출 전부 즉시). `KAKAO_EVENT_KEY=<종류:대상>`를 주면 즉시 등급의 중복 합치기 적용.
+- **셸**: `NOTIFY_LEVEL=digest|silent scripts/notify_send.sh "<msg>"` — env가 없으면 즉시.
+  `NOTIFY_EVENT_KEY=<종류:대상>`를 주면 즉시 등급의 중복 합치기 적용. 옛 이름
+  `KAKAO_LEVEL`·`KAKAO_EVENT_KEY`·`scripts/kakao_send.sh`는 심으로 그대로 동작한다(새 이름이 없을 때만 읽음,
+  다음 정리 태스크에서 삭제).
 - **python (macp 내부)**: `worker.kakao_notify(msg, level=..., event_key=...)`,
   `human.kakao_notifier(text, level=..., event_key=...)` — keyword-only, 기본값 None=즉시.
   orchestrator 알림은 `Orchestrator._notify_routed()` 단일 관문을 지난다.
-- 라우팅 코어는 `todo_system/kakao_format.route()` (stdlib-only leaf, launchd
+- 라우팅 코어는 `todo_system/notify_format.route()` (옛 이름 `kakao_format`은 같은 모듈의 별칭 심; stdlib-only leaf, launchd
   `/usr/bin/python3` 안전). 상태 파일: `logs/kakao_digest.jsonl`(큐),
   `logs/kakao_dedup.json`(사건 키 창), `logs/kakao_route.log`(무음·억제 기록) — 전부 비추적.
 - **요약 타이머 활성화(배포 1줄)**: `python3 scripts/systemd/gen_units.py --enable --only macp-kakao-digest`
-- **채널(백엔드)**: `kakao_send.sh`는 채널 무관 디스패처다. **Slack 단독 전환 완료**: `NOTIFY_BACKENDS`
-  미설정이면 `.secrets/notify-slack.json`이 있을 때 **Slack 단독**(카톡 HTTP 0회), 시크릿이 없으면
-  **카톡 폴백**(알림 유실 금지)이다. 카톡으로 되돌리려면 `NOTIFY_BACKENDS=kakao`, 병행은 `=kakao,slack`.
-  라우팅(등급 판정)은 팬아웃 **앞에서 1회**만 돌아 digest/silent/억제는 어느 백엔드로도 안 나간다.
-  설정·채널 키(`default`/`kis`/`digest`)·Free 한계·롤백은 `scripts/KAKAO_SETUP.md` §8.
+- **채널**: Slack 하나다. `.secrets/notify-slack.json`이 없으면 `notify_send.sh`는 WARN 한 줄 후 exit 0
+  (`KAKAO_SEND_STRICT=1`이면 1). 라우팅(등급 판정)은 발송 **앞에서 1회**만 돌아 digest/silent/억제는
+  나가지 않는다. 시크릿 형식·채널 키(`default`/`kis`/`digest`)는 `scripts/NOTIFICATIONS.md` §1.
 
 ## 발신처 전수 표 — macp 코드
 
@@ -76,7 +79,7 @@
 | ai-stock-trading — 실계좌(`KIS_ENV=real`) 알림 전부 | 주문/에러/동기화 무엇이든 | **즉시** | 실계좌는 돈 — 등급 하향 금지 |
 | mailroom tick (`KAKAO_PROFILE=mailroom`) | 📬 새 로그인 감지 | 즉시 + 같은 사건 합치기 | 보안 알림. 단 같은 발신자·같은 종류·짧은 창의 다계정 중복(2026-09-15 Windows 로그인 1건이 3계정 3통)은 1건으로 |
 | mailroom tick | 📮 일일 요약 | 요약(현행 유지 가능) | 이미 일 1회 요약 — macp digest에 실어도, 자체 발송 유지해도 무방 |
-| kakao_send.sh 프로필 토큰 없음 WARN | `WARN profile 'mailroom' token missing` | 무음(로그 전용, 현행 그대로) | 이미 발송이 아니라 로그 — 변경 없음 |
+| ~~kakao_send.sh 프로필 토큰 없음 WARN~~ | — | — | 카카오 백엔드와 함께 삭제(2026-12). 지금은 프로필이 Slack 채널 키이고, 맵에 없으면 `default` 채널로 간다 |
 
 ## 재생 결과 (2026-09-11 00:00 ~ 09-16 23:59, `logs/kakao_send.out.log`)
 

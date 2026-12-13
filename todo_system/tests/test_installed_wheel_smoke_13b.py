@@ -59,8 +59,9 @@ _SCRUB = (
 _REPO_SLUG = "acme/smoke-13b"
 _BRANCH = '[[ ! -f "$ENGINE_DIR/pyproject.toml" && -n "${MACP_PYTHON:-}" ]]'
 _DAEMON_SCRIPTS = ("orchestrator_tick.sh", "brief.sh",
-                   "notify_send.sh", "notify_kakao.sh")
-_SHIMS = ("kakao_send.sh",)
+                   "notify_send.sh", "notify_brief.sh")
+# old name -> the body it execs
+_SHIMS = {"kakao_send.sh": "notify_send.sh", "notify_kakao.sh": "notify_brief.sh"}
 _SAMPLE_TASK = """---
 tags:
   - todo
@@ -221,9 +222,9 @@ def test_wheel_scripts_carry_the_installed_branch(site_engine):
     for name in _DAEMON_SCRIPTS:
         text = (site_engine / "scripts" / name).read_text(encoding="utf-8")
         assert text.count(_BRANCH) == 1, name
-    for name in _SHIMS:
+    for name, body in _SHIMS.items():
         text = (site_engine / "scripts" / name).read_text(encoding="utf-8")
-        assert "notify_send.sh" in text and "MACP_PYTHON" not in text, name
+        assert body in text and "MACP_PYTHON" not in text, name
 
 
 # --- positive control: the shim runs the shipped body from site-packages ----------
