@@ -16,18 +16,24 @@ cases feed a fake remote runner's HEARTBEAT / RESULT through `collect()` and
 from __future__ import annotations
 
 import contextlib
-import subprocess
+import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from todo_system.orchestrator import message as m
-from todo_system.orchestrator import repos, stages
+from todo_system.orchestrator import repos, stages, tasks
 from todo_system.orchestrator import runner as runner_mod
-from todo_system.orchestrator.registry import Agent
-from todo_system.orchestrator.runner import StagedExecutor
+from todo_system.orchestrator.assignment import Ledger
+from todo_system.orchestrator.mailbox import FileMailbox
+from todo_system.orchestrator.orchestrator import Orchestrator, Task, required_tools
+from todo_system.orchestrator.registry import Agent, Registry
+from todo_system.orchestrator.runner import Runner, StagedExecutor
+from todo_system.orchestrator.tests.test_heavy_routing import _tick
+from todo_system.tests.test_orchestrator_tasks import _make_db, _row
 
 REPO_URL = "https://example.invalid/acme/retro.git"
 
@@ -252,6 +258,154 @@ class ExternalDelegatePublishTest(unittest.TestCase):
             artifact=("report.md", "---\nmerged: no\n---\n"))
         self.assertIn("conflict/red check/perm", out.summary)
         self.assertNotIn(stages.BRANCH_NOT_ON_ORIGIN_NOTE, out.summary)
+
+
+class ProbeToolsTest(unittest.TestCase):
+    def test_reports_what_path_lacks(self):
+        have = {"git", "gh", "uv", "bash"}
+        out = runner_mod.probe_tools(which=lambda t: f"/usr/bin/{t}" if t in have else None)
+        self.assertEqual(out["missing"], ["zsh"])
+        self.assertIn("zsh", out["probed"])
+
+    def test_env_adds_tools_to_probe(self):
+        with mock.patch.dict(os.environ, {runner_mod.PROBE_TOOLS_ENV: "adb, node"}):
+            out = runner_mod.probe_tools(which=lambda t: None if t == "adb" else "/x")
+        self.assertEqual(out["missing"], ["adb"])
+        self.assertIn("node", out["probed"])
+
+    def test_a_broken_probe_reports_nothing_missing(self):
+        def boom(_):
+            raise RuntimeError("no PATH")
+        self.assertEqual(runner_mod.probe_tools(which=boom),
+                         {"probed": [], "missing": []})
+
+
+REMOTE = "desktop-wsl"
+DEFAULT = "worker-default"
+
+
+class _OrchBase(unittest.TestCase):
+    """A real Orchestrator + FileMailbox + Ledger, a `"*"` local default and a
+    `general`+`heavy` remote, and a shared clone root for the repo."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.uri = f"file://{self.tmp / 'agents'}"
+        self.mb = FileMailbox(self.tmp / "agents")
+        self.ledger = Ledger(self.tmp / "assignments")
+        self.reg = Registry([
+            Agent(id=DEFAULT, kind="ai-local", projects=["*"], mailbox=self.uri),
+            Agent(id=REMOTE, kind="ai-remote", projects=[],
+                  capabilities=["heavy", "general"], concurrency=1, mailbox=self.uri),
+        ])
+        self.notes: list[str] = []
+        self.orch = Orchestrator(self.mb, self.reg, self.ledger,
+                                 notify=lambda *a, **k: self.notes.append(a[0] if a else ""),
+                                 default_uri=self.uri)
+        self.clone = self.tmp / "clone"
+        self.clone.mkdir()
+        (self.clone / "gradlew").write_text("#!/bin/sh\n", encoding="utf-8")  # → heavy
+        p = mock.patch.object(repos, "local_path", return_value=self.clone)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def heartbeat(self, missing=None, **extra):
+        """What a remote Runner's `_announce` sends, through the real mailbox."""
+        payload = {"mode": "live-staged", "status": "idle",
+                   "capabilities": ["heavy", "general"],
+                   "slots": {"max": 1, "used": 0}, **extra}
+        if missing is not None:
+            payload["missing_tools"] = list(missing)
+            payload["probed_tools"] = list(runner_mod.RUNNER_PROBE_TOOLS)
+        self.mb.send(m.Envelope(to=m.ORCHESTRATOR, frm=REMOTE, type=m.HEARTBEAT,
+                                payload=payload))
+        self.orch.collect()
+
+    def task(self, slug="app-build", **extra) -> Task:
+        return Task(slug, {"summary": slug, "branch": f"worker/{slug}",
+                           "repo": REPO_URL, **extra})
+
+
+class RunnerHeartbeatReachesStateTest(_OrchBase):
+    def test_real_runner_announce_lands_in_agent_slots(self):
+        r = Runner(self.mb, self.reg.get(REMOTE), mock.Mock(mode="live-staged"),
+                   log=lambda *_: None)
+        with mock.patch.object(runner_mod, "probe_tools",
+                               return_value={"probed": ["git", "zsh"], "missing": ["zsh"]}):
+            self.assertTrue(r._announce(1))
+        self.orch.collect()
+        rec = self.orch.agent_slots()[REMOTE]
+        self.assertEqual(rec["missing_tools"], ["zsh"])
+        self.assertEqual(rec["probed_tools"], ["git", "zsh"])
+        self.assertEqual(self.orch.agent_missing_tools(REMOTE), ["zsh"])
+
+    def test_heartbeat_without_tools_keeps_the_last_report(self):
+        self.heartbeat(missing=["zsh"])
+        self.heartbeat()                    # an older-code beat: no tool keys
+        self.assertEqual(self.orch.agent_missing_tools(REMOTE), ["zsh"])
+        self.heartbeat(missing=[])          # zsh installed → cleared
+        self.assertEqual(self.orch.agent_missing_tools(REMOTE), [])
+
+
+class RequiredToolsTest(unittest.TestCase):
+    def test_payload_and_repo_file(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        self.assertEqual(required_tools({"requires_tools": ["gh"]}, None), {"gh"})
+        self.assertEqual(required_tools({"requires_tools": "gh, adb"}, tmp), {"gh", "adb"})
+        (tmp / ".macp").mkdir()
+        (tmp / ".macp" / "requires_tools").write_text(
+            "# the LaunchAgent installer smoke tests\nzsh\n\n", encoding="utf-8")
+        self.assertEqual(required_tools({}, tmp), {"zsh"})
+        self.assertEqual(required_tools({"requires_tools": ["gh"]}, tmp), {"gh", "zsh"})
+        self.assertEqual(required_tools(None, None), set())
+
+    def test_loader_carries_requires_tools_only_when_present(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+
+        def md(name, fm):
+            p = tmp / f"{name}.md"
+            p.write_text(f"---\nstatus: open\nworker_mode: auto\n{fm}---\n# {name}\n",
+                         encoding="utf-8")
+            return str(p)
+
+        rows = [_row("lst", md("lst", "requires_tools:\n  - zsh\n  - gh\n")),
+                _row("str", md("str", 'requires_tools: "zsh, gh"\n')),
+                _row("none", md("none", ""))]
+        got = {t.slug: t.payload for t in tasks.load_dispatchable(_make_db(tmp, rows))}
+        self.assertEqual(got["lst"]["requires_tools"], ["zsh", "gh"])
+        self.assertEqual(got["str"]["requires_tools"], ["zsh", "gh"])
+        self.assertNotIn("requires_tools", got["none"])
+
+
+class DispatchSkipsRunnerLackingToolsTest(_OrchBase):
+    """Through the real tick: a heavy task that needs zsh does not go to the
+    runner that reported zsh missing — and does go once it reports it present."""
+
+    def _dispatched_to(self, task: Task) -> str:
+        _tick(self.orch, [task])
+        return self.ledger.load(task.slug).agent_id
+
+    def test_task_needing_a_missing_tool_stays_home(self):
+        self.heartbeat(missing=["zsh"])
+        self.assertEqual(self._dispatched_to(self.task(requires_tools=["zsh"])), DEFAULT)
+        self.assertEqual(self.mb.receive(REMOTE), [])
+
+    def test_repo_declaration_counts_too(self):
+        (self.clone / ".macp").mkdir()
+        (self.clone / ".macp" / "requires_tools").write_text("zsh\n", encoding="utf-8")
+        self.heartbeat(missing=["zsh"])
+        self.assertEqual(self._dispatched_to(self.task()), DEFAULT)
+
+    def test_control_runner_with_the_tool_gets_the_task(self):
+        self.heartbeat(missing=[])
+        self.assertEqual(self._dispatched_to(self.task(requires_tools=["zsh"])), REMOTE)
+
+    def test_control_task_not_needing_it_still_goes_remote(self):
+        self.heartbeat(missing=["zsh"])
+        self.assertEqual(self._dispatched_to(self.task()), REMOTE)
 
 
 if __name__ == "__main__":

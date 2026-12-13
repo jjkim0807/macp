@@ -2415,6 +2415,39 @@ BUSY_HEARTBEAT_S = 300.0
 # orchestrator reads them once per tick (minutes), so a minute loses nothing.
 ANNOUNCE_MIN_GAP_S = 60.0
 
+# Tools a runner checks for on every HEARTBEAT and reports as `missing_tools`.
+# The engine's own suite needs zsh (the LaunchAgent installer smoke tests), the
+# pipeline needs git/gh/uv, and the stages shell out to bash. A runner without
+# one of them fails a task's tests for a reason the task did not cause (#285:
+# desktop-wsl had no zsh — 8 failed, 7 errors, merge held). The orchestrator
+# keeps the report (agent_slots.json) and skips that runner for a task that
+# declares the tool (`requires_tools:` or the repo's `.macp/requires_tools`).
+RUNNER_PROBE_TOOLS = ("git", "gh", "uv", "zsh", "bash")
+# Extra tools to probe on this host, comma- or space-separated.
+PROBE_TOOLS_ENV = "MACP_RUNNER_PROBE_TOOLS"
+
+
+def probe_tools(which: Callable[[str], str | None] | None = None) -> dict:
+    """`{"probed": [...], "missing": [...]}` — which of RUNNER_PROBE_TOOLS (plus
+    $MACP_RUNNER_PROBE_TOOLS) this host's PATH lacks. A PATH lookup per tool
+    (shutil.which), cheap enough for every heartbeat, so installing a tool shows
+    up on the next one without a restart. Never raises: a failed probe reports
+    nothing missing, which leaves routing as it was."""
+    import shutil
+    which = which or shutil.which
+    try:
+        extra = os.environ.get(PROBE_TOOLS_ENV, "").replace(",", " ").split()
+        probed = list(dict.fromkeys([*RUNNER_PROBE_TOOLS, *extra]))
+        return {"probed": probed, "missing": [t for t in probed if not which(t)]}
+    except Exception:       # noqa: BLE001 — liveness must not depend on a probe
+        return {"probed": [], "missing": []}
+
+
+def _tool_fields() -> dict:
+    """The HEARTBEAT keys `probe_tools` contributes."""
+    t = probe_tools()
+    return {"probed_tools": t["probed"], "missing_tools": t["missing"]}
+
 
 def _cancel_requested_now() -> bool:
     """True when the orchestrator has cancelled the run on this thread (it was
@@ -3012,7 +3045,8 @@ class Runner:
                                                      "mode", ""),
                                      "status": "busy",
                                      "capabilities": list(self.agent.capabilities),
-                                     "slots": self._slots(self._slots_max)}))
+                                     "slots": self._slots(self._slots_max),
+                                     **_tool_fields()}))
                 except Exception as e:  # noqa: BLE001 - liveness must not kill a run
                     log = getattr(self, "log", None)
                     if log is not None:
@@ -3215,7 +3249,8 @@ class Runner:
                     payload={"mode": self.executor.mode,
                              "status": "busy" if slots["used"] else "idle",
                              "capabilities": list(self.agent.capabilities),
-                             "slots": slots}))
+                             "slots": slots,
+                             **_tool_fields()}))
             self._announced = (slots, now)
             return True
         except Exception as e:

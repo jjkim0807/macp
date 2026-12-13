@@ -214,6 +214,16 @@ def load_dispatchable(db_path: str | Path = DEFAULT_DB,
         # a `general` remote idles. Only when true (byte-identical otherwise).
         if _fm_bool(fm.get("local_only")) is True:
             payload["local_only"] = True
+        # Routing input (orchestrator.required_tools): host tools the run needs
+        # (`requires_tools: [zsh]` or "zsh, gh"). A remote runner that reported
+        # one missing is not picked. Only when present (byte-identical otherwise).
+        raw_tools = fm.get("requires_tools")
+        if isinstance(raw_tools, str):
+            raw_tools = raw_tools.replace(",", " ").split()
+        if isinstance(raw_tools, list):
+            req = [str(t).strip() for t in raw_tools if str(t).strip()]
+            if req:
+                payload["requires_tools"] = req
         if repos.task_bypass_guard_from_fm(fm):
             payload["bypass_guard"] = True   # run despite a cost hold; see tick()
         tools = repos.task_allowed_tools_from_fm(fm)
