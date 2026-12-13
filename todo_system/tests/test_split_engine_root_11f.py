@@ -5,7 +5,7 @@ Notes/macp-public-split-inventory.md §11, leaf 11f (follow-up to 11e).
 brief.sh used one anchor for both code and data: VAULT_DIR = MAESTRO_VAULT_DIR
 or the parent of the script directory. In a split install (engine checkout !=
 vault) the prompt (.claude/commands/brief.md), export_db_snapshot.py,
-notify_kakao.sh and the `uv run python -m todo_system...` calls were looked up
+notify_brief.sh and the `uv run python -m todo_system...` calls were looked up
 in the vault, which has none of them; with MACP_VAULT_ROOT alone the data went
 into the engine instead. brief.sh now has two anchors: ENGINE_DIR (script
 parent) for code, and VAULT_DIR = MAESTRO_VAULT_DIR > MACP_VAULT_ROOT >
@@ -14,7 +14,7 @@ children (which run with the engine as cwd) find the same vault. The combined
 layout leaves the env untouched.
 
 Every case runs a *copy* of brief.sh under tmp_path with a fake claude, a fake
-uv and a stub notify_kakao.sh, never the real CLIs.
+uv and a stub notify_brief.sh, never the real CLIs.
 """
 from __future__ import annotations
 
@@ -77,8 +77,8 @@ def _engine(root: Path) -> Path:
     scripts.mkdir(parents=True)
     shutil.copy2(_REAL_ENGINE / "scripts" / "brief.sh", scripts / "brief.sh")
     (scripts / "export_db_snapshot.py").write_text("# marker, never executed\n", encoding="utf-8")
-    (scripts / "notify_kakao.sh").write_text(_STUB_NOTIFY, encoding="utf-8")
-    (scripts / "notify_kakao.sh").chmod(0o755)
+    (scripts / "notify_brief.sh").write_text(_STUB_NOTIFY, encoding="utf-8")
+    (scripts / "notify_brief.sh").chmod(0o755)
     commands = root / ".claude" / "commands"
     commands.mkdir(parents=True)
     (commands / "brief.md").write_text(
@@ -91,7 +91,7 @@ def _vault(root: Path, *, token: bool = True) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     if token:
         (root / ".secrets").mkdir()
-        (root / ".secrets" / "kakao-token.json").write_text("{}", encoding="utf-8")
+        (root / ".secrets" / "notify-slack.json").write_text("{}", encoding="utf-8")
     return root
 
 
@@ -173,7 +173,7 @@ def _assert_split(h: _Harness, r, engine: Path, vault: Path) -> None:
 
     notify = h.calls("notify")
     assert len(notify) == 1, notify
-    assert notify[0]["script"] == f"{engine}/scripts/notify_kakao.sh"
+    assert notify[0]["script"] == f"{engine}/scripts/notify_brief.sh"
     assert notify[0]["MACP_VAULT_ROOT"] == str(vault)
 
     assert (vault / "logs" / "brief.out.log").is_file()
@@ -218,7 +218,22 @@ def test_maestro_vault_dir_beats_macp_vault_root(tmp_path):
     assert not (vault_a / "Todo").exists()
 
 
-def test_split_without_vault_token_skips_push(tmp_path):
+def test_brief_pushes_on_slack_secret_without_any_kakao_token(tmp_path):
+    """The push gate is notify-slack.json: a vault with no Kakao token file at
+    all still gets its morning brief."""
+    h = _Harness(tmp_path)
+    engine = _engine(tmp_path / "engine")
+    vault = _vault(tmp_path / "vault")
+    assert not list((vault / ".secrets").glob("kakao-*"))
+
+    r = h.run(engine / "scripts" / "brief.sh", MAESTRO_VAULT_DIR=str(vault))
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(h.calls("notify")) == 1
+    assert "slack push OK" in r.stdout
+
+
+def test_split_without_slack_secret_skips_push(tmp_path):
     h = _Harness(tmp_path)
     engine = _engine(tmp_path / "engine")
     vault = _vault(tmp_path / "vault", token=False)
@@ -227,7 +242,7 @@ def test_split_without_vault_token_skips_push(tmp_path):
 
     assert r.returncode == 0, r.stdout + r.stderr
     assert h.calls("notify") == []
-    assert "kakao token not configured" in r.stdout
+    assert "Slack secret not configured" in r.stdout
     assert (vault / "Todo" / "Briefings" / f"{_utc_today()}.md").is_file()
     _assert_engine_clean(engine)
 
@@ -270,7 +285,7 @@ def test_brief_sh_declares_two_anchors():
         'VAULT_DIR="${MAESTRO_VAULT_DIR:-${MACP_VAULT_ROOT:-$ENGINE_DIR}}"',
         'export MACP_VAULT_ROOT="$VAULT_DIR"',
         'PROMPT_FILE="$ENGINE_DIR/.claude/commands/brief.md"',
-        '"$ENGINE_DIR/scripts/notify_kakao.sh"',
+        '"$ENGINE_DIR/scripts/notify_brief.sh"',
         '"$ENGINE_DIR/scripts/export_db_snapshot.py"',
         'uv run --directory "$ENGINE_DIR" python -m todo_system.worker scan-queue',
         'uv run --directory "$ENGINE_DIR" python -m todo_system.orchestrator.usage_probe record',
