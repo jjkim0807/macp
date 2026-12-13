@@ -360,8 +360,11 @@ game mode, a free slot, a mailbox that can publish. The envelope carries no `req
 The ledger keeps `fallback_agent`, so the task comes back exactly like a heavy one (table
 below). Some tasks are never overflowed and wait for the dispatching host instead:
 vault tasks (no `repo`), tasks with a `long_job:` (the job's data cache lives on the
-dispatching host), tasks with `local_only: true` in their frontmatter, decision tasks, and
-tasks a remote has REJECTed. The queue view (`cli queue`, dashboard) shows a task about
+dispatching host), tasks with `local_only: true` in their frontmatter, tasks of a repo
+whose shared clone has a `.macp/local_only` file (the engine repo has one: its full test
+suite overran a slower remote's tool cap, so those runs could not verify and parked),
+decision tasks, and tasks a remote has REJECTed. `.macp/local_only` stops overflow only;
+a `heavy` task of that repo still goes to a heavy remote. The queue view (`cli queue`, dashboard) shows a task about
 to overflow as going to that remote on the next tick, not as `no_slot worker-default`.
 
 **Coming back.** At the start of every tick the dispatcher moves a heavy task back to its
@@ -420,6 +423,21 @@ the ledger note (the reason on the dashboard and in `trace <slug>`):
 - the runner reported tools missing: `러너 환경: <agent>에 <tools> 없음 — …`
   ("runner environment: <agent> lacks <tools>"). A test failure there may be the host's,
   not the change's. Re-run the checks on the dispatching host before deciding.
+
+Any runner (remote or local) names why an expected auto-merge did not land, one note per
+cause, after `auto_merge did NOT land:`:
+
+| cause | read from | note |
+| --- | --- | --- |
+| timeout | verify.md `overall_status: skip`, or `merge_blocker: timeout` | `검사가 시간 상한 안에 끝나지 않음 — …(러너 시간 부족, 코드 결함 아님)` ("checks did not finish in time — the runner ran short, not a code defect") |
+| conflict | `merge_blocker: conflict` | `PR 충돌 — …` ("the PR conflicts") |
+| red check | `merge_blocker: red_check`, or report.md `overall_status: ci_failed` | `검사 실패 — …` ("a check failed") |
+| permission | `merge_blocker: perm` | `권한 없음 — …` ("gh refused the merge") |
+| none of these | — | `원인 미상(…)` ("cause unknown") |
+
+`merge_blocker:` is a frontmatter line the report stage writes beside `merged: no`
+(worker-report.md); the runner reads it from the last stage's artifact. A deliberate hold, a rebase conflict and a branch missing on origin keep
+their own notes and are checked first.
 
 A `worker_mode: delegate` run on an external repo is pushed by the runner, which opens
 its PR and, with `auto_merge: true`, squash-merges it. The same happens for a vault

@@ -29,6 +29,8 @@ vault-template/Worker/_state/
 *.env
 .macp/
 # (.macp/requires_tools is force-added: the engine's own tests need zsh, and the
-# dispatcher reads that declaration from the repo — docs/running.md#runner-tools.)
+# dispatcher reads that declaration from the repo — docs/running.md#runner-tools.
+# .macp/local_only is force-added too: it keeps the engine's tasks off overflow
+# remotes — docs/running.md "Overflow (ordinary tasks)".)
 # ...but the empty vault skeleton ships its (all-commented) config as an example.
 !vault-template/.macp/
