@@ -956,6 +956,41 @@ class StagedExecutor(ClaudeCodeExecutor):
         except Exception as e:      # noqa: BLE001 — courtesy step, fail open
             progress(f"publish: skipped ({type(e).__name__})")
 
+    def _publish_failed_external_delegate(self, repo, branch: str, task_id: str,
+                                          sink: dict, progress: ProgressFn) -> None:
+        """Push a FAILED external-repo delegate run's branch and open its PR —
+        never merge it. Called only from `_execute`'s `finally`, for a run that
+        did not reach `_publish_external_delegate` (a stage FAIL, a stage
+        timeout, any other exception). Never raises: it runs on the way out of
+        that `finally`, where a raise would replace the run's own exception or
+        outcome.
+
+        Without this the commits stayed on the runner's local branch: a retry
+        sent to HQ or another runner could not see them. `publish_branch` does
+        nothing when the branch has no commits beyond `origin/<default>`, so a
+        run that committed nothing pushes nothing and opens no PR. A push git
+        refuses (non-fast-forward against an older origin/<branch>) is a note,
+        never forced. Only `pr_url` goes into the sink: `review_required` there
+        would replace the failed outcome's summary with a park note."""
+        try:
+            base = stages.default_branch(repo)
+            body = (f"Delegate run for `{task_id}`.\n\n"
+                    "런이 실패했다 — 자동 머지하지 않음. (This run failed — not "
+                    "auto-merged.) The runner pushed the branch so the commits the "
+                    "run made are not stranded on the runner's disk. A retry of the "
+                    "same task continues this branch; a human reviews this PR.")
+            pub = stages.publish_branch(repo, branch, body=body, progress=progress,
+                                        count_base=f"origin/{base}")
+            if pub.get("note"):
+                progress(f"publish (failed run): {pub['note']}")
+            if pub.get("pr_url"):
+                sink["pr_url"] = pub["pr_url"]
+        except Exception as e:      # noqa: BLE001 — this runs in a `finally`
+            try:
+                progress(f"publish (failed run): skipped ({type(e).__name__})")
+            except Exception:       # noqa: BLE001 — may not raise
+                pass
+
     def _publish_beta(self, repo, repo_url: str, branch: str, run_dir: Path,
                       payload: dict, task_id: str, progress: ProgressFn) -> str:
         """Publish a Firebase App Distribution beta for a just-merged app-repo PR.
@@ -1555,6 +1590,12 @@ class StagedExecutor(ClaudeCodeExecutor):
         # publish. Unlike CANCEL the run does reply (RESULT + `superseded`), so
         # the orchestrator can close the row. Before the `try` for the `finally`.
         superseded_reason = ""
+        # Set just before the success path's `_publish_external_delegate`. The
+        # `finally` publishes an external delegate run that did NOT get there (a
+        # stage FAIL, a timeout, any exception), and this is what keeps it from
+        # publishing a second time a run that did. Before the `try` for the
+        # `finally`.
+        ext_published = False
         try:
             for stage in self._pipeline_for(payload):
                 if _cancel_requested_now():
@@ -2034,6 +2075,7 @@ class StagedExecutor(ClaudeCodeExecutor):
                 # the runner's disk (ai-stock-trading-research-retro-20261212 on
                 # desktop-wsl, 2026-12-13). Published HERE, before the landed
                 # gate, so that gate reads the PR this push opens and merges.
+                ext_published = True
                 self._publish_external_delegate(repo, branch, payload, msg.task_id,
                                                 auto_merge, sink, progress)
             merge_note = ""
@@ -2196,14 +2238,22 @@ class StagedExecutor(ClaudeCodeExecutor):
             #
             # NOTHING in this block may `return` or `raise`: both would swallow the
             # original exception (or override the real outcome) on the way out.
-            # Gated on delegate + vault deliberately. `auto`/`quick` have their own
-            # merge semantics (report stage, landed gate), and an external delegate
-            # task's branch lives in the ~/Worker clone, not here. And on the
+            # Gated on delegate deliberately. `auto`/`quick` have their own merge
+            # semantics (report stage, landed gate). The vault publish runs on the
             # run's worktree: that is where the branch is, and the push, the PR
-            # and the merge all run from it — never from the live vault.
-            is_vault_delegate = (not repo_url and vault_wt is not None and
-                                 (payload.get("worker_mode") or "").lower() == "delegate")
-            if is_vault_delegate and (cancelled or _cancel_requested_now()):
+            # and the merge all run from it — never from the live vault. An
+            # EXTERNAL delegate run publishes (and merges) on its success path
+            # (`_publish_external_delegate`); only one that did not get there is
+            # published here — push + PR, never a merge.
+            is_delegate = (payload.get("worker_mode") or "").lower() == "delegate"
+            is_vault_delegate = not repo_url and vault_wt is not None and is_delegate
+            # An external delegate run that never reached the success path's
+            # publish (`ext_published`): a stage FAIL, a timeout or an exception
+            # left its commits on the runner's disk only. Published below.
+            is_failed_ext_delegate = (bool(repo_url) and repo is not None and is_delegate
+                                      and not run_ok and not ext_published)
+            if (is_vault_delegate or is_failed_ext_delegate) and \
+                    (cancelled or _cancel_requested_now()):
                 # Rerouted away: the task runs elsewhere now, so this run's
                 # branch must not become a second PR. _cancel_requested_now never
                 # raises; the progress line is guarded like the publish below.
@@ -2289,6 +2339,11 @@ class StagedExecutor(ClaudeCodeExecutor):
                                 pub.get("pr_url") or branch, park_reason)
                 except Exception as e:      # noqa: BLE001 — courtesy step, fail open
                     progress(f"publish: skipped ({type(e).__name__})")
+            if is_failed_ext_delegate and not cancelled and not superseded_reason:
+                # Same cancel/superseded contract as the vault publish above. The
+                # helper never raises and never merges.
+                self._publish_failed_external_delegate(repo, branch, msg.task_id,
+                                                       sink, progress)
             # The runner no longer moves the live vault's HEAD, so on a healthy run
             # this finds it on the default branch and does nothing (restore_main
             # returns without a checkout when it is already there). It stays as the
