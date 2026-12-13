@@ -44,6 +44,7 @@ from .. import paths
 from . import repos
 from .atomic_io import atomic_write_text
 from .followups import is_empty_marker, section_body_any
+from .statuses import OPEN_STATUSES
 
 # Vault-DATA root (Worker/_state, Worker/planner_state.json, Todo/items,
 # Memory/episodes). Resolved through paths.vault_root so it follows MACP_VAULT_ROOT
@@ -65,7 +66,7 @@ DEFAULT_INTERVAL_DAYS = 14
 MAX_INJECTIONS = 3
 # A project is "active" while any task that names its repo is still alive. `done`
 # and `cancelled` tasks are history; a repo only they mention is not explored.
-ACTIVE_STATUSES = frozenset({"open", "waiting", "blocked"})
+ACTIVE_STATUSES = OPEN_STATUSES
 # Frontmatter field that ties a discovery task to its repo. Deliberately NOT
 # `repo:` — that field makes the runner clone into ~/Worker/<name> and run the
 # external-repo pipeline; discovery reads a throwaway /tmp clone instead so it

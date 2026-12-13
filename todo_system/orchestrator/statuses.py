@@ -26,6 +26,17 @@ _CANCELLED_ORDER = ("cancelled", "canceled")
 CLOSED_STATUSES = frozenset(_CLOSED_ORDER)
 CANCELLED_STATUSES = frozenset(_CANCELLED_ORDER)
 
+# The open side: a task that is still alive. `open` is the only runnable one;
+# `waiting` / `blocked` are alive but parked (NOW/FOCUS list them, `cli set
+# --status` writes them). Kept here rather than in `discovery`, which resolves
+# the vault root at import time and so cannot be imported by `task_validate`.
+_OPEN_ORDER = ("open", "waiting", "blocked")
+OPEN_STATUSES = frozenset(_OPEN_ORDER)
+
+# Every status the engine knows. Anything else is a typo the engine treats as
+# neither open nor closed — the task silently drops out of every queue.
+KNOWN_STATUSES = OPEN_STATUSES | CLOSED_STATUSES
+
 
 def _sql_list(values: tuple[str, ...]) -> str:
     return "(" + ", ".join(f"'{v}'" for v in values) + ")"

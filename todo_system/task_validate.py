@@ -23,6 +23,7 @@ worker really sees at runtime.
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +33,8 @@ from functools import lru_cache
 from . import cases as _cases
 from . import recur as _recur
 from . import worker as _worker
+from .not_before import parse_not_before
+from .orchestrator.statuses import KNOWN_STATUSES
 from .ownership import HUMAN_OVERRIDE_WORKER_MODES
 
 
@@ -345,6 +348,77 @@ def _check_repo_value(fm: dict) -> list[Issue]:
     ]
 
 
+def _scalar_text(value: object) -> str:
+    """A frontmatter scalar as the readers see it: stripped, quotes dropped."""
+    return str(value).strip().strip("\"'").strip()
+
+
+def _check_status_and_dates(fm: dict, contaminated: set[str]) -> list[Issue]:
+    """`status`, `not_before` and `due` values the engine cannot read.
+
+    Each one fails silently at runtime, so each is a WARN here:
+      - a status outside `statuses.KNOWN_STATUSES` (`opne`) is neither open nor
+        closed — the dispatcher and NOW/FOCUS skip the task without a word;
+      - a `not_before` that `not_before.parse_not_before` returns None for
+        (`tomorrow`) is read as "no gate", so a deferred task runs at once.
+        That fail-open contract is documented in not_before.py and kept;
+      - a `due` that `date.fromisoformat` rejects (`next friday`) is dropped by
+        every reader (`cli._parse_iso_date`, calendar_sync), so the task gets
+        no urgency and no calendar date.
+    Fields already flagged for an inline comment are left to that ERROR.
+    """
+    issues: list[Issue] = []
+    status = fm.get("status")
+    if status is not None and "status" not in contaminated:
+        value = _scalar_text(status).lower()
+        if value and value not in KNOWN_STATUSES:
+            issues.append(
+                Issue(
+                    WARN,
+                    "status",
+                    f"unrecognised value {status!r}; expected one of "
+                    f"{', '.join(sorted(KNOWN_STATUSES))}. The engine treats any other "
+                    "value as neither open nor closed, so the task silently drops out "
+                    "of dispatch and NOW/FOCUS.",
+                )
+            )
+
+    not_before = fm.get("not_before")
+    if (
+        not_before is not None
+        and not isinstance(not_before, dt.date)
+        and _scalar_text(not_before) not in ("", "-")
+        and parse_not_before(not_before) is None
+    ):
+        issues.append(
+            Issue(
+                WARN,
+                "not_before",
+                f"unreadable value {not_before!r}; the engine reads it as no deferral, "
+                "so the task can run right away. Use `YYYY-MM-DD`, "
+                "`YYYY-MM-DD HH:MM` or an ISO 8601 timestamp, or `-` for none.",
+            )
+        )
+
+    due = fm.get("due")
+    if due is not None and "due" not in contaminated and not isinstance(due, dt.date):
+        value = _scalar_text(due)
+        if value not in ("", "-"):
+            try:
+                dt.date.fromisoformat(value)
+            except ValueError:
+                issues.append(
+                    Issue(
+                        WARN,
+                        "due",
+                        f"unreadable value {due!r}; the engine reads `due` with "
+                        "date.fromisoformat, so the task gets no due date (no urgency, "
+                        "no calendar entry). Use `YYYY-MM-DD`, or `-` for none.",
+                    )
+                )
+    return issues
+
+
 def validate_frontmatter(fm: dict, body: str = "") -> list[Issue]:
     """Check the fields worker.py reads. Order: errors first, then warnings."""
     issues: list[Issue] = []
@@ -443,6 +517,7 @@ def validate_frontmatter(fm: dict, body: str = "") -> list[Issue]:
                     "its own line above.",
                 )
             )
+    issues.extend(_check_status_and_dates(fm, contaminated))
 
     mode = fm.get("worker_mode")
     if (
@@ -623,7 +698,12 @@ def validate_dir(items_dir: Path, *, only_open: bool = True) -> dict[str, list[I
             ]
             continue
         fm, body = _worker.parse_frontmatter(text)
-        if only_open and str(fm.get("status", "")).strip().lower() != "open":
+        # Skip the statuses the engine knows are not open (done/cancelled, and
+        # the parked waiting/blocked) and an absent one, as before. A status it
+        # does NOT know (`opne`) is checked: skipping it would hide exactly the
+        # typo that drops the task out of every queue.
+        status = _scalar_text(fm.get("status", "")).lower()
+        if only_open and status != "open" and (not status or status in KNOWN_STATUSES):
             if own_case_issues:
                 found[path.stem] = list(own_case_issues)
             continue
