@@ -2234,6 +2234,61 @@ def remote_branch_exists(repo_dir: Path, branch: str) -> bool:
     return r.returncode == 0 and bool(r.stdout.strip())
 
 
+def remote_branch_state(branch: str, *, repo_dir: Path | None = None,
+                        url: str | None = None) -> bool | None:
+    """Does origin carry `branch`? True / False / None (= cannot tell).
+
+    Unlike `remote_branch_exists` (which reads any failure as "absent"), this
+    keeps UNKNOWN apart, because its callers WRITE a diagnosis from the answer
+    ("the branch is not on origin — the runner did not push") and must not do so
+    on a network or auth hiccup. Asks `origin` of `repo_dir`, or `url` directly
+    (HQ judging a remote runner's RESULT has no checkout of that run). Never raises.
+    """
+    if not branch or (repo_dir is None and not url):
+        return None
+    ref = f"refs/heads/{branch}"
+    try:
+        if repo_dir is not None:
+            r = _git(repo_dir, "ls-remote", "--heads", "origin", ref)
+        else:
+            r = subprocess.run(["git", "ls-remote", "--heads", str(url), ref],
+                               capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if getattr(r, "returncode", 1) != 0:
+        return None
+    return bool((r.stdout or "").strip())
+
+
+BRANCH_NOT_ON_ORIGIN_NOTE = "브랜치가 원격에 없음 — 러너 push 실패"
+
+
+def branch_missing_on_origin(branch: str, *, repo_dir: Path | None = None,
+                             url: str | None = None,
+                             gh_repo: str | None = None) -> bool:
+    """True only when origin DEFINITELY lacks `branch` and GitHub does not
+    report its PR as MERGED.
+
+    The second half matters because a squash-merge with `--delete-branch` also
+    leaves origin without the branch: that is a landed run, not a push failure.
+    Any unknown (ls-remote failed) answers False, so the caller keeps its
+    existing note. Never raises."""
+    try:
+        if repo_dir is not None:
+            if remote_branch_exists(repo_dir, branch):
+                return False    # the same probe branch prep and checkpoints trust
+            if branch_commits_ahead(repo_dir, branch,
+                                    f"origin/{default_branch(repo_dir)}") == 0:
+                return False    # nothing was committed, so nothing failed to push
+        if remote_branch_state(branch, repo_dir=repo_dir, url=url) is not False:
+            return False
+        return gh_pr_state(branch, repo=gh_repo or url,
+                           cwd=repo_dir) != "MERGED"
+    except Exception:       # noqa: BLE001 — a diagnosis must never break a run
+        return False
+
+
 def branch_commits_ahead(repo_dir: Path, branch: str, base: str = "main") -> int:
     """How many commits `branch` carries that `base` does not. -1 = UNKNOWN.
 
@@ -2283,7 +2338,8 @@ def _gh_open_pr_url(repo_dir: Path, branch: str) -> str | None:
 
 def publish_branch(repo_dir: Path, branch: str, base: str | None = None,
                    body: str = "",
-                   progress: Callable[[str], None] | None = None) -> dict:
+                   progress: Callable[[str], None] | None = None,
+                   count_base: str | None = None) -> dict:
     """Push `branch` to origin and leave a PR open for it. Best-effort; NEVER raises.
 
     The bug this closes: a `worker_mode: delegate` vault run committed its work to
@@ -2306,7 +2362,11 @@ def publish_branch(repo_dir: Path, branch: str, base: str | None = None,
     """
     out: dict = {"commits": 0, "pushed": False, "pr_url": None, "note": ""}
     base = base or default_branch(repo_dir)
-    ahead = branch_commits_ahead(repo_dir, branch, base)
+    # `count_base` measures against another ref than the PR base. An external
+    # repo's per-run worktree counts from `origin/<default>`: its shared clone's
+    # local default is never moved and may be stale or absent. The vault keeps
+    # the local default (see branch_commits_ahead), so the default stays `base`.
+    ahead = branch_commits_ahead(repo_dir, branch, count_base or base)
     out["commits"] = ahead
     if ahead == 0:
         out["note"] = f"{branch} has nothing {base} lacks — nothing to publish"

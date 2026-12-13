@@ -917,6 +917,45 @@ class StagedExecutor(ClaudeCodeExecutor):
                 outcome.summary = sink["review_note"]
         return outcome
 
+    def _publish_external_delegate(self, repo, branch: str, payload: dict,
+                                   task_id: str, want_merge: bool, sink: dict,
+                                   progress: ProgressFn) -> None:
+        """Push an external-repo delegate run's branch, open its PR and, when the
+        task is `auto_merge: true`, squash-merge it — the external half of the
+        vault delegate publish in `_execute`'s `finally`. Never raises.
+
+        Counts from `origin/<default>`: the per-run worktree's shared clone keeps
+        a local default that is never moved. A push git refuses is the one
+        outcome written into the sink: the run must park (review_required) with
+        git's own reason, so the note says the branch is NOT on origin instead
+        of the conflict/check/perm guess. A merge that does not land is left to
+        the landed gate right after this, which asks GitHub."""
+        try:
+            base = stages.default_branch(repo)
+            body = (f"Delegate run for `{task_id}`.\n\n"
+                    "Opened by the worker so the run's commits are not stranded "
+                    "on the runner's local branch. ") + (
+                "Auto-merge was attempted (task `auto_merge: true`)."
+                if want_merge else "**Not auto-merged** — a human reviews and merges.")
+            pub = stages.publish_branch(repo, branch, body=body, progress=progress,
+                                        count_base=f"origin/{base}")
+            if pub.get("note"):
+                progress(f"publish: {pub['note']}")
+            if pub.get("pr_url"):
+                sink["pr_url"] = pub["pr_url"]
+            if not pub.get("pushed") and int(pub.get("commits") or 0) > 0:
+                sink["review_required"] = True
+                sink["review_note"] = (f"delegate {stages.BRANCH_NOT_ON_ORIGIN_NOTE}: "
+                                       f"{pub.get('note') or 'push failed'}")[:200]
+                return
+            if want_merge and pub.get("pr_url"):
+                mp = stages.merge_pr(repo, branch, repo=self._origin_repo_arg(repo),
+                                     progress=progress)
+                if mp.get("note"):
+                    progress(f"merge: {mp['note']}")
+        except Exception as e:      # noqa: BLE001 — courtesy step, fail open
+            progress(f"publish: skipped ({type(e).__name__})")
+
     def _publish_beta(self, repo, repo_url: str, branch: str, run_dir: Path,
                       payload: dict, task_id: str, progress: ProgressFn) -> str:
         """Publish a Firebase App Distribution beta for a just-merged app-repo PR.
@@ -1987,6 +2026,16 @@ class StagedExecutor(ClaudeCodeExecutor):
                         return ExecOutcome(False, f"{stage} FAIL — not merged",
                                            {"branch": branch, "run_dir": str(run_dir),
                                             "verify": "FAIL", "stages": completed})
+            if repo_url and repo is not None and \
+                    (payload.get("worker_mode") or "").lower() == "delegate":
+                # An EXTERNAL-repo delegate run: worker-delegate.md tells the agent
+                # "Never push — the runner pushes", but the vault-only publish in
+                # the `finally` below never covered it, so its branch stayed on
+                # the runner's disk (ai-stock-trading-research-retro-20261212 on
+                # desktop-wsl, 2026-12-13). Published HERE, before the landed
+                # gate, so that gate reads the PR this push opens and merges.
+                self._publish_external_delegate(repo, branch, payload, msg.task_id,
+                                                auto_merge, sink, progress)
             merge_note = ""
             # A proven no-op closes instead of parking; this flag rides the RESULT
             # payload (extra["no_op"]) so the orchestrator writes the close note.
@@ -2042,6 +2091,12 @@ class StagedExecutor(ClaudeCodeExecutor):
                                           "(rebase 충돌; 자동 해결 안 함, 사람 검토)")
                         elif stages.review_hold(run_dir, last_stage):
                             merge_note = " — merge withheld for human review (agent's call, not a failure)"
+                        elif stages.branch_missing_on_origin(
+                                branch, repo_dir=repo, gh_repo=repo_url):
+                            # Nothing to merge because nothing reached origin: name
+                            # it, instead of the conflict/check/perm guess below.
+                            merge_note = (" — auto_merge did NOT land: "
+                                          f"{stages.BRANCH_NOT_ON_ORIGIN_NOTE}; needs review")
                         else:
                             merge_note = " — auto_merge did NOT land (conflict/red check/perm); needs review"
                 else:

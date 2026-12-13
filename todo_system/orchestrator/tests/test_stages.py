@@ -3997,10 +3997,13 @@ class VaultDelegateBranchPublishTest(unittest.TestCase):
         self.assertTrue(out.ok, out.summary)
         spy.assert_not_called()
 
-    def test_an_external_repo_delegate_run_is_untouched(self):
+    def test_an_external_repo_delegate_run_publishes_its_checkout_not_the_vault(self):
         """T5b — the other half of the scope gate. An external delegate task's
-        branch lives in the ~/Worker clone and has its own push path; publishing
-        the VAULT's branch for it would push whatever the vault happened to hold."""
+        branch lives in its run checkout under ~/Worker; publishing the VAULT's
+        branch for it would push whatever the vault happened to hold. It was once
+        "untouched" here on the belief that it had its own push path — it did not,
+        and its branch stayed on the runner's disk (2026-12-13). Now it is
+        published exactly once, from the run checkout."""
         from todo_system.orchestrator import message as m
         from todo_system.orchestrator import repos
         real_argv = stages.build_stage_argv
@@ -4028,7 +4031,8 @@ class VaultDelegateBranchPublishTest(unittest.TestCase):
              mock.patch.object(stages, "run_stage_subprocess", side_effect=fake_run), \
              mock.patch("subprocess.run", side_effect=fake_run):
             out = StagedExecutor().execute(msg, mock.Mock(), lambda *_: None)
-        spy.assert_not_called()
+        spy.assert_called_once()
+        self.assertEqual(spy.call_args.args[0], Path("/tmp/r"))
         self.assertTrue(out.ok, out.summary)
 
     def test_a_failed_delegate_stage_still_publishes_its_commits(self):
