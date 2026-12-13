@@ -31,6 +31,7 @@ import re
 from functools import lru_cache
 
 from . import cases as _cases
+from . import i18n as _i18n
 from . import paths as _paths
 from . import recur as _recur
 from . import worker as _worker
@@ -94,9 +95,7 @@ def _check_keystore_signing(raw_tools: str, body: str) -> list[Issue]:
         Issue(
             WARN,
             "allowed_tools",
-            "spec 본문이 키스토어/서명을 언급하지만 allowed_tools에 keytool이 없다. "
-            "릴리즈 서명 단계에서 워커가 debug 키로 폴백하고 Verify가 blocked_on으로 "
-            "되돌린다 (macp-dashboard-android-1-app 사례) — Bash(keytool:*)를 추가할 것.",
+            _i18n.t("validate.keystore_no_keytool"),
         )
     ]
 
@@ -137,10 +136,7 @@ def _check_actions_dependency(fm: dict) -> list[Issue]:
                 Issue(
                     WARN,
                     field,
-                    "GitHub Actions/CI에 기대는 문구가 있다. Actions는 모든 프로젝트에서 "
-                    "쓰지 않으므로(Decisions/2026-09-11-no-github-actions-local-release-lane) "
-                    "Verify가 돌릴 로컬 명령으로 적을 것. 사용자가 이 프로젝트에 Actions를 "
-                    "명시적으로 요청했다면 `ci: actions`를 추가한다.",
+                    _i18n.t("validate.ci_dependency"),
                 )
             )
     return issues
@@ -167,22 +163,14 @@ def _check_touches_filename_globs(globs: list[str]) -> list[Issue]:
             continue
         prefix = _static_prefix(glob)
         if prefix:
-            reach = (
-                f"정적 접두 `{prefix}`로 읽는다 — `{prefix}` 아래 전부(형제 파일 "
-                "포함)와 겹쳐 직렬화된다. 디렉토리 의도면 "
-                f"`{prefix}/**`, 아니면 파일 경로를 하나씩 열거할 것."
-            )
+            reach = _i18n.t("validate.touches_glob.reach_prefix", prefix=prefix)
         else:
-            reach = (
-                "정적 접두를 빈 문자열로 읽는다 — 같은 repo의 모든 태스크와 겹쳐 "
-                "직렬화된다. 리포 루트 기준 경로를 적을 것."
-            )
+            reach = _i18n.t("validate.touches_glob.reach_root")
         issues.append(
             Issue(
                 WARN,
                 "touches",
-                f"{glob!r}: 파일명 컴포넌트에 와일드카드가 있어 디스패처"
-                f"(_static_prefix)는 {reach}",
+                _i18n.t("validate.touches_glob", glob=repr(glob), reach=reach),
             )
         )
     return issues
@@ -251,9 +239,7 @@ def _check_location(fm: dict) -> list[Issue]:
         Issue(
             WARN,
             "location",
-            "must be one line of text (e.g. `location: \"서울 강남구 …, 5층\"`); "
-            f"calendar sync ignores {type(value).__name__} values, so the event "
-            "gets no location.",
+            _i18n.t("validate.location_not_text", kind=type(value).__name__),
         )
     ]
 
@@ -604,10 +590,7 @@ def validate_frontmatter(fm: dict, body: str = "") -> list[Issue]:
             Issue(
                 WARN,
                 "touches",
-                "repo 태스크인데 touches가 없다 — 디스패처가 겹침을 판정할 수 없어"
-                "(`겹침 미판정 (touches 없음)`) 같은 repo의 다른 태스크와 항상 "
-                "직렬화된다. 이 태스크가 건드릴 경로 glob 리스트를 적을 것 "
-                "(예: `src/feature/**`).",
+                _i18n.t("validate.touches_missing"),
             )
         )
     issues.extend(_check_repo_value(fm))

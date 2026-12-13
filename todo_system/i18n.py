@@ -589,6 +589,39 @@ MESSAGES: dict[str, dict[str, str]] = {
         "applog.hint.bad_payload": "잘못된 배치 — 앱 로그 업로더 버전·전송 형식 확인",
         "applog.hint.too_large": "배치 크기 초과 — 앱 로그 업로더 배치 크기 확인",
         "applog.hint.default": "수신 실패 — 대시보드 저널 확인",
+        # task frontmatter validation (task_validate.validate_frontmatter → cli validate / macp add)
+        "validate.keystore_no_keytool": (
+            "spec 본문이 키스토어/서명을 언급하지만 allowed_tools에 keytool이 없다. "
+            "릴리즈 서명 단계에서 워커가 debug 키로 폴백하고 Verify가 blocked_on으로 "
+            "되돌린다 (macp-dashboard-android-1-app 사례) — Bash(keytool:*)를 추가할 것."
+        ),
+        "validate.ci_dependency": (
+            "GitHub Actions/CI에 기대는 문구가 있다. Actions는 모든 프로젝트에서 "
+            "쓰지 않으므로(Decisions/2026-09-11-no-github-actions-local-release-lane) "
+            "Verify가 돌릴 로컬 명령으로 적을 것. 사용자가 이 프로젝트에 Actions를 "
+            "명시적으로 요청했다면 `ci: actions`를 추가한다."
+        ),
+        "validate.touches_glob": "{glob}: 파일명 컴포넌트에 와일드카드가 있어 디스패처(_static_prefix)는 {reach}",
+        "validate.touches_glob.reach_prefix": (
+            "정적 접두 `{prefix}`로 읽는다 — `{prefix}` 아래 전부(형제 파일 "
+            "포함)와 겹쳐 직렬화된다. 디렉토리 의도면 "
+            "`{prefix}/**`, 아니면 파일 경로를 하나씩 열거할 것."
+        ),
+        "validate.touches_glob.reach_root": (
+            "정적 접두를 빈 문자열로 읽는다 — 같은 repo의 모든 태스크와 겹쳐 "
+            "직렬화된다. 리포 루트 기준 경로를 적을 것."
+        ),
+        "validate.touches_missing": (
+            "repo 태스크인데 touches가 없다 — 디스패처가 겹침을 판정할 수 없어"
+            "(`겹침 미판정 (touches 없음)`) 같은 repo의 다른 태스크와 항상 "
+            "직렬화된다. 이 태스크가 건드릴 경로 glob 리스트를 적을 것 "
+            "(예: `src/feature/**`)."
+        ),
+        "validate.location_not_text": (
+            "must be one line of text (e.g. `location: \"서울 강남구 …, 5층\"`); "
+            "calendar sync ignores {kind} values, so the event "
+            "gets no location."
+        ),
     },
     "en": {
         "hold.cap": "cap reached — at most {cap} concurrent runs per repo",
@@ -1181,6 +1214,40 @@ MESSAGES: dict[str, dict[str, str]] = {
         "applog.hint.bad_payload": "malformed batch — check the app log uploader's version and format",
         "applog.hint.too_large": "batch too large — check the app log uploader's batch size",
         "applog.hint.default": "upload failed — check the dashboard journal",
+        # task frontmatter validation (task_validate.validate_frontmatter → cli validate / macp add)
+        "validate.keystore_no_keytool": (
+            "the spec body mentions a keystore/signing but allowed_tools has no keytool. "
+            "At the release-signing step the worker falls back to a debug key and Verify "
+            "sends the run back with blocked_on (the macp-dashboard-android-1-app case) — "
+            "add Bash(keytool:*)."
+        ),
+        "validate.ci_dependency": (
+            "the wording relies on GitHub Actions/CI. Actions is not used in any project "
+            "(Decisions/2026-09-11-no-github-actions-local-release-lane), so write the "
+            "local command Verify will run instead. If the user explicitly asked for "
+            "Actions on this project, add `ci: actions`."
+        ),
+        "validate.touches_glob": "{glob}: the filename component has a wildcard, so the dispatcher (_static_prefix) {reach}",
+        "validate.touches_glob.reach_prefix": (
+            "reads it as the static prefix `{prefix}` — it overlaps everything under "
+            "`{prefix}` (sibling files included) and runs serialised. For a directory, "
+            "write `{prefix}/**`; otherwise list the file paths one by one."
+        ),
+        "validate.touches_glob.reach_root": (
+            "reads its static prefix as the empty string — it overlaps every task on "
+            "the same repo and runs serialised. Write paths relative to the repo root."
+        ),
+        "validate.touches_missing": (
+            "repo task without touches — the dispatcher cannot judge overlap "
+            "(`overlap undetermined (no touches)`), so it always runs serialised "
+            "against the other tasks on the same repo. List the path globs this task "
+            "will change (e.g. `src/feature/**`)."
+        ),
+        "validate.location_not_text": (
+            "must be one line of text (e.g. `location: \"12 Example Street, 5th floor\"`); "
+            "calendar sync ignores {kind} values, so the event "
+            "gets no location."
+        ),
     },
 }
 

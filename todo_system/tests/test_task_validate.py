@@ -296,10 +296,16 @@ def test_wildcard_filename_touches_warns_with_static_prefix():
     assert "`a/b`" in issues[0].message
 
 
-def test_wildcard_filename_at_root_names_the_empty_prefix():
+def test_wildcard_filename_at_root_names_the_empty_prefix(monkeypatch):
+    # The message text is per-language (i18n); pin both so the check is not weakened.
+    monkeypatch.setenv("MACP_LANGUAGE", "ko")
     issues = tv.validate_frontmatter({"touches": ["Foo*Test.kt"]})
     assert _levels(issues, "touches") == [tv.WARN]
     assert "빈 문자열" in issues[0].message
+    monkeypatch.setenv("MACP_LANGUAGE", "en")
+    issues = tv.validate_frontmatter({"touches": ["Foo*Test.kt"]})
+    assert _levels(issues, "touches") == [tv.WARN]
+    assert "empty string" in issues[0].message
 
 
 def test_directory_intent_touches_globs_are_clean():
