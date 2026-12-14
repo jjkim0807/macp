@@ -858,7 +858,7 @@ def test_publish_beta_skips_unconfigured_repo_without_calling_gh(monkeypatch, tm
 
     monkeypatch.setattr(runner_mod.beta_publish, "resolve_merge_sha", boom)
     pages = []
-    monkeypatch.setattr(runner_mod._worker, "kakao_notify", pages.append)
+    monkeypatch.setattr(runner_mod._worker, "notify_send", pages.append)
 
     note = runner_mod.StagedExecutor._publish_beta(
         None, tmp_path, "https://github.com/o/ai-stock-trading.git", "worker/x",

@@ -15,7 +15,7 @@ bump +1 → commit after each success. ``published_shas`` dedups so the same mai
 sha is never published twice (re-dispatch / already-merged re-runs). An app-level
 ``flock`` serializes back-to-back merges of one app so two publishes cannot race
 the watermark into a lost update. A publish failure NEVER reverts the merge — it
-surfaces (raise → the runner's ``except`` pings kakao) as a retryable state.
+surfaces (raise → the runner's ``except`` pings Slack) as a retryable state.
 When the live vault HEAD is on a worker branch, the watermark commit is also
 mirrored onto main without a checkout; branch and main then hold the same blob,
 so the later squash merge has nothing to conflict on.
@@ -37,7 +37,7 @@ is main, and no sweep already running — spawns a DETACHED process that asks ea
 configured repo for ``origin/<default>``, and publishes whatever the watermark
 never saw. It builds in a throwaway ``git worktree`` (the runner's checkout is
 left alone), publishes at most one repo per sweep, and puts a repo that fails
-into a per-sha backoff with exactly one kakao alert. Both triggers end in the
+into a per-sha backoff with exactly one Slack alert. Both triggers end in the
 same :func:`maybe_publish`, under the same lock and the same dedup.
 
 Testability: every external effect — the gradle build, firebase-tools
@@ -670,7 +670,7 @@ def maybe_publish(
     notes_dir: Path | str | None = None,
     task_path: Path | str | None = None,
     run: Runner = _run,
-    notify: Callable[[str], None] = _worker.kakao_notify,
+    notify: Callable[[str], None] = _worker.notify_send,
     commit_watermark: bool = True,
     vault_root: Path | str = _VAULT_DATA_ROOT,
     cumulative_notes: bool = False,
@@ -1073,7 +1073,7 @@ def sweep_unpublished(
     ls_remote: Callable[[str], str | None] | None = None,
     publish: Callable[..., str | None] = maybe_publish,
     run: Runner = _run,
-    notify: Callable[[str], None] = _worker.kakao_notify,
+    notify: Callable[[str], None] = _worker.notify_send,
     progress: Callable[[str], None] = lambda _m: None,
     now: float | None = None,
     max_publishes: int = 1,
@@ -1084,7 +1084,7 @@ def sweep_unpublished(
     ~30-min gradle build, which must never sit inside an orchestrator tick.
 
     Returns the notes of the publishes it completed. Never raises: one repo's
-    failure is recorded (backoff + a single kakao alert per sha) and the sweep
+    failure is recorded (backoff + a single Slack alert per sha) and the sweep
     moves on, because a repo that cannot build must not keep the others
     unpublished — that is the very failure this sweep exists to end.
 

@@ -1,4 +1,4 @@
-"""Tests for the human agent adapter (P1). No real KakaoTalk is sent — the
+"""Tests for the human agent adapter (P1). No real Slack is sent — the
 notifier AND the noise-tier router are injected."""
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from todo_system.kakao_format import read_digest_entries, route as kakao_route
+from todo_system.notify_format import read_digest_entries, route as notify_route
 from todo_system.orchestrator import human
 from todo_system.orchestrator import message as m
 from todo_system.orchestrator.assignment import Assignment, Ledger
@@ -20,7 +20,7 @@ from todo_system.orchestrator.registry import Agent
 
 def _human(**kw) -> Agent:
     return Agent(id="alice", kind="human", display_name="홍길동",
-                 projects=["withdrawal-*"], notify=["kakao"], **kw)
+                 projects=["withdrawal-*"], notify=["slack"], **kw)
 
 
 class ComposeTest(unittest.TestCase):
@@ -28,21 +28,21 @@ class ComposeTest(unittest.TestCase):
         agent = _human()
         msg = m.Envelope(to="alice", type=m.TASK_ASSIGN, task_id="withdrawal-a2",
                          payload={"summary": "A2 최종결정 체크리스트 확인"})
-        text = human.compose_kakao(msg, agent)
+        text = human.compose_notice(msg, agent)
         # New template: an emoji headline naming the action, the task id on line 2,
         # then the summary as a word-clipped tail. The old "[할당] <slug>" prefix is
-        # exactly what this task replaced (macp-kakao-alert-1-readable); identity
-        # and content survive, length is bounded by KAKAO_TEXT_LIMIT (not 179).
+        # exactly what this task replaced (readable-alerts task 2026-09-16); identity
+        # and content survive, length is bounded by NOTIFY_TEXT_LIMIT (not 179).
         self.assertIn("할당", text)                       # action framing in headline
         self.assertIn("withdrawal-a2", text)             # task identity survives
         self.assertIn("A2 최종결정", text)                 # summary content survives
-        self.assertLessEqual(len(text), human.KAKAO_TEXT_LIMIT)
+        self.assertLessEqual(len(text), human.NOTIFY_TEXT_LIMIT)
 
     def test_falls_back_to_next_action(self):
         agent = _human()
         msg = m.Envelope(to="alice", type=m.TASK_ASSIGN, task_id="t1",
                          payload={"next_action": "업스테이지 2건 지원"})
-        self.assertIn("업스테이지", human.compose_kakao(msg, agent))
+        self.assertIn("업스테이지", human.compose_notice(msg, agent))
 
 
 class DeliverReplyTest(unittest.TestCase):
@@ -52,11 +52,11 @@ class DeliverReplyTest(unittest.TestCase):
         self.agent = _human()
         self.sent: list[tuple[str, str | None]] = []
         # Real router pinned to tmp state files — deterministic, nothing shared.
-        self.digest = self.tmp / "kakao_digest.jsonl"
+        self.digest = self.tmp / "notify" / "digest.jsonl"
         self.route = functools.partial(
-            kakao_route, digest_path=self.digest,
-            dedup_path=self.tmp / "kakao_dedup.json",
-            log_path=self.tmp / "kakao_route.log")
+            notify_route, digest_path=self.digest,
+            dedup_path=self.tmp / "notify" / "dedup.json",
+            log_path=self.tmp / "notify" / "route.log")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)

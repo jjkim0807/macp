@@ -1,14 +1,14 @@
-"""Noise-tier routing of the orchestrator's alerts (macp-kakao-alert-2-noise-tiers).
+"""Noise-tier routing of the orchestrator's alerts (noise-tier task 2026-09-17).
 
 RED controls (AC 5): the immediate tier is pinned by asserting the injected
 notifier actually RECEIVES the alert kinds a human must act on — 검토요청
 (_notify_review), 격리 (_notify_poison), 커밋유실 (_notify_orphaned_commits).
 Rerouting any of them to the digest (flip its `_notify_routed(...)` call to
-`level=kakao_format.LEVEL_DIGEST`) makes its test here fail: the notifier is
+`level=notify_format.LEVEL_DIGEST`) makes its test here fail: the notifier is
 only ever handed send-verdict deliveries. The flip→red→revert transcript for
 one of them is recorded in the run log of the task that added this file.
 
-The router is the REAL kakao_format.route pinned to tmp state files (clock left
+The router is the REAL notify_format.route pinned to tmp state files (clock left
 real — each test performs at most one send per key, except the merge test which
 injects its own timeline via cooldown maths on distinct calls).
 """
@@ -21,8 +21,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from todo_system import kakao_format
-from todo_system.kakao_format import read_digest_entries
+from todo_system import notify_format
+from todo_system.notify_format import read_digest_entries
 from todo_system.orchestrator import message as m
 from todo_system.orchestrator.assignment import Assignment, Ledger
 from todo_system.orchestrator.mailbox import FileMailbox
@@ -41,13 +41,13 @@ class RoutedAlertTest(unittest.TestCase):
         self.ledger = Ledger(self.tmp / "assignments")
         self.reg = Registry([])
         self.sent: list[tuple[str, str | None]] = []
-        self.digest = self.tmp / "kakao_digest.jsonl"
+        self.digest = self.tmp / "notify" / "digest.jsonl"
         self.now = 1_000_000.0
         route = functools.partial(
-            kakao_format.route,
+            notify_format.route,
             digest_path=self.digest,
-            dedup_path=self.tmp / "kakao_dedup.json",
-            log_path=self.tmp / "kakao_route.log",
+            dedup_path=self.tmp / "notify" / "dedup.json",
+            log_path=self.tmp / "notify" / "route.log",
             now=self.now,
         )
         self.orch = Orchestrator(
@@ -58,7 +58,7 @@ class RoutedAlertTest(unittest.TestCase):
         self.orch._task_title = lambda slug: "노이즈 등급 태스크"
 
     def _assign(self, **kw) -> Assignment:
-        base = dict(task_id="macp-kakao-alert-2-noise-tiers",
+        base = dict(task_id="noise-tier task 2026-09-17",
                     agent_id="worker-default", corr_id="c1")
         base.update(kw)
         return Assignment(**base)
@@ -112,9 +112,9 @@ class RoutedAlertTest(unittest.TestCase):
 
         def at(now):
             return functools.partial(
-                kakao_format.route, digest_path=self.digest,
-                dedup_path=self.tmp / "kakao_dedup.json",
-                log_path=self.tmp / "kakao_route.log", now=now)
+                notify_format.route, digest_path=self.digest,
+                dedup_path=self.tmp / "notify" / "dedup.json",
+                log_path=self.tmp / "notify" / "route.log", now=now)
 
         self.orch.alert_route = at(self.now)
         self.orch._notify_review(a, msg)
@@ -144,11 +144,11 @@ class RoutedAlertTest(unittest.TestCase):
     def test_propagate_downstream_alert_is_digest_not_a_send(self):
         self.orch._notify_routed(
             self.orch._compose_propagate_alert("platform-x", ["check-a", "check-b"]),
-            None, level=kakao_format.LEVEL_DIGEST, event_key="propagate:platform-x")
+            None, level=notify_format.LEVEL_DIGEST, event_key="propagate:platform-x")
         self.assertEqual(self.sent, [])                     # zero individual sends
         [entry] = self._queued()
         self.assertIn("platform-x", entry["msg"])           # ...and included downstream
-        self.assertIn("platform-x", kakao_format.compose_digest(self._queued()))
+        self.assertIn("platform-x", notify_format.compose_digest(self._queued()))
 
     # -- fail-open -------------------------------------------------------------
 

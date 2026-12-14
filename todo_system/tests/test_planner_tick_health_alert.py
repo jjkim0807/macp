@@ -4,14 +4,14 @@
 long`` and nothing paged: the tick printed the line and moved on. The tick now
 keeps the claude RC in ``Worker/_state/planner_health.json`` and, through
 ``todo_system.orchestrator.planner_health``, pages via the same
-``kakao_send.sh`` the worker/* post-verify uses when the calls keep failing (3
+``notify_send.sh`` the worker/* post-verify uses when the calls keep failing (3
 in a row by default) or ``Worker/planner_state.json`` last_run stays >24h old
 across a call — once per 6h.
 
 Harness shape copied from test_planner_tick_keep_alive.py (installed layout: no
 pyproject, a fake ``MACP_PYTHON``). The fake interpreter runs the REAL
 planner_health module (every other engine module is a no-op), so this drives
-script → module → send end to end; ``claude`` and ``kakao_send.sh`` are fakes
+script → module → send end to end; ``claude`` and ``notify_send.sh`` are fakes
 that log what they got. Neutral strings only: the public identifier gate scans
 this tree.
 """
@@ -95,8 +95,8 @@ class _Tick:
         scripts = tmp / "site" / "todo_system" / "_engine" / "scripts"
         scripts.mkdir(parents=True)
         shutil.copy2(_REAL_ENGINE / "scripts" / _PLANNER, scripts / _PLANNER)
-        # Split layout: KAKAO_SEND="$ENGINE_DIR/scripts/kakao_send.sh", run with bash.
-        _write_exec(scripts / "kakao_send.sh",
+        # Split layout: NOTIFY_SEND="$ENGINE_DIR/scripts/notify_send.sh", run with bash.
+        _write_exec(scripts / "notify_send.sh",
                     f'#!/bin/sh\nexec {sys.executable} {self.bin / "fakesend"} "$@"\n')
         _write_exec(self.bin / "fakesend", _FAKE_SEND)
         self.script = scripts / _PLANNER

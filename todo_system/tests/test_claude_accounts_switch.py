@@ -1317,7 +1317,7 @@ def test_collect_notifies_switch_once_and_paused_once(iso):
         fail(fresh("c11"), {**deferred, "account_switch": paused})
     assert routed[-1][0] == "account-paused"
     # a notify failure is swallowed, as everywhere else; a malformed switch is ignored
-    orch.notify = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("kakao down"))
+    orch.notify = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("slack down"))
     fail(fresh("c12"), {**deferred, "account_switch": switch})
     assert ledger.load("t").state == A.FAILED and routed[-1][0] == "account-switch:school:dev"
     n_routed = len(routed)

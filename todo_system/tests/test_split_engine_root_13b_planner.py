@@ -32,7 +32,7 @@ import pytest
 
 _REAL_ENGINE = Path(__file__).resolve().parents[2]
 _PLANNER = "planner_tick.sh"
-_SEND = "kakao_send.sh"
+_SEND = "notify_send.sh"
 _BRANCH_LINE = 'if [[ ! -f "$ENGINE_DIR/pyproject.toml" && -n "${MACP_PYTHON:-}" ]]; then'
 # The PATH tail every case shares: system tools, no uv (it lives in a user dir).
 _SYSTEM_PATH = "/usr/bin:/bin"
@@ -72,7 +72,7 @@ if os.environ.get("SEAM_PLANNER_HIT") == "1":
 _FAKE_SQLITE = "#!/bin/sh\nexit 0\n"
 
 _STUB_SEND = r'''#!/bin/sh
-printf '{"tool":"kakao","script":"%s","cwd":"%s"}\n' "$0" "$PWD" >> "$SEAM_TEST_LOG"
+printf '{"tool":"Slack","script":"%s","cwd":"%s"}\n' "$0" "$PWD" >> "$SEAM_TEST_LOG"
 '''
 
 _GIT_ENV = {
@@ -106,7 +106,7 @@ class _Harness:
 
     def engine(self, *, pyproject: bool) -> Path:
         """<site>/todo_system/_engine with a copy of the real script and a stub
-        kakao_send.sh; the pyproject marker makes it look like a checkout."""
+        notify_send.sh; the pyproject marker makes it look like a checkout."""
         root = self.tmp / "site" / "todo_system" / "_engine"
         scripts = root / "scripts"
         scripts.mkdir(parents=True)
@@ -218,9 +218,9 @@ def test_installed_layout_skips_the_uv_guard(tmp_path):
     assert len(h.calls("claude")) == 1
 
 
-def test_installed_layout_alerts_through_the_engine_kakao_script(tmp_path):
+def test_installed_layout_alerts_through_the_engine_notify_script(tmp_path):
     """The post-verify alert: cwd is the vault, which has no scripts/, so the
-    engine's own kakao_send.sh is named by path."""
+    engine's own notify_send.sh is named by path."""
     h = _Harness(tmp_path)
     engine = h.engine(pyproject=False)
     env = {**_GIT_ENV, "GIT_CEILING_DIRECTORIES": str(tmp_path), "HOME": str(h.home)}
@@ -232,10 +232,10 @@ def test_installed_layout_alerts_through_the_engine_kakao_script(tmp_path):
 
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert "WARN planner commit landed on worker/*" in r.stdout, r.stdout
-    kakao = h.calls("kakao")
-    assert len(kakao) == 1, (kakao, r.stdout, r.stderr)
-    assert kakao[0]["script"] == f"{engine}/scripts/{_SEND}", kakao
-    assert kakao[0]["cwd"] == str(h.vault), kakao
+    Slack = h.calls("Slack")
+    assert len(Slack) == 1, (Slack, r.stdout, r.stderr)
+    assert Slack[0]["script"] == f"{engine}/scripts/{_SEND}", Slack
+    assert Slack[0]["cwd"] == str(h.vault), Slack
     assert h.calls("uv") == []
 
 
@@ -314,8 +314,8 @@ def test_planner_tick_declares_the_installed_branch_once():
     text = (_REAL_ENGINE / "scripts" / _PLANNER).read_text(encoding="utf-8")
     assert text.count(_BRANCH_LINE) == 1
     assert 'ENGINE_PY="$MACP_PYTHON -P"' in text
-    assert 'KAKAO_SEND="$ENGINE_DIR/scripts/kakao_send.sh"' in text
-    assert 'bash "$KAKAO_SEND"' in text
+    assert 'NOTIFY_SEND="$ENGINE_DIR/scripts/notify_send.sh"' in text
+    assert 'bash "$NOTIFY_SEND"' in text
     assert subprocess.run(["bash", "-n", str(_REAL_ENGINE / "scripts" / _PLANNER)]).returncode == 0
 
 

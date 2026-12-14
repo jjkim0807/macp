@@ -132,7 +132,7 @@ def test_dirty_skips(tmp_path, capsys):
 
 def test_dirty_check_ignores_untracked_files(tmp_path):
     """The dirty probe asks git for tracked changes only — an untracked runtime
-    log must not count (2026-11-26: logs/kakao_* stalled every pull)."""
+    log must not count (2026-11-26: logs/ alert-state files stalled every pull)."""
     engine, vault = _checkout(tmp_path)
     fake = FakeRun(_clean_behind_responses())
 
@@ -289,16 +289,16 @@ def _head(repo):
 
 def test_real_git_untracked_logs_still_fast_forwards(real_checkout):
     engine, upstream, vault = real_checkout
-    (engine / "logs").mkdir()
-    (engine / "logs" / "kakao_digest.jsonl").write_text("{}\n")
-    (engine / "logs" / "kakao_route.log").write_text("x\n")
+    (engine / "logs" / "notify").mkdir(parents=True)
+    (engine / "logs" / "notify" / "digest.jsonl").write_text("{}\n")
+    (engine / "logs" / "notify" / "route.log").write_text("x\n")
     new = _push_change(upstream)
 
     reasons = worker.pull_engine_checkout(engine=engine, vault=vault)
 
     assert reasons == []
     assert _head(engine) == new
-    assert (engine / "logs" / "kakao_route.log").exists()  # untouched
+    assert (engine / "logs" / "notify" / "route.log").exists()  # untouched
     assert not (vault / "Worker" / "_state" / "engine-pull-skips").exists()
 
 

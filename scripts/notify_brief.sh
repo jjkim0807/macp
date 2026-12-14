@@ -6,8 +6,6 @@
 # - No Slack secret (<vault>/.secrets/notify-slack.json) → one WARN line, exit 0.
 # - A failed Slack send is a WARN, exit 0 — the brief itself already exists.
 # - Today's brief missing → ERROR, exit 1 (run brief.sh first).
-# - scripts/notify_kakao.sh is the old name of this script: a shim that execs
-#   this file, kept until the shim-removal task.
 
 set -euo pipefail
 
@@ -15,11 +13,11 @@ set -euo pipefail
 # the push a silent no-op on another host). ENGINE_DIR is this script's own
 # checkout: _build_brief_message.py, slack_send.py and the todo_system package
 # live there. VAULT_DIR is where the data lives (.secrets/, logs/,
-# Todo/Briefings/, .macp/config.toml): KAKAO_VAULT_DIR (historical test seam)
-# wins, then MACP_VAULT_ROOT (split install, engine checkout != vault), then the
-# engine checkout itself (combined layout).
+# Todo/Briefings/, .macp/config.toml): NOTIFY_VAULT_DIR (test seam) wins, then
+# MACP_VAULT_ROOT (split install, engine checkout != vault), then the engine
+# checkout itself (combined layout).
 ENGINE_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VAULT_DIR="${KAKAO_VAULT_DIR:-${MACP_VAULT_ROOT:-$ENGINE_DIR}}"
+VAULT_DIR="${NOTIFY_VAULT_DIR:-${MACP_VAULT_ROOT:-$ENGINE_DIR}}"
 LOG_DIR="$VAULT_DIR/logs"
 TODAY="$(date +%F)"
 BRIEF_FILE="$VAULT_DIR/Todo/Briefings/${TODAY}.md"
@@ -40,10 +38,8 @@ fi
 
 mkdir -p "$LOG_DIR"
 
-# The log file keeps its pre-rename name so the vault's log history and the
-# pointer in brief.sh stay continuous.
 log() {
-  echo "[$NOW_TS] notify_brief: $*" | tee -a "$LOG_DIR/notify_kakao.out.log"
+  echo "[$NOW_TS] notify_brief: $*" | tee -a "$LOG_DIR/notify_brief.out.log"
 }
 
 if [[ ! -f "$BRIEF_FILE" ]]; then
@@ -79,7 +75,7 @@ if [[ ! -f "$SLACK_SEND_PY" ]]; then
   log "WARN slack_send.py missing: $SLACK_SEND_PY"
   exit 0
 fi
-if SLACK_ERR="$(KAKAO_VAULT_DIR="$VAULT_DIR" NOTIFY_CHANNEL_KEY=default /usr/bin/python3 "$SLACK_SEND_PY" "$MESSAGE_TEXT" "$BRIEF_URL" 2>&1)"; then
+if SLACK_ERR="$(NOTIFY_VAULT_DIR="$VAULT_DIR" NOTIFY_CHANNEL_KEY=default /usr/bin/python3 "$SLACK_SEND_PY" "$MESSAGE_TEXT" "$BRIEF_URL" 2>&1)"; then
   log "slack brief sent (default channel)"
 else
   log "WARN slack brief: ${SLACK_ERR:-send failed}"

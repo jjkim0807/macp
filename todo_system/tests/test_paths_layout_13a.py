@@ -229,7 +229,7 @@ def test_gitignore_blocks_a_stray_engine_marker_in_the_checkout():
 
 # --- fresh-interpreter: the helpers never depend on in-process state ----------
 
-_SCRUB = ("MAESTRO_VAULT_DIR", "KAKAO_VAULT_DIR", "MACP_VAULT_ROOT", "PYTHONPATH")
+_SCRUB = ("MAESTRO_VAULT_DIR", "NOTIFY_VAULT_DIR", "MACP_VAULT_ROOT", "PYTHONPATH")
 
 _PROBE = (
     "import json\n"
@@ -273,7 +273,7 @@ def test_resolver_source_keys_on_the_marker_before_sibling_scripts():
 # --- Phase 3: every import-time vault_root(start=...) goes through the helper --
 
 # (module path, attribute) of every engine module that resolves a vault root into
-# a constant at import. The per-call sites (kakao_format._vault_root,
+# a constant at import. The per-call sites (notify_format._vault_root,
 # Orchestrator._task_title, trace.render) are covered by the source ratchet only.
 _MODULE_ROOTS = (
     ("todo_system.worker", "ROOT"),
@@ -312,7 +312,7 @@ _ANCHORED_SOURCES = (
     "todo_system/notify_format.py",
     "scripts/health_report.py",
     "scripts/macp_dashboard.py",
-    "scripts/kakao_digest_send.py",
+    "scripts/notify_digest_send.py",
     "scripts/macp_monitor.py",
     "scripts/claude_auth_watch.py",
     "scripts/claude_model_autoswitch.py",

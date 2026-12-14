@@ -4,8 +4,8 @@
   Slack incoming webhook: it records every POST body and replays a scripted
   response queue, so no test can reach Slack.
 * :class:`NotifyVault` — a throwaway vault the scripts are pointed at through
-  ``KAKAO_VAULT_DIR`` (the historical test seam), with a from-scratch env so an
-  ambient ``NOTIFY_*`` / ``KAKAO_*`` variable on the developer's shell cannot
+  ``NOTIFY_VAULT_DIR`` (the historical test seam), with a from-scratch env so an
+  ambient ``NOTIFY_*`` / ``SLACK_*`` variable on the developer's shell cannot
   leak into a case.
 
 The scripts are ``#!/bin/zsh`` but are invoked with ``bash`` (and with zsh too
@@ -119,7 +119,7 @@ def run_script(script: Path, *args: str, home: Path, shell: str = "bash",
 
 
 class NotifyVault:
-    """A throwaway vault the notify scripts are pointed at via KAKAO_VAULT_DIR."""
+    """A throwaway vault the notify scripts are pointed at via NOTIFY_VAULT_DIR."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -130,10 +130,10 @@ class NotifyVault:
     def write_slack(self, mapping: dict[str, str]) -> Path:
         return write_slack_secret(self.root, mapping)
 
-    def log(self, name: str = "kakao_send.out.log") -> str:
+    def log(self, name: str = "notify_send.out.log") -> str:
         path = self.root / "logs" / name
         return path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
 
     def run(self, script: Path, *args: str, shell: str = "bash", **env_extra: str | None):
-        env = {"KAKAO_VAULT_DIR": str(self.root), **env_extra}
+        env = {"NOTIFY_VAULT_DIR": str(self.root), **env_extra}
         return run_script(script, *args, home=self.root, shell=shell, **env)

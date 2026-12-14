@@ -46,7 +46,7 @@ _SCRUB = (
     "VIRTUAL_ENV",
     "UV_PROJECT_ENVIRONMENT",
     "MAESTRO_VAULT_DIR",
-    "KAKAO_VAULT_DIR",
+    "NOTIFY_VAULT_DIR",
     "MACP_VAULT_ROOT",
 )
 _ENGINE_SCRIPTS = "todo_system/_engine/scripts/"
@@ -156,7 +156,7 @@ def test_wheel_shell_scripts_have_exec_bit(installed):
                if zi.filename.startswith(_ENGINE_SCRIPTS) and zi.filename.endswith(".sh")]
     names = [zi.filename for zi in scripts]
     assert f"{_ENGINE_SCRIPTS}orchestrator_tick.sh" in names, names
-    assert f"{_ENGINE_SCRIPTS}kakao_send.sh" in names, names
+    assert f"{_ENGINE_SCRIPTS}notify_send.sh" in names, names
     # The two gate scripts were 100644 in git until this leaf. The identifier gate
     # excludes itself from the public export, so an exported tree lacks it.
     assert f"{_ENGINE_SCRIPTS}check_engine_isolation.sh" in names, names
@@ -217,7 +217,7 @@ def test_engine_script_dry_run_python_script_uses_the_venv_interpreter(installed
 def test_engine_script_list_and_unknown_name(installed, vault, empty_cwd):
     proc = _ok(_py(installed, vault, empty_cwd, "-m", "todo_system.engine_script", "--list"),
                "engine_script --list")
-    assert "orchestrator_tick.sh" in proc.stdout and "kakao_send.sh" in proc.stdout, proc.stdout
+    assert "orchestrator_tick.sh" in proc.stdout and "notify_send.sh" in proc.stdout, proc.stdout
     assert "site-packages" in proc.stdout, proc.stdout
 
     proc = _py(installed, vault, empty_cwd, "-m", "todo_system.engine_script", "no-such-script.sh")
@@ -306,6 +306,6 @@ def test_installed_module_fails_loudly_outside_vault(installed, empty_cwd):
 def test_installed_engine_script_works_without_env(installed, empty_cwd):
     # Engine files ship with the code: resolution needs no vault at all.
     proc = _ok(_py_no_env(installed, empty_cwd, "-m", "todo_system.engine_script",
-                          "--dry-run", "kakao_send.sh"), "engine_script with no env")
+                          "--dry-run", "notify_send.sh"), "engine_script with no env")
     got = _dry_run(proc)
-    assert Path(got["script"]).parts[-4:] == ("todo_system", "_engine", "scripts", "kakao_send.sh")
+    assert Path(got["script"]).parts[-4:] == ("todo_system", "_engine", "scripts", "notify_send.sh")

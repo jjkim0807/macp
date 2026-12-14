@@ -1,13 +1,7 @@
 """Self-limiting alert composition + noise-tier routing for notifications.
 
-This is the module body. ``todo_system/kakao_format.py`` is a compatibility
-shim that aliases this very module object (``sys.modules``), so the old import
-name keeps working — and a monkeypatch through either name hits the same
-attributes — until the shim-removal task deletes it.
-
 The channel is Slack, whose practical text limit is generous (~4000 chars):
-:data:`NOTIFY_TEXT_LIMIT` is that budget (``KAKAO_TEXT_LIMIT`` is the same value
-under its old name). The old Kakao memo path used to blind-cut anything over 180
+:data:`NOTIFY_TEXT_LIMIT` is that budget. The old memo path used to blind-cut anything over 180
 chars, which would happily bisect a sha, a URL, or the very sentence that tells
 a human what to do — and a truncated sha still looks like a usable one, so the
 person copies it and fails. The rule that came out of that stays: every alert
@@ -27,8 +21,8 @@ a near-leaf: the only things it imports from ``todo_system`` are the stdlib-only
 ``paths`` resolver (which itself pulls in no third-party or project package) and
 ``i18n`` (the message table, which pulls only ``paths``), so it still loads under
 bare ``/usr/bin/python3``. ``human`` re-exports
-:data:`KAKAO_TEXT_LIMIT` so orchestrator-side callers keep the single name
-``human.KAKAO_TEXT_LIMIT`` to reference, while the two launchd scripts import this
+:data:`NOTIFY_TEXT_LIMIT` so orchestrator-side callers keep the single name
+``human.NOTIFY_TEXT_LIMIT`` to reference, while the two launchd scripts import this
 leaf directly.
 """
 
@@ -44,10 +38,8 @@ from pathlib import Path
 from . import i18n, paths
 
 # Slack's practical text budget (~4000 chars). This is the ONLY definition of
-# the compose budget in the codebase. KAKAO_TEXT_LIMIT is the old name of the
-# same value (human.KAKAO_TEXT_LIMIT re-exports it and tests import it).
+# the compose budget in the codebase (human.NOTIFY_TEXT_LIMIT re-exports it).
 NOTIFY_TEXT_LIMIT = 4000
-KAKAO_TEXT_LIMIT = NOTIFY_TEXT_LIMIT
 
 _ELLIPSIS = "…"
 
@@ -115,11 +107,11 @@ def compose_alert(headline: str, lines: Iterable[str] = (), *, tail: str = "") -
 # One judgement decides the tier: does the person receiving this have to act
 # within hours? immediate = yes (or money/security/data loss is on the line);
 # digest = worth knowing, nothing to do — queued and delivered ONCE a day by
-# scripts/kakao_digest_send.py; silent = expected behaviour, log only. Callers
+# scripts/notify_digest_send.py; silent = expected behaviour, log only. Callers
 # OPT IN: a call that names no level stays an immediate send, byte for byte, so
 # an alert can never quietly disappear because its sender predates the tiers.
 # When in doubt: immediate — and so on ANY routing failure below (fail-open).
-# Tier assignments per sender live in scripts/KAKAO_ALERTS.md.
+# Tier assignments per sender live in scripts/NOTIFY_ALERTS.md.
 
 LEVEL_IMMEDIATE = "immediate"
 LEVEL_DIGEST = "digest"
@@ -135,7 +127,7 @@ _DEDUP_KEEP_S = 7 * 24 * 3600.0
 
 
 def _vault_root() -> Path:
-    """The vault this alert state lives under. KAKAO_VAULT_DIR is the same
+    """The vault this alert state lives under. NOTIFY_VAULT_DIR is the same
     test-only seam notify_send.sh honours and it stays TOP priority: when set it
     wins outright and the shared resolver is never consulted. Unset (production)
     the fallback goes through paths.vault_root() anchored at
@@ -143,14 +135,14 @@ def _vault_root() -> Path:
     byte-identical to the old Path(__file__).resolve().parents[1] this module sat
     on; in an installed wheel the anchor is None and the cwd-upward search runs
     instead of a site-packages anchor."""
-    env = _os.environ.get("KAKAO_VAULT_DIR")
+    env = _os.environ.get("NOTIFY_VAULT_DIR")
     root = Path(env) if env else paths.vault_root(start=paths.vault_search_start())
     if _is_bare_engine_tree(root):
         # notify_send.sh falls back to its own engine checkout as the data root
-        # when the caller sets neither KAKAO_VAULT_DIR nor MACP_VAULT_ROOT, and
-        # hands that to kakao_route.py as KAKAO_VAULT_DIR. Writing routing state
-        # there left untracked logs/kakao_digest.jsonl + kakao_route.log in the
-        # HQ engine checkout, which stalled its auto-pull for a day (2026-11-26).
+        # when the caller sets neither NOTIFY_VAULT_DIR nor MACP_VAULT_ROOT, and
+        # hands that to notify_route.py as NOTIFY_VAULT_DIR. Writing routing state
+        # there left untracked digest-queue + route-log files in the HQ engine
+        # checkout, which stalled its auto-pull for a day (2026-11-26).
         # Refuse: route() degrades to an immediate send, losing nothing.
         raise paths.VaultRootError(
             f"refusing to keep alert state in the engine checkout {root}: set "
@@ -161,12 +153,9 @@ def _vault_root() -> Path:
 def _is_bare_engine_tree(root: Path) -> bool:
     """True for an engine source tree that is not also a vault: it ships this
     module but carries no ``.macp/config.toml`` marker. A combined layout (engine
-    checkout == vault) always has the marker, so it is never refused. The old
-    shim name counts too, so an engine tree from either side of the rename is
-    recognised."""
+    checkout == vault) always has the marker, so it is never refused."""
     try:
-        pkg = root / "todo_system"
-        ships = (pkg / "notify_format.py").is_file() or (pkg / "kakao_format.py").is_file()
+        ships = (root / "todo_system" / "notify_format.py").is_file()
         return ships and not (root / ".macp" / "config.toml").is_file()
     except OSError:
         return False
@@ -175,16 +164,36 @@ def _is_bare_engine_tree(root: Path) -> bool:
 def sender_env(vault: Path | str | None, base: dict | None = None) -> dict[str, str]:
     """Environment for spawning ``scripts/notify_send.sh`` from Python.
 
-    The script resolves its data root as KAKAO_VAULT_DIR → MACP_VAULT_ROOT → its
+    The script resolves its data root as NOTIFY_VAULT_DIR → MACP_VAULT_ROOT → its
     own engine checkout. A caller that already resolved the vault passes it here
     so the last fallback (alert state and logs written into the engine tree) can
-    never be reached from the engine's own senders. An inherited KAKAO_VAULT_DIR /
+    never be reached from the engine's own senders. An inherited NOTIFY_VAULT_DIR /
     MACP_VAULT_ROOT is left alone, so the test seam and an explicit split install
     keep their precedence."""
     env = dict(_os.environ if base is None else base)
-    if vault and not env.get("KAKAO_VAULT_DIR") and not env.get("MACP_VAULT_ROOT"):
+    if vault and not env.get("NOTIFY_VAULT_DIR") and not env.get("MACP_VAULT_ROOT"):
         env["MACP_VAULT_ROOT"] = str(vault)
     return env
+
+
+# Routing state lives in its own directory under the vault's logs/. The
+# directory carries a `.gitignore` of `*`, so the queue / dedup / route files
+# stay untracked in any vault without that vault's own .gitignore naming them.
+STATE_SUBDIR = "notify"
+DIGEST_QUEUE_NAME = "digest.jsonl"
+DIGEST_SENT_NAME = "digest.sent.jsonl"
+
+
+def state_dir(root: Path | str) -> Path:
+    """``<root>/logs/notify`` — created on demand with a self-ignoring
+    ``.gitignore`` (``*``). Callers: :func:`route` and
+    ``scripts/notify_digest_send.py``."""
+    d = Path(root) / "logs" / STATE_SUBDIR
+    d.mkdir(parents=True, exist_ok=True)
+    ignore = d / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("*\n", encoding="utf-8")
+    return d
 
 
 def _locked_append(path: Path, text: str) -> None:
@@ -234,10 +243,10 @@ def route(
     """
     try:
         now = _time.time() if now is None else float(now)
-        root = None if (digest_path and dedup_path and log_path) else _vault_root()
-        digest_p = Path(digest_path) if digest_path else root / "logs" / "kakao_digest.jsonl"
-        dedup_p = Path(dedup_path) if dedup_path else root / "logs" / "kakao_dedup.json"
-        log_p = Path(log_path) if log_path else root / "logs" / "kakao_route.log"
+        sdir = None if (digest_path and dedup_path and log_path) else state_dir(_vault_root())
+        digest_p = Path(digest_path) if digest_path else sdir / DIGEST_QUEUE_NAME
+        dedup_p = Path(dedup_path) if dedup_path else sdir / "dedup.json"
+        log_p = Path(log_path) if log_path else sdir / "route.log"
         lvl = (level or "").strip().lower() or LEVEL_IMMEDIATE
 
         if lvl == LEVEL_DIGEST:
@@ -317,7 +326,7 @@ def compose_digest(entries: list[dict]) -> str:
     same headline kind collapse to one "×N" line; singletons keep their first
     line (word-clipped, so a slug is never bisected). Lines that still overflow
     are dropped whole by compose_alert — the FULL entries survive in
-    logs/kakao_digest.sent.jsonl, and the headline always carries the count."""
+    logs/notify/digest.sent.jsonl, and the headline always carries the count."""
     headline = i18n.t("digest.headline_fyi", n=len(entries))
     empty = i18n.t("digest.empty_entry")
     groups: dict[str, list[str]] = {}

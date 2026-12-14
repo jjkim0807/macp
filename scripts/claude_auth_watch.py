@@ -115,43 +115,43 @@ def log(line: str) -> None:
     print(line)
 
 
-KAKAO_SCRIPT = pathlib.Path(__file__).resolve().parent / "kakao_send.sh"
+NOTIFY_SCRIPT = pathlib.Path(__file__).resolve().parent / "notify_send.sh"
 
 
-def _compose_kakao_text(title: str, message: str) -> str:
+def _compose_alert_text(title: str, message: str) -> str:
     """Self-limiting memo text for an auth alert: headline 🔐<title> + the remedy
     as a word-clipped tail. Pure (no send), so it is unit-testable without reaching
-    the real kakao channel ([[tests-reach-real-alert-sender]]); replaces the blind
+    the real Slack channel ([[tests-reach-real-alert-sender]]); replaces the blind
     `[:179]` cut that could bisect the /login instruction it exists to deliver."""
     return compose_alert(f"🔐 {title}", tail=message)
 
 
 def notify(title: str, message: str, link: str | None = None,
            level: str | None = None) -> None:
-    """Kakao + desktop banner. Both are best effort.
+    """Slack + desktop banner. Both are best effort.
 
-    This used to be desktop-banner only; on 2026-09-07 it switched to Kakao first: this
+    This used to be desktop-banner only; on 2026-09-07 it switched to Slack first: this
     warning fires in a launchd headless context (osascript itself may be refused), and
     a banner simply vanishes if nobody is looking at the screen. An auth expiry is the
     kind of thing that, if missed, kills the whole automation, so it has to go to a
-    channel that is actually read. Kakao is the path kakao_send.sh already uses for
+    channel that is actually read. Slack is the path notify_send.sh already uses for
     other alerts (compose_alert guarantees the length — no blind cut). `link` is passed
-    as kakao_send.sh's 2nd argument (the open button).
+    as notify_send.sh's 2nd argument (the open button).
 
-    `level` is the noise-tier opt-in (scripts/KAKAO_ALERTS.md): because of the stdlib
-    constraint it does not import the router and instead goes through kakao_send.sh's
-    KAKAO_LEVEL env path. None (the default) leaves the env untouched, so it is the
+    `level` is the noise-tier opt-in (scripts/NOTIFY_ALERTS.md): because of the stdlib
+    constraint it does not import the router and instead goes through notify_send.sh's
+    NOTIFY_LEVEL env path. None (the default) leaves the env untouched, so it is the
     same immediate send as before."""
-    if KAKAO_SCRIPT.exists():
+    if NOTIFY_SCRIPT.exists():
         try:
-            args = [str(KAKAO_SCRIPT), _compose_kakao_text(title, message)]
+            args = [str(NOTIFY_SCRIPT), _compose_alert_text(title, message)]
             if link:
                 args.append(link)
-            # The vault this module resolved, so kakao_send.sh never falls back
+            # The vault this module resolved, so notify_send.sh never falls back
             # to the engine checkout as its data root (logs/ written there).
             env = sender_env(VAULT)
             if level:
-                env["KAKAO_LEVEL"] = level
+                env["NOTIFY_LEVEL"] = level
             subprocess.run(args, capture_output=True, timeout=30, env=env)
         except Exception:
             pass

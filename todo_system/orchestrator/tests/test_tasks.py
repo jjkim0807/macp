@@ -531,7 +531,7 @@ class MdFingerprintTest(unittest.TestCase):
 
     def test_a_failing_cli_import_is_no_evidence_not_an_exception(self):
         # A tick mid-code-update can fail `from todo_system import cli` (the
-        # 2026-09-17 kakao_format ImportError); _retry's DONE path calls this bare.
+        # 2026-09-17 notify_format ImportError); _retry's DONE path calls this bare.
         (self.tmp / "t.md").write_bytes(b"---\nstatus: done\n---\n# t\n")
         real_import = __import__
 

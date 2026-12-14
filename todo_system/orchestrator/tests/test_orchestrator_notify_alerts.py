@@ -1,12 +1,12 @@
-"""Worst-input render tests for every orchestrator KakaoTalk alert kind.
+"""Worst-input render tests for every orchestrator Slack alert kind.
 
-The notifier is injected (captures ``(text, link)``), so no real Kakao send ever
+The notifier is injected (captures ``(text, link)``), so no real Slack send ever
 happens ([[tests-reach-real-alert-sender]]). Each alert kind is composed from a
 worst-case input (a long slug, hundreds of chars of English blocked_on/last_note,
 many shas, a long PR URL) and checked for the three invariants the task fixes:
 
-  * ``len(text) <= KAKAO_TEXT_LIMIT`` — self-limiting, no reliance on the blind
-    kakao_send.sh cut;
+  * ``len(text) <= NOTIFY_TEXT_LIMIT`` — self-limiting, no reliance on the blind
+    notify_send.sh cut;
   * the human's action lives in the HEADLINE (line 1), so it can never be cut off;
   * a URL / sha is never bisected — the PR URL rides in the ``link`` argument
     (the "열기" button), shas ride as whole lines.
@@ -38,10 +38,10 @@ BLOCKER_1942 = (
     "and 200s with one."
 )
 LONG_PR_URL = "https://github.com/example-org/MaestroACP/pull/123456"
-LIMIT = human.KAKAO_TEXT_LIMIT
+LIMIT = human.NOTIFY_TEXT_LIMIT
 
 
-class KakaoAlertRenderTest(unittest.TestCase):
+class AlertRenderTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)

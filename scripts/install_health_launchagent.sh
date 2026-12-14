@@ -4,7 +4,7 @@
 # whether the automation's safety nets themselves are still alive.
 #
 # 정상이면 무음: the report always lands in Memory/episodes/YYYY-MM-DD-health.md,
-# kakao fires only when a check WARNs. The default invocation does NOT git-commit
+# Slack fires only when a check WARNs. The default invocation does NOT git-commit
 # the episode (avoids index.lock races with the orchestrator tick) — commit it
 # manually or run health_report.py --commit yourself.
 #

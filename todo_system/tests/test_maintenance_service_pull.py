@@ -95,7 +95,7 @@ def tick(tmp_path, monkeypatch):
     monkeypatch.setattr(worker.browser_watch, "check_login_watch", lambda **kw: None)
     monkeypatch.setattr(worker.maintenance_disk, "check_and_prune", lambda **kw: None)
     pages: list[str] = []
-    monkeypatch.setattr(worker, "kakao_notify", lambda msg, *a, **kw: pages.append(msg))
+    monkeypatch.setattr(worker, "notify_send", lambda msg, *a, **kw: pages.append(msg))
     fleet = Fleet(tmp_path)
 
     def run_tick(*names):

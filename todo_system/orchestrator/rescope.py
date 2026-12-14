@@ -3,7 +3,7 @@
 When a task's Implement (or Verify) stage stops with "this needs re-scoping
 beyond a single Implement stage", until now Verify set `blocked_on` and the
 orchestrator's `collect()` parked it as `AWAITING_HUMAN`, sending a ⛔
-KakaoTalk alert (2026-10-10 `dancemirror-unified-projects` took exactly this
+Slack alert (2026-10-10 `dancemirror-unified-projects` took exactly this
 path). But if the worker left a **machine-readable split plan**
 (`rescope.json`) in the run directory and it satisfies the safety conditions,
 no human judgment is needed — just create 2-5 sub-tasks from the plan, chain
@@ -59,7 +59,7 @@ ALERT_RESCOPE_PENDING = "rescope-pending"
 _ALERT_BLOCKED = "blocked"
 
 # notify levels (= notify_format.LEVEL_DIGEST / LEVEL_IMMEDIATE). Mirrored as
-# strings instead of importing kakao_format, for engine isolation — the caller
+# strings instead of importing notify_format, for engine isolation — the caller
 # (_notify_routed) does the mapping.
 _LEVEL_DIGEST = "digest"
 _LEVEL_IMMEDIATE = "immediate"

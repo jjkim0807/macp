@@ -213,13 +213,13 @@ def invalidate_cache_if_unavailable(text: str) -> bool:
 
 
 def _default_notify(message: str) -> None:
-    """Best-effort kakao alert, imported lazily so this module stays stdlib-only
+    """Best-effort Slack alert, imported lazily so this module stays stdlib-only
     AT IMPORT (``check_engine_isolation.sh`` archives and imports the tree, and
     ``worker`` pulls in non-stdlib deps). The 24h-per-tier throttle lives in the
     cache (``alerted_ts``), so this is a plain immediate send."""
     try:
         from .. import worker
-        worker.kakao_notify(message)
+        worker.notify_send(message)
     except Exception:       # noqa: BLE001 — notification is best-effort
         pass
 
@@ -312,7 +312,7 @@ def resolve_model(*, use_cache: bool = True, tier: str = "heavy",
     better to pick, and probing it only burns a call.
 
     When a *fresh probe* resolves a tier to anything other than its first rung,
-    one downgrade alert is sent through `notify` (default: the lazy kakao path),
+    one downgrade alert is sent through `notify` (default: the lazy Slack path),
     throttled to once per tier per 24h via the cached `alerted_ts`. `now` and
     `notify` are injectable for tests (an injected clock + a fake notifier).
     """

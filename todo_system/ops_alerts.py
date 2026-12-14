@@ -1,6 +1,6 @@
 """Open and resolve a vault *human task* for an operational alert.
 
-Three maintenance watchers page a person through kakao/Slack when something only
+Three maintenance watchers page a person through Slack when something only
 a human can fix breaks — the HQ browser profile logs out, the root disk runs low,
 a Claude refresh token nears or passes its absolute expiry. A page scrolls away;
 the thing that needs doing then has no home on the dashboard. This module gives

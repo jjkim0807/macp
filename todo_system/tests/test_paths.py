@@ -633,7 +633,7 @@ def test_beta_publish_data_root_start_pins_install_dir_not_cwd(monkeypatch, tmp_
 
 # --- orchestrator/human + stages: engine root immune, vault-data root redirectable --
 # Both modules split their former single REPO_ROOT the way beta_publish did.
-# _ENGINE_ROOT (repo/install root, __file__-anchored) anchors scripts/kakao_send.sh
+# _ENGINE_ROOT (repo/install root, __file__-anchored) anchors scripts/notify_send.sh
 # + the subprocess cwd (human) — engine files that must NOT move under
 # MACP_VAULT_ROOT; stages' prompts sit in the package itself. _VAULT_DATA_ROOT resolves via
 # paths.vault_root(start=parents[2]) and anchors the Worker/assignments ledger
@@ -662,9 +662,9 @@ def test_human_roots_no_env_byte_identical_and_wired(monkeypatch, combined_layou
         mod = importlib.reload(human)
         root = combined_layout
         assert root == paths.engine_root()
-        # engine root + the kakao script it anchors (immune, __file__-anchored)
+        # engine root + the Slack script it anchors (immune, __file__-anchored)
         assert mod._ENGINE_ROOT == root
-        assert mod.KAKAO_SCRIPT == root / "scripts" / "kakao_send.sh"
+        assert mod.NOTIFY_SCRIPT == root / "scripts" / "notify_send.sh"
         # vault-data root byte-identical to the engine root when the env is unset;
         # it anchors the Worker/assignments ledger _ledger_corr reads.
         assert mod._VAULT_DATA_ROOT == root
@@ -685,10 +685,10 @@ def test_human_env_redirects_ledger_only_engine_immune(monkeypatch, tmp_path):
         assert mod._VAULT_DATA_ROOT == tmp_path
         assert mod._VAULT_DATA_ROOT / "Worker" / "assignments" == \
             tmp_path / "Worker" / "assignments"
-        # but the engine root and the kakao script stay pinned to the install
+        # but the engine root and the Slack script stay pinned to the install
         assert mod._ENGINE_ROOT == root
         assert mod._ENGINE_ROOT != tmp_path
-        assert mod.KAKAO_SCRIPT == root / "scripts" / "kakao_send.sh"
+        assert mod.NOTIFY_SCRIPT == root / "scripts" / "notify_send.sh"
     importlib.reload(human)
 
 
@@ -790,9 +790,9 @@ _SCRIPT_ROOT_ATTRS = [
     # is §10.6① / §11.6 (b1) brought forward to export time; the vault checkout keeps
     # its own coverage of those scripts elsewhere.
     ("export_db_snapshot", "VAULT_ROOT"),
-    # 묶음 B. kakao_digest_send is deliberately absent: its KAKAO_VAULT_DIR override
+    # 묶음 B. notify_digest_send is deliberately absent: its NOTIFY_VAULT_DIR override
     # breaks the plain-MACP_VAULT_ROOT contract this shared trio assumes, so it gets
-    # its own test_kakao_digest_send_vault_dir_priority below. (find_stale_worker_tasks
+    # its own test_notify_digest_send_vault_dir_priority below. (find_stale_worker_tasks
     # was here until 공개 분리 9 deleted the script — 참조 0, v2 원장으로 대체.)
     ("health_report", "VAULT"),
     ("macp_dashboard", "VAULT"),
@@ -916,52 +916,52 @@ def test_claude_auth_watch_rc_label_follows_label_prefix(monkeypatch, tmp_path):
         assert mod.RC_LABEL == f"{paths.label_prefix(start=mod.VAULT)}claude-remote-control"
 
 
-# --- kakao_digest_send: KAKAO_VAULT_DIR keeps priority over the resolver (묶음 B) --
-# Unlike the daemons above, kakao_digest_send historically honoured a KAKAO_VAULT_DIR
+# --- notify_digest_send: NOTIFY_VAULT_DIR keeps priority over the resolver (묶음 B) --
+# Unlike the daemons above, notify_digest_send historically honoured a NOTIFY_VAULT_DIR
 # override ahead of everything else and only fell back to Path(__file__).parents[1].
 # The resolver now supplies that fallback, but the override must still win — so this
 # script gets a dedicated three-case contract instead of joining _SCRIPT_ROOT_ATTRS.
 
 
-def test_kakao_digest_send_vault_dir_priority(monkeypatch, tmp_path, combined_layout, install_engine_at):
-    """KAKAO_VAULT_DIR outranks MACP_VAULT_ROOT; the resolver only owns the fallback.
+def test_notify_digest_send_vault_dir_priority(monkeypatch, tmp_path, combined_layout, install_engine_at):
+    """NOTIFY_VAULT_DIR outranks MACP_VAULT_ROOT; the resolver only owns the fallback.
 
     (a) neither env set          -> byte-identical install-dir fallback (live default),
                                     checked against a tmp combined layout;
-    (b) both env set             -> KAKAO_VAULT_DIR wins over MACP_VAULT_ROOT;
+    (b) both env set             -> NOTIFY_VAULT_DIR wins over MACP_VAULT_ROOT;
     (c) only MACP_VAULT_ROOT set -> the resolver's env branch supplies the root.
 
-    Each case delenvs KAKAO_VAULT_DIR explicitly so an ambient value in the runner's
+    Each case delenvs NOTIFY_VAULT_DIR explicitly so an ambient value in the runner's
     environment cannot leak into (a)/(c). _load_script_module re-execs the module
     fresh under the case's env, so VAULT is recomputed every time.
     """
     # warm the script's engine import before (a) patches paths.__file__
-    import todo_system.kakao_format  # noqa: F401
-    kakao_root = tmp_path / "kakao-root"
+    import todo_system.notify_format  # noqa: F401
+    notify_root = tmp_path / "notify-root"
     macp_root = tmp_path / "macp-root"
 
     # (a) neither env set -> byte-identical to the former parents[1] fallback: the
     # install root (here a tmp combined layout) is the vault.
     with monkeypatch.context() as m:
-        m.delenv("KAKAO_VAULT_DIR", raising=False)
+        m.delenv("NOTIFY_VAULT_DIR", raising=False)
         m.delenv("MACP_VAULT_ROOT", raising=False)
         install_engine_at(m, combined_layout)
-        mod = _load_script_module("kakao_digest_send")
+        mod = _load_script_module("notify_digest_send")
         assert mod.VAULT == combined_layout
         assert mod.VAULT == paths.engine_root()
 
-    # (b) both set -> KAKAO_VAULT_DIR takes precedence over MACP_VAULT_ROOT.
+    # (b) both set -> NOTIFY_VAULT_DIR takes precedence over MACP_VAULT_ROOT.
     with monkeypatch.context() as m:
-        m.setenv("KAKAO_VAULT_DIR", str(kakao_root))
+        m.setenv("NOTIFY_VAULT_DIR", str(notify_root))
         m.setenv("MACP_VAULT_ROOT", str(macp_root))
-        mod = _load_script_module("kakao_digest_send")
-        assert mod.VAULT == kakao_root
+        mod = _load_script_module("notify_digest_send")
+        assert mod.VAULT == notify_root
 
     # (c) only MACP_VAULT_ROOT set -> resolver env branch supplies the root.
     with monkeypatch.context() as m:
-        m.delenv("KAKAO_VAULT_DIR", raising=False)
+        m.delenv("NOTIFY_VAULT_DIR", raising=False)
         m.setenv("MACP_VAULT_ROOT", str(macp_root))
-        mod = _load_script_module("kakao_digest_send")
+        mod = _load_script_module("notify_digest_send")
         assert mod.VAULT == macp_root
 
     # real tree: the install root the resolver anchors at is the script's parents[1]

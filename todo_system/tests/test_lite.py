@@ -26,7 +26,7 @@ from todo_system import worker as worker_mod
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FAKE_SRC = Path(__file__).resolve().parent / "fixtures" / "lite_fake_claude" / "claude"
-DROP_PREFIXES = ("MACP_", "USAGE_GUARD_", "CLAUDE_", "ANTHROPIC_", "KAKAO_", "MAESTRO_",
+DROP_PREFIXES = ("MACP_", "USAGE_GUARD_", "CLAUDE_", "ANTHROPIC_", "MAESTRO_",
                  "GIT_", "XDG_", "WORKER_", "SLACK_")
 DROP_NAMES = ("VIRTUAL_ENV", "PYTHONPATH", "PYTHONSAFEPATH", "HOME")
 

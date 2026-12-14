@@ -21,7 +21,7 @@ two layouts cannot drift apart again. The ``scripts/*.py`` daemons bootstrap
 their first ``_INSTALL_DIR`` line cannot be the resolver; the ratchet pins the
 shape "bootstrap, then re-define through ``paths.engine_root()``" instead.
 
-The package conftest swaps ``worker.KAKAO_SEND_SCRIPT`` / ``human.KAKAO_SCRIPT``
+The package conftest swaps ``worker.NOTIFY_SEND_SCRIPT`` / ``human.NOTIFY_SCRIPT``
 in-process for every test, so the derived-constant checks run in a child
 interpreter (same reason as ``test_worker_engine_root``).
 
@@ -121,13 +121,13 @@ ENGINE_SCRIPTS = (
     "health_report.py",
     "macp_dashboard.py",
     "macp_monitor.py",
-    "kakao_digest_send.py",
+    "notify_digest_send.py",
     "claude_auth_watch.py",
     "claude_model_autoswitch.py",
     "export_db_snapshot.py",
 )
 # Env that would redirect the child away from the layout under test.
-_SCRUB = ("MAESTRO_VAULT_DIR", "KAKAO_VAULT_DIR", "MACP_VAULT_ROOT", "PYTHONPATH")
+_SCRUB = ("MAESTRO_VAULT_DIR", "NOTIFY_VAULT_DIR", "MACP_VAULT_ROOT", "PYTHONPATH")
 
 
 def _vault_skeleton(root: Path) -> Path:
@@ -208,9 +208,9 @@ _MODULES_PROBE = (
     "    'human._ENGINE_ROOT': human._ENGINE_ROOT,\n"
     "    'stages._ENGINE_ROOT': stages._ENGINE_ROOT,\n"
     "    'beta_publish._ENGINE_ROOT': beta_publish._ENGINE_ROOT,\n"
-    "    'worker.KAKAO_SEND_SCRIPT': worker.KAKAO_SEND_SCRIPT,\n"
+    "    'worker.NOTIFY_SEND_SCRIPT': worker.NOTIFY_SEND_SCRIPT,\n"
     "    'worker.HEALTH_REPORT_SCRIPT': worker.HEALTH_REPORT_SCRIPT,\n"
-    "    'human.KAKAO_SCRIPT': human.KAKAO_SCRIPT,\n"
+    "    'human.NOTIFY_SCRIPT': human.NOTIFY_SCRIPT,\n"
     "    'stages.COMMANDS_DIR': stages.COMMANDS_DIR,\n"
     "    'beta_publish.LOCK_DIR': beta_publish.LOCK_DIR,\n"
     "}\n"
@@ -229,9 +229,9 @@ def test_engine_modules_converge_on_engine_root_in_a_fresh_interpreter(tmp_path)
         "human._ENGINE_ROOT": root,
         "stages._ENGINE_ROOT": root,
         "beta_publish._ENGINE_ROOT": root,
-        "worker.KAKAO_SEND_SCRIPT": root / "scripts" / "kakao_send.sh",
+        "worker.NOTIFY_SEND_SCRIPT": root / "scripts" / "notify_send.sh",
         "worker.HEALTH_REPORT_SCRIPT": root / "scripts" / "health_report.py",
-        "human.KAKAO_SCRIPT": root / "scripts" / "kakao_send.sh",
+        "human.NOTIFY_SCRIPT": root / "scripts" / "notify_send.sh",
         "stages.COMMANDS_DIR": root / "todo_system" / "prompts",
         "beta_publish.LOCK_DIR": root / "Worker" / "_state" / "beta_locks",
     }
@@ -273,4 +273,4 @@ def test_health_report_install_dir_is_engine_root_in_process(tmp_path, monkeypat
     assert mod._INSTALL_DIR == paths.engine_root()
     assert Path(mod.VAULT).resolve() == vault.resolve()
     assert mod._INSTALL_DIR != Path(mod.VAULT)
-    assert mod.KAKAO_SEND_SH == paths.engine_root() / "scripts" / "kakao_send.sh"
+    assert mod.NOTIFY_SEND_SH == paths.engine_root() / "scripts" / "notify_send.sh"

@@ -54,7 +54,7 @@ from todo_system import daemonctl
 # _ENGINE_ROOT comes from paths.engine_root() — the repo root in a development
 # checkout, todo_system/_engine in an installed wheel — and is immune to
 # MACP_VAULT_ROOT: it anchors the files that ship with the engine —
-# scripts/kakao_send.sh and scripts/health_report.py (the stage prompts are
+# scripts/notify_send.sh and scripts/health_report.py (the stage prompts are
 # orchestrator.stages.COMMANDS_DIR, inside the package). ROOT
 # resolves through the vault resolver so vault data (Todo/, Worker/, logs/) is
 # read from a redirected vault. Its start= anchor is paths.vault_search_start():
@@ -592,7 +592,7 @@ def save_queue(queue: dict[str, Any]) -> None:
 # Module constant (not recomputed per call) so tests can point every send at a
 # recorder — or nowhere — with one monkeypatch (todo_system/conftest.py does the
 # latter for the whole suite). Engine file, so _ENGINE_ROOT, not the vault.
-KAKAO_SEND_SCRIPT = _ENGINE_ROOT / "scripts" / "kakao_send.sh"
+NOTIFY_SEND_SCRIPT = _ENGINE_ROOT / "scripts" / "notify_send.sh"
 
 # Notifications are an author-only opt-in. A channel is "configured" iff the
 # vault holds the Slack secret — the one file scripts/notify_send.sh sends
@@ -606,11 +606,11 @@ _notify_disabled_warned = False
 def _notify_channel_configured() -> bool:
     """True iff a notification channel is set up in the vault. Mirrors
     scripts/notify_send.sh's own vault-dir precedence
-    (``KAKAO_VAULT_DIR`` → ``MACP_VAULT_ROOT`` → engine root) so the test seam's
+    (``NOTIFY_VAULT_DIR`` → ``MACP_VAULT_ROOT`` → engine root) so the test seam's
     redirect is honoured, and its secret file (``.secrets/notify-slack.json``).
     Never raises — any OSError means "no channel"."""
     try:
-        vault = Path(os.environ.get("KAKAO_VAULT_DIR")
+        vault = Path(os.environ.get("NOTIFY_VAULT_DIR")
                      or os.environ.get("MACP_VAULT_ROOT")
                      or str(ROOT))
         return (vault / ".secrets" / "notify-slack.json").exists()
@@ -618,17 +618,17 @@ def _notify_channel_configured() -> bool:
         return False
 
 
-def kakao_notify(message: str, link: str | None = None, *,
+def notify_send(message: str, link: str | None = None, *,
                  level: str | None = None, event_key: str | None = None) -> None:
     """Best-effort Slack notification. Never raises; failure is logged by the script.
 
-    Calls scripts/kakao_send.sh (the old-name shim of notify_send.sh), which is
+    Calls scripts/notify_send.sh (the old-name shim of notify_send.sh), which is
     itself non-fatal. We
     intentionally do not block the worker on notification failures. `link`, when
     given, is passed as the script's 2nd arg (the "Open" button target), so detail
     can live at a URL instead of being crammed into — and cut from — the text.
 
-    `level` / `event_key` are the OPT-IN noise tiers (scripts/KAKAO_ALERTS.md):
+    `level` / `event_key` are the OPT-IN noise tiers (scripts/NOTIFY_ALERTS.md):
     both None — every pre-existing call — keeps today's immediate send without
     touching any routing state. digest/silent are handled in-process (no spawn);
     an immediate send with an event_key may be suppressed into the window's next
@@ -657,11 +657,11 @@ def kakao_notify(message: str, link: str | None = None, *,
                   "<vault>/.secrets — suppressing sends for this process",
                   file=sys.stderr)
         return
-    if not KAKAO_SEND_SCRIPT.exists():
+    if not NOTIFY_SEND_SCRIPT.exists():
         return
     try:
         subprocess.run(
-            ["bash", str(KAKAO_SEND_SCRIPT), message] + ([link] if link else []),
+            ["bash", str(NOTIFY_SEND_SCRIPT), message] + ([link] if link else []),
             timeout=15,
             check=False,
             capture_output=True,
@@ -671,11 +671,11 @@ def kakao_notify(message: str, link: str | None = None, *,
         pass
 
 
-# -- Self-limiting composers for the worker's own kakao alerts ----------------
+# -- Self-limiting composers for the worker's own Slack alerts ----------------
 # Every worker alert leads with an emoji headline (what happened + what to do or
 # "no action needed"); free-form detail (an English planner reason) rides as a
 # word-clipped tail so nothing is blind-cut.
-# All go through compose_alert → length is <= KAKAO_TEXT_LIMIT by construction.
+# All go through compose_alert → length is <= NOTIFY_TEXT_LIMIT by construction.
 
 def _compose_dispatch_silence(pending_n: int, idle_h: float, threshold_h: float) -> str:
     return compose_alert(
@@ -1059,7 +1059,7 @@ def pull_engine_checkout(
 
     Untracked files do not make the checkout dirty (``--untracked-files=no``): a
     fast-forward never touches them, and counting them let one stray runtime log
-    (``logs/kakao_*``) stall every pull for over a day (2026-11-26). The one case
+    (``logs/ alert-state files``) stall every pull for over a day (2026-11-26). The one case
     they matter — an incoming commit adds a path an untracked file occupies, which
     ``git pull`` would refuse — is checked after the fetch and skipped like a
     dirty tree. Every skip is counted; ``skip_alert_after`` consecutive skips
@@ -1331,7 +1331,7 @@ def pull_service_checkouts(
     <name>``); the ``skip_alert_after``-th in a row (default: the engine's
     :data:`ENGINE_PULL_SKIP_ALERT_AFTER`) opens the ``ops-service-pull-stalled-
     <name>`` dashboard task and sends one ``notify`` page (default
-    :func:`kakao_notify`, i.e. Slack). The next tick that goes through clears the
+    :func:`notify_send`, i.e. Slack). The next tick that goes through clears the
     count and closes the task. A fetch / merge-base / merge failure or a git
     timeout is a returned reason (the tick's rc goes to 1) and neither counts as
     a skip nor resets the streak. One checkout failing never stops the next.
@@ -1344,7 +1344,7 @@ def pull_service_checkouts(
     if not targets:
         return []
     vault = Path(vault) if vault else ROOT
-    notify = notify or kakao_notify
+    notify = notify or notify_send
     reasons: list[str] = []
     for checkout in targets:
         checkout = Path(checkout)
@@ -2104,10 +2104,10 @@ def cmd_maintenance() -> int:
     # The logged-in browser profile drops its session silently; find out
     # when it drops, not when a task next needs it.
     stage("browser-watch", lambda: paged(
-        "browser-watch", browser_watch.check_login_watch(notify=kakao_notify), first_line=True))
+        "browser-watch", browser_watch.check_login_watch(notify=notify_send), first_line=True))
     # The root disk fills with caches Gradle and uv re-download on demand
     # (2026-11-03: 6.4G free of 96G); prune them before a build hits ENOSPC.
-    stage("disk-prune", lambda: line(maintenance_disk.check_and_prune(notify=kakao_notify)))
+    stage("disk-prune", lambda: line(maintenance_disk.check_and_prune(notify=notify_send)))
     # graph_memory.embed_vault has been incremental since G2 but nothing ever
     # ran it on a schedule, so query_related's semantic half answered from a
     # single manual run (2026-11-09) and silently degraded to BFS-only for
@@ -2127,7 +2127,7 @@ def cmd_maintenance() -> int:
         unit_health.record(MAINTENANCE_UNIT, ok=not failed, failed_stages=failed,
                            last_error=errors[-1] if errors else "",
                            state_dir=UNIT_HEALTH_DIR)
-        msg = unit_health.check(state_dir=UNIT_HEALTH_DIR, notify=kakao_notify)
+        msg = unit_health.check(state_dir=UNIT_HEALTH_DIR, notify=notify_send)
         if msg:
             print(f"unit-health: paged — {msg.splitlines()[0]}")
     except Exception as exc:  # noqa: BLE001 - bookkeeping must never change the tick
@@ -2553,7 +2553,7 @@ def _note_push_outcome(git, gitdir: Path | None, *, ok: bool, reason: str = "",
     A success deletes it and prints one recovery line, but only if a streak
     existed. A normal tick writes nothing. A failure keeps the streak's first
     timestamp. Once that is VAULT_PUSH_STALL_ALERT_AFTER_S old, it pages
-    through kakao_notify (the Slack/Kakao path every worker alert uses) with
+    through notify_send (the Slack path every worker alert uses) with
     the cause and the ahead/behind counts, at most once per
     VAULT_PUSH_STALL_COOLDOWN_S. Returns the message sent, or None. Never raises.
     """
@@ -2586,7 +2586,7 @@ def _note_push_outcome(git, gitdir: Path | None, *, ok: bool, reason: str = "",
             behind, ahead = (parts if len(parts) == 2 else ["?", "?"])
             msg = _compose_vault_push_stall(int((now - first) // 60), reason or "unknown",
                                             ahead, behind)
-            kakao_notify(msg)
+            notify_send(msg)
             notified = now
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"first_fail_ts": first, "notified_ts": notified,
@@ -2858,7 +2858,7 @@ def check_dispatch_silence(now: float | None = None,
         if now - _read_silence_state() < SILENCE_COOLDOWN_S:
             return None                      # already paged; do not repeat hourly
         msg = _compose_dispatch_silence(len(pending), idle / 3600, threshold_s / 3600)
-        kakao_notify(msg)
+        notify_send(msg)
         _write_silence_state(now)
         return msg
     except Exception as exc:
@@ -2952,7 +2952,7 @@ def check_work_starvation(now: float | None = None) -> str | None:
 
         since = dt.datetime.fromtimestamp(planned_at).strftime("%m-%d %H:%M")
         msg = _compose_starvation(since, why or "-", len(parked))
-        kakao_notify(msg)
+        notify_send(msg)
         _write_starvation_state(now)
         return msg
     except Exception as exc:
@@ -3164,7 +3164,7 @@ def restart_stale_daemons(labels: tuple[str, ...] = LONG_LIVED_LABELS,
                     print(f"daemon-restart: {label} still stale after {attempts} "
                           f"attempts — giving up, escalated")
                     try:
-                        kakao_notify(_compose_daemon_restart_escalated(label, attempts))
+                        notify_send(_compose_daemon_restart_escalated(label, attempts))
                     except Exception as exc:  # noqa: BLE001 - print already surfaced it
                         print(f"daemon-restart: escalation notify failed — {exc}")
                 continue
@@ -3252,7 +3252,7 @@ def _note_restart_deferral(label: str, entry: dict, now: float) -> None:
 
     entry["defer_notified_ts"] = now
     try:
-        kakao_notify(_compose_daemon_restart_deferred(label, stalled_s, deferrals))
+        notify_send(_compose_daemon_restart_deferred(label, stalled_s, deferrals))
     except Exception as exc:  # noqa: BLE001 - print already surfaced it
         print(f"daemon-restart: deferral notify failed — {exc}")
 

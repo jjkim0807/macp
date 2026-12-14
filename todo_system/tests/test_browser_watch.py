@@ -200,7 +200,7 @@ def test_run_raising_never_escapes(probe):
 
 def test_notify_raising_never_escapes_and_state_is_saved(probe):
     def bad_notify(msg):
-        raise RuntimeError("kakao down")
+        raise RuntimeError("slack down")
 
     msg = bw.check_login_watch(T0, notify=bad_notify, run=state_run("logged_out"))
     assert msg
@@ -248,7 +248,7 @@ def test_cmd_maintenance_continues_when_watch_raises(monkeypatch):
                       "disk-prune"]
 
 
-def test_cmd_maintenance_pages_through_kakao_notify(probe, monkeypatch):
+def test_cmd_maintenance_pages_through_notify_send(probe, monkeypatch):
     monkeypatch.setattr(worker, "sync_vault_state", lambda: 0)
     for name in ("rotate_logs", "restart_stale_daemons",
                  "sync_wrappers", "bump_vault_engine_pin"):
@@ -257,7 +257,7 @@ def test_cmd_maintenance_pages_through_kakao_notify(probe, monkeypatch):
         monkeypatch.setattr(worker, name, lambda: None)
     monkeypatch.setattr(worker.maintenance_disk, "check_and_prune", lambda **k: None)
     sent = []
-    monkeypatch.setattr(worker, "kakao_notify", lambda msg, *a, **k: sent.append(msg))
+    monkeypatch.setattr(worker, "notify_send", lambda msg, *a, **k: sent.append(msg))
     # check_login_watch's default `run` is bound at import; patch the probe call.
     real = bw.run_login_check
     monkeypatch.setattr(bw, "run_login_check",

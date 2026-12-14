@@ -27,7 +27,7 @@ import pytest
 from todo_system import engine_script, paths
 
 ENGINE = Path(__file__).resolve().parents[2]
-_SCRUB = ("MAESTRO_VAULT_DIR", "KAKAO_VAULT_DIR", "MACP_VAULT_ROOT",
+_SCRUB = ("MAESTRO_VAULT_DIR", "NOTIFY_VAULT_DIR", "MACP_VAULT_ROOT",
           "PYTHONPATH", "PYTHONSAFEPATH")
 _HELLO = "#!/bin/sh\nprintf 'hello %s\\n' \"$*\"\n"
 
@@ -118,9 +118,9 @@ def test_available_never_reads_the_decoy_beside_the_package(installed_pkg):
 def test_available_on_this_checkout_names_the_tick_scripts():
     names = engine_script.available()
     assert "orchestrator_tick.sh" in names
-    assert "kakao_send.sh" in names
+    assert "notify_send.sh" in names
     assert "macp" in names                       # executable, no suffix
-    assert "KAKAO_ALERTS.md" not in names
+    assert "NOTIFY_ALERTS.md" not in names
     assert "public_export_exclude.txt" not in names
     assert "systemd" not in names
 

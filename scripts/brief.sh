@@ -81,7 +81,7 @@ elif command -v uv >/dev/null 2>&1; then
     | grep '^export_db_snapshot:' || true
 fi
 
-# mailroom mail summary — the separate 21:30 KakaoTalk digest was retired on 2026-09-11.
+# mailroom mail summary — the separate 21:30 Slack digest was retired on 2026-09-11.
 # Instead, the last-24h mail section (Todo/Snapshots/mailroom.md) is built here and the
 # brief agent reads it and merges it into the morning briefing. Even if the mailroom
 # checkout is missing or it fails, brief goes on (|| true).
@@ -236,7 +236,7 @@ if [[ -f "$VAULT_DIR/.secrets/notify-slack.json" ]]; then
   if bash "$ENGINE_DIR/scripts/notify_brief.sh" 2>>"$LOG_DIR/brief.out.log"; then
     echo "[$NOW_TS] brief.sh: slack push OK"
   else
-    echo "[$NOW_TS] brief.sh: slack push failed (non-fatal, see logs/notify_kakao.out.log)"
+    echo "[$NOW_TS] brief.sh: slack push failed (non-fatal, see logs/notify_brief.out.log)"
   fi
 else
   echo "[$NOW_TS] brief.sh: Slack secret not configured — skipping push"

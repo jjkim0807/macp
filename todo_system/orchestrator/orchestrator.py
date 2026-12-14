@@ -3,7 +3,7 @@
 Router     : task slug -> owning agent (registry).
 Dispatcher : send TASK_ASSIGN, open an Assignment (dedup against active ones).
 Tracker    : consume replies from the orchestrator inbox, advance assignments.
-Humans     : dispatch parks as awaiting_human (one kakao nudge); never timed
+Humans     : dispatch parks as awaiting_human (one Slack nudge); never timed
              out to failure.
 
 Mac-side (uses registry/human). A single-writer Lease guards against two
@@ -597,7 +597,7 @@ def required_tools(payload: dict | None, repo_dir: Path | None) -> set[str]:
 
 class Orchestrator:
     def __init__(self, mailbox: Mailbox, registry: Registry, ledger: Ledger,
-                 notify: human.Notifier = human.kakao_notifier, max_attempts: int = 2,
+                 notify: human.Notifier = human.default_notifier, max_attempts: int = 2,
                  fail_cooldown_s: float = 6 * 3600, stale_timeout_s: float = 3600,
                  fail_cooldown_base_s: float = 900, fail_backoff: float = 4.0,
                  poison_threshold: int = 3, daily_run_budget: int = 40,
@@ -614,10 +614,10 @@ class Orchestrator:
         self.reg = registry
         self.ledger = ledger
         self.notify = notify
-        # Noise-tier router in front of `notify` (scripts/KAKAO_ALERTS.md).
+        # Noise-tier router in front of `notify` (scripts/NOTIFY_ALERTS.md).
         # NOT named `route` — that is the task→agent router method below.
         # Injectable so tests pin state files to a tmp dir; the default reads
-        # its paths from KAKAO_VAULT_DIR at call time (same seam kakao_send.sh
+        # its paths from NOTIFY_VAULT_DIR at call time (same seam notify_send.sh
         # honours). `notify` keeps its (text, link) shape — injected fakes only
         # ever see send-verdict deliveries.
         self.alert_route = alert_route or notify_format.route
@@ -2070,7 +2070,7 @@ class Orchestrator:
         p = msg.payload or {}
         pr = p.get("pr_url") or ""
         # Each branch stamps its framing on the assignment (outside the notify
-        # try below, so a kakao failure never loses the record; persisted by the
+        # try below, so a Slack failure never loses the record; persisted by the
         # caller's ledger.save). reconcile_merged reads it to self-detect false
         # alarms.
         blocker = getattr(a, "blocked_on", "")
@@ -2507,7 +2507,7 @@ class Orchestrator:
                          payload=a.payload)
         # The first-dispatch alert to a human agent: immediate tier, once per
         # dispatch, no event key.
-        self._notify_routed(human.compose_kakao(env, agent), None)
+        self._notify_routed(human.compose_notice(env, agent), None)
         a.last_nudge_ts = m.now_iso()
         a.nudge_index += 1
 
@@ -3709,7 +3709,7 @@ class Orchestrator:
                     raise LookupError("autoclaim off")
                 snap = usage_guard.get_snapshot()
                 claimed = usage_resets.maybe_claim(
-                    snap.get("usage"), notify=lambda m: human.kakao_notifier(m))
+                    snap.get("usage"), notify=lambda m: human.default_notifier(m))
                 if claimed:
                     print(f"[orchestrator] usage-reset claim: {claimed.get('grant_id')} -> "
                           f"{claimed.get('result')} ({claimed.get('why') or claimed.get('reason')})")

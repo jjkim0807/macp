@@ -568,7 +568,7 @@ class SyncVaultPushStallTest(unittest.TestCase):
         worker.ROOT = self.vault
         self.addCleanup(setattr, worker, "ROOT", self._orig_root)
         self.pages: list[str] = []
-        patcher = mock.patch.object(worker, "kakao_notify",
+        patcher = mock.patch.object(worker, "notify_send",
                                     side_effect=lambda m, *a, **k: self.pages.append(m))
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -1227,7 +1227,7 @@ class RestartStaleDaemonsTest(unittest.TestCase):
         # repeats every tick only teaches you to ignore it.
         pages = []
         step = worker.RESTART_COOLDOWN_S
-        with mock.patch.object(worker, "kakao_notify", side_effect=pages.append):
+        with mock.patch.object(worker, "notify_send", side_effect=pages.append):
             for i in range(worker.RESTART_MAX_ATTEMPTS):
                 out, _ = self._run(pid=123, started=1000, code_ts=2000,
                                    now=10_000_000.0 + i * step)
@@ -1272,7 +1272,7 @@ class RestartStaleDaemonsTest(unittest.TestCase):
 
     def _defer_for(self, hours, pages, start=10_000_000.0, step=300.0):
         """Defer every `step` seconds for `hours`, collecting pages."""
-        with mock.patch.object(worker, "kakao_notify", side_effect=pages.append):
+        with mock.patch.object(worker, "notify_send", side_effect=pages.append):
             t = start
             while t < start + hours * 3600:
                 self._run(pid=123, started=1000, code_ts=2000, idle=False, now=t)
@@ -1330,7 +1330,7 @@ class RestartStaleDaemonsTest(unittest.TestCase):
         self.state.write_text(json.dumps(
             {self.LABEL: {"attempts": 0, "last_ts": 0.0, "code_ts": 2000,
                           "escalated": False}}), encoding="utf-8")
-        with mock.patch.object(worker, "kakao_notify"):
+        with mock.patch.object(worker, "notify_send"):
             out, calls = self._run(pid=123, started=1000, code_ts=2000, idle=False)
         self.assertEqual(out, [])
         self.assertEqual(self._kickstarts(calls), [])
@@ -1344,7 +1344,7 @@ class RestartStaleDaemonsTest(unittest.TestCase):
                           "first_defer_ts": None, "defer_notified_ts": "x"}}),
             encoding="utf-8")
         pages = []
-        with mock.patch.object(worker, "kakao_notify", side_effect=pages.append):
+        with mock.patch.object(worker, "notify_send", side_effect=pages.append):
             out, _ = self._run(pid=123, started=1000, code_ts=2000, idle=False)
         self.assertEqual(out, [])
         self.assertEqual(pages, [], "a corrupt counter must not manufacture an alert")
@@ -1369,7 +1369,7 @@ class RestartStaleDaemonsTest(unittest.TestCase):
 
     def test_a_newer_commit_opens_a_fresh_budget(self):
         step = worker.RESTART_COOLDOWN_S
-        with mock.patch.object(worker, "kakao_notify"):
+        with mock.patch.object(worker, "notify_send"):
             for i in range(worker.RESTART_MAX_ATTEMPTS + 1):
                 self._run(pid=123, started=1000, code_ts=2000,
                           now=10_000_000.0 + i * step)
@@ -1763,7 +1763,7 @@ class DispatchSilenceTest(unittest.TestCase):
              mock.patch("todo_system.orchestrator.assignment.Ledger.all",
                         return_value=[Assignment(task_id="t", agent_id="w",
                                                  corr_id="c", updated_ts=stamp)]), \
-             mock.patch.object(worker, "kakao_notify", side_effect=sent.append):
+             mock.patch.object(worker, "notify_send", side_effect=sent.append):
             out = worker.check_dispatch_silence(now=now)
         return out, sent
 
@@ -1814,7 +1814,7 @@ class DispatchSilenceTest(unittest.TestCase):
                         return_value=[Assignment(task_id="parked-one", agent_id="w",
                                                  corr_id="c", state="awaiting_human",
                                                  updated_ts=stale)]), \
-             mock.patch.object(worker, "kakao_notify", side_effect=sent.append):
+             mock.patch.object(worker, "notify_send", side_effect=sent.append):
             out = worker.check_dispatch_silence(now=now)
         self.assertIsNone(out)
         self.assertEqual(sent, [])
@@ -1836,7 +1836,7 @@ class DispatchSilenceTest(unittest.TestCase):
                         return_value=[Assignment(task_id="other", agent_id="w",
                                                  corr_id="c", state="failed",
                                                  updated_ts=stale)]), \
-             mock.patch.object(worker, "kakao_notify", side_effect=sent.append):
+             mock.patch.object(worker, "notify_send", side_effect=sent.append):
             out = worker.check_dispatch_silence(now=now)
         self.assertIsNotNone(out)
         self.assertEqual(len(sent), 1)
@@ -1885,7 +1885,7 @@ class WorkStarvationTest(unittest.TestCase):
                                              "due" if discovery_url else "no repo due")), \
              mock.patch("todo_system.orchestrator.assignment.Ledger.all",
                         return_value=list(ledger or [])), \
-             mock.patch.object(worker, "kakao_notify", side_effect=sent.append):
+             mock.patch.object(worker, "notify_send", side_effect=sent.append):
             out = worker.check_work_starvation(now=now)
         return out, sent
 
@@ -1901,7 +1901,7 @@ class WorkStarvationTest(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertIn("exhausted", sent[0])
         self.assertIn("no repo due", sent[0])
-        self.assertLessEqual(len(sent[0]), 180, "kakao memo limit")
+        self.assertLessEqual(len(sent[0]), 180, "old memo limit")
 
     def test_queued_work_means_not_starved(self):
         self._planner("exhausted", ran_h_ago=1)
