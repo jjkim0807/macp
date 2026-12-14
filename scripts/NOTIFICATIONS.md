@@ -8,12 +8,12 @@ and at most one warning per process for notifications. This keeps a bare clone
 quiet while leaving the author's configured behaviour unchanged.
 
 The vault directory is resolved the same way `scripts/notify_send.sh` resolves
-it: `KAKAO_VAULT_DIR` (test seam) → `MACP_VAULT_ROOT` (split install) → the
+it: `NOTIFY_VAULT_DIR` (test seam) → `MACP_VAULT_ROOT` (split install) → the
 engine checkout itself (combined layout).
 
 ## 1. Slack notifications
 
-Slack is the only channel. `todo_system.worker.kakao_notify` and every other
+Slack is the only channel. `todo_system.worker.notify_send` and every other
 engine sender go through `scripts/notify_send.sh` (alerts); the morning brief
 goes through `scripts/notify_brief.sh`. A channel is considered **configured**
 when the vault holds:
@@ -22,42 +22,42 @@ when the vault holds:
   - `{"webhooks": {"default": "<url>", "kis": "<url>", "digest": "<url>"}}` (incoming webhooks), or
   - `{"bot_token": "xoxb-…", "channels": {"default": "<id>", "kis": "<id>"}}` (bot; wins when both are present).
 
-Without that file `kakao_notify` is a silent no-op after printing exactly
+Without that file `notify_send` is a silent no-op after printing exactly
 **one** `notifications disabled: …` line to stderr per process, and
 `notify_send.sh` / `notify_brief.sh` log one `WARN no Slack secret` line and exit
-0 (`KAKAO_SEND_STRICT=1` makes `notify_send.sh` exit 1 instead). `brief.sh`
+0 (`NOTIFY_SEND_STRICT=1` makes `notify_send.sh` exit 1 instead). `brief.sh`
 calls `notify_brief.sh` only when the secret exists. Opt-in noise tiers
-(`level` / `event_key`, see `KAKAO_ALERTS.md`) still route first, so a
+(`level` / `event_key`, see `NOTIFY_ALERTS.md`) still route first, so a
 `digest`/`silent` entry is recorded even without a channel; only the immediate
 send is suppressed.
 
 **Channel key** — picks an entry of the secret's map, in order:
-`NOTIFY_CHANNEL_KEY` → `NOTIFY_PROFILE` → `KAKAO_PROFILE` → `default`. A key
+`NOTIFY_CHANNEL_KEY` → `NOTIFY_PROFILE` → `default`. A key
 missing from the map falls back to `default`; no `default` either → WARN, no
 HTTP. The daily digest sender sets `NOTIFY_CHANNEL_KEY=digest`; the brief always
 uses `default`.
 
-### Names: new names and the old-name shims
+### Names
 
-| New (the body) | Old name (shim, still works) |
+| What | Name |
 |---|---|
-| `scripts/notify_send.sh` | `scripts/kakao_send.sh` — `exec bash notify_send.sh "$@"` |
-| `scripts/notify_brief.sh` | `scripts/notify_kakao.sh` — `exec bash notify_brief.sh "$@"` |
-| `todo_system/notify_format.py` | `todo_system/kakao_format.py` — the same module object (`sys.modules` alias) |
-| env `NOTIFY_LEVEL` | env `KAKAO_LEVEL` (read when `NOTIFY_LEVEL` is unset) |
-| env `NOTIFY_EVENT_KEY` | env `KAKAO_EVENT_KEY` (read when `NOTIFY_EVENT_KEY` is unset) |
-| env `NOTIFY_PROFILE` | env `KAKAO_PROFILE` (read when `NOTIFY_PROFILE` is unset) |
-| planner policy `notifications.notify_on_tasks_created` / `notify_on_error` / `notify_on_exhausted` | `kakao_on_*` (read when the `notify_on_*` key is absent) |
+| alert entry point | `scripts/notify_send.sh "<msg>" [link]` |
+| morning brief | `scripts/notify_brief.sh` |
+| compose / route module | `todo_system/notify_format.py` (shell entry `scripts/notify_route.py`) |
+| daily digest sender | `scripts/notify_digest_send.py` |
+| env | `NOTIFY_LEVEL`, `NOTIFY_EVENT_KEY`, `NOTIFY_PROFILE`, `NOTIFY_CHANNEL_KEY`, `NOTIFY_SEND_STRICT`, `NOTIFY_VAULT_DIR` (test seam) |
+| planner policy | `notifications.notify_on_tasks_created` / `notify_on_error` / `notify_on_exhausted` |
+| tier table | `scripts/NOTIFY_ALERTS.md` |
+| logs | `logs/notify_send.out.log`, `logs/notify_brief.out.log` |
+| routing state | `logs/notify/` — `digest.jsonl`, `digest.sent.jsonl`, `dedup.json`, `route.log`; the directory carries its own `.gitignore` (`*`) so it never shows up as untracked in a vault |
 
-The old names are shims kept for callers outside the engine (mailroom,
-ai-stock-trading, vault `ops/`); **they are deleted by the next clean-up task**
-once those callers have moved. New code uses the new names. Unchanged for now:
-`KAKAO_VAULT_DIR` (test seam), `KAKAO_SEND_STRICT`, and the log/state file names
-under `logs/` (`kakao_send.out.log`, `notify_kakao.out.log`,
-`kakao_digest.jsonl`, `kakao_route.log`, `kakao_dedup.json`).
-
-The KakaoTalk backend (memo API, token refresh, OAuth helper, refresh
-LaunchAgent) and `NOTIFY_BACKENDS` are gone; nothing sends to Kakao.
+History: the KakaoTalk backend (memo API, token refresh, OAuth helper, refresh
+LaunchAgent) and `NOTIFY_BACKENDS` were deleted in 2026-12. Its entry-point names
+(`kakao_send.sh`, `notify_kakao.sh`, `kakao_format`, the `KAKAO_*` env and the
+`kakao_on_*` policy keys) stayed one release as shims while mailroom,
+ai-stock-trading and the vault `ops/` moved, and were removed on 2026-12-15.
+The old routing state files (`logs/kakao_digest.jsonl`, `kakao_dedup.json`,
+`kakao_route.log`) are no longer read or written; they can be deleted.
 
 ## 2. App-beta publishing sweep
 
