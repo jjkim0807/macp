@@ -64,11 +64,10 @@ These stay silent unless their config file exists in the vault; see
 [NOTIFICATIONS.md](NOTIFICATIONS.md).
 
 - **Notifications (Slack):** `notify_send.sh` (send one alert), `slack_send.py`
-  (Slack delivery), `kakao_route.py` (noise tiers), `kakao_digest_send.py` (daily
+  (Slack delivery), `notify_route.py` (noise tiers), `notify_digest_send.py` (daily
   digest), `notify_brief.sh` and `_build_brief_message.py` (brief summary).
-  `kakao_send.sh` and `notify_kakao.sh` are old-name shims of `notify_send.sh` /
-  `notify_brief.sh`, deleted in the next clean-up task. Setup and names:
-  [NOTIFICATIONS.md](NOTIFICATIONS.md); alert tiers: the Korean guide `KAKAO_ALERTS.md`.
+  Setup and names: [NOTIFICATIONS.md](NOTIFICATIONS.md); alert tiers: the Korean
+  guide `NOTIFY_ALERTS.md`.
 
 ## Engine repository upkeep
 

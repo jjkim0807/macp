@@ -45,7 +45,7 @@ pytestmark = pytest.mark.skipif(shutil.which("zsh") is None,
                                 reason="the daemon scripts are zsh scripts")
 needs_system_python = pytest.mark.skipif(
     not Path("/usr/bin/python3").exists(),
-    reason="the kakao scripts keep their stdlib helpers on /usr/bin/python3")
+    reason="the Slack scripts keep their stdlib helpers on /usr/bin/python3")
 no_homebrew_cli = pytest.mark.skipif(
     any(Path("/opt/homebrew/bin", n).exists() for n in ("claude", "uv")),
     reason="brief.sh puts /opt/homebrew/bin ahead of $HOME/.local/bin; "
@@ -349,7 +349,7 @@ def test_installed_layout_brief_without_macp_python_falls_back_to_uv(tmp_path):
 def test_installed_layout_notify_send_router_uses_macp_python(tmp_path):
     h = _Harness(tmp_path)
     engine = h.engine([_SEND], pyproject=False)
-    shutil.copy2(_REAL_ENGINE / "scripts" / "kakao_route.py", engine / "scripts" / "kakao_route.py")
+    shutil.copy2(_REAL_ENGINE / "scripts" / "notify_route.py", engine / "scripts" / "notify_route.py")
 
     r = h.run(engine / "scripts" / _SEND, macp_python=True, args=("hello",), NOTIFY_LEVEL="digest")
 
@@ -357,7 +357,7 @@ def test_installed_layout_notify_send_router_uses_macp_python(tmp_path):
     py = h.calls("py")
     assert len(py) == 1, (py, r.stderr)
     router = py[0]
-    assert router["argv"] == ["-P", f"{engine}/scripts/kakao_route.py", "hello"], router
+    assert router["argv"] == ["-P", f"{engine}/scripts/notify_route.py", "hello"], router
     assert router["PYTHONPATH"] is None, router
     # The fake router answers nothing, so the script delivers (fail-open); this
     # vault has no Slack secret, so delivery is skipped with a WARN.
@@ -406,6 +406,6 @@ def test_scripts_declare_the_installed_branch_once():
         assert "ENGINE_PY=(/usr/bin/python3)" in text, name
         assert 'ENGINE_PY=("$MACP_PYTHON" -P)' in text, name
         assert '"${ENGINE_PY[@]}"' in text, name
-    for old, new in (("kakao_send.sh", _SEND), ("notify_kakao.sh", _NOTIFY)):
+    for old, new in (("notify_send.sh", _SEND), ("notify_brief.sh", _NOTIFY)):
         text = (_REAL_ENGINE / "scripts" / old).read_text(encoding="utf-8")
         assert f'exec bash "$(dirname "$0")/{new}" "$@"' in text, old

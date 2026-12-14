@@ -75,7 +75,7 @@ class OneshotTimeoutStartSecTest(unittest.TestCase):
 
 class EnableTargetsCoreTest(unittest.TestCase):
     """--enable targets are exactly the engine-core timers + timerless daemons. With
-    the author-only install-only units (kis-trading-real, macp-kakao-refresh) gone,
+    the author-only install-only units (kis-trading-real, the old token refresh) gone,
     there is no stem for enable_targets() to suppress; the `--only` filter narrows to
     named stems."""
 
@@ -568,7 +568,7 @@ class ClassificationMatchesExportExcludeTest(unittest.TestCase):
 AUTHOR_ONLY_STEMS = (
     "kis-trading", "kis-trading-real", "kis-trading-livesync", "kis-trading-watchdog",
     "mailroom-tick", "claude-remote-control", "claude-remote-control-watchdog",
-    "claude-upgrade", "claude-auth-watch", "macp-kakao-refresh", "macp-kakao-digest",
+    "claude-upgrade", "claude-auth-watch", "macp-notify-digest",
     "macp-browser", "macp-monitor",
 )
 CORE_STEMS = frozenset({
@@ -640,7 +640,7 @@ class ExecStartPathsExistTest(unittest.TestCase):
 
 
 class AuthorOnlyUnitsAbsentTest(unittest.TestCase):
-    """AC: author-only unit names (trading, mailroom, Remote Control, Kakao, browser,
+    """AC: author-only unit names (trading, mailroom, Remote Control, Slack, browser,
     usage monitor) must be absent from ``build()`` in both default and installed mode
     — a third party running ``--enable`` would otherwise start crash-looping units
     whose scripts shipped out to the author's vault."""

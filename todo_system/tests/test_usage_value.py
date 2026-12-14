@@ -1064,7 +1064,7 @@ def _notification(brief: Path) -> str:
     "# Brief\n",
 ], ids=["full", "top3-last-no-summary", "bare"])
 def test_notification_message_is_unchanged_by_the_section(tmp_path, brief):
-    """brief.sh appends the section before it sends the KakaoTalk message. The
+    """brief.sh appends the section before it sends the Slack message. The
     message builder reads the first `> ` line, the Top 3 block and the `> 📮`
     line; none of them may come from the appended table."""
     path = tmp_path / "2026-11-22.md"

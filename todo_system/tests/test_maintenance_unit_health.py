@@ -5,7 +5,7 @@ Entry-point level on purpose (the task's acceptance criteria): the REAL
 one commit behind a bare origin, pointed at through ``MACP_BROWSER_DIR``) with
 the real ``pull_browser_checkout`` / ``heal_stale_index_lock`` /
 ``unit_health.record`` / ``unit_health.check``. Only the unrelated steps are
-quieted and the pager (``worker.kakao_notify``) and the unit-health clock are
+quieted and the pager (``worker.notify_send``) and the unit-health clock are
 fakes.
 
 This replays 2026-12-08: an index.lock in the browser checkout made every tick
@@ -54,7 +54,7 @@ def tick(tmp_path, monkeypatch):
     clone, origin_head = behind_clone(tmp_path, "macp-browser")
     monkeypatch.setenv("MACP_BROWSER_DIR", str(clone))
     pages: list[str] = []
-    monkeypatch.setattr(worker, "kakao_notify", lambda msg, *a, **k: pages.append(msg))
+    monkeypatch.setattr(worker, "notify_send", lambda msg, *a, **k: pages.append(msg))
     clock = Clock(time.time())
     monkeypatch.setattr(unit_health, "_now", clock)
     return clone, origin_head, pages, clock

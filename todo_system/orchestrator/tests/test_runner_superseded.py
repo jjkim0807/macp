@@ -173,7 +173,7 @@ class _HarnessMixin:
             enter(mock.patch.object(runner_mod.disk_guard, "ensure_free_space",
                                     return_value={}))
             enter(mock.patch("todo_system.worker.runner_heartbeat_start"))
-            mk.kakao = enter(mock.patch("todo_system.worker.kakao_notify"))
+            mk.notify = enter(mock.patch("todo_system.worker.notify_send"))
             enter(mock.patch.object(runner_mod.followups, "append_followups"))
             enter(mock.patch("subprocess.run", side_effect=_blank_run))
             yield mk
@@ -216,7 +216,7 @@ class _HarnessMixin:
         mk.publish.assert_not_called()
         mk.merge_pr.assert_not_called()
         mk.remove_worktree.assert_not_called()          # kept; the sweep reclaims it
-        mk.kakao.assert_not_called()                    # nobody paged
+        mk.notify.assert_not_called()                    # nobody paged
         mk.restore_main.assert_called()                 # the vault still goes back to main
         record = json.loads(
             (self._run_dir() / "stages.json").read_text(encoding="utf-8"))
@@ -262,7 +262,7 @@ class MdClosedMidRunTest(_Harness):
         self.assertEqual(mk.order, ["rescue", "checkpoint"])
         mk.publish.assert_not_called()
         mk.remove_worktree.assert_not_called()
-        mk.kakao.assert_not_called()
+        mk.notify.assert_not_called()
 
     def test_md_already_closed_before_the_first_stage_runs_nothing(self):
         self.md.write_text(_md("done"), encoding="utf-8")
@@ -373,7 +373,7 @@ class UsagePauseTest(_Harness):
         self.assertEqual(self.ran, ["implement"])
         self.assertEqual(out.payload[sup.RESULT_KEY], sup.REASON_MD_CLOSED)
         self.assertIn("after the usage pause, before stage verify", out.summary)
-        mk.kakao.assert_not_called()
+        mk.notify.assert_not_called()
 
     def test_control_a_pause_with_the_md_left_open_runs_everything(self):
         with mock.patch.object(runner_mod, "_wait_for_session_headroom",
@@ -568,7 +568,7 @@ class EndToEndTest(_Harness):
         self.assertEqual(row.last_alert_kind, "")
         self.assertEqual(self.sent, [])
         self.assertEqual(self.routed, [])
-        mk.kakao.assert_not_called()
+        mk.notify.assert_not_called()
         mk.checkpoint.assert_not_called()
         # The md is exactly as the person left it: no box ticked, no trace line.
         self.assertEqual(self.md.read_bytes(), closed)

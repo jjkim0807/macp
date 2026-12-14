@@ -6,7 +6,7 @@
     python -m todo_system.engine_script --list
 
 The engine's shell entry points (``scripts/orchestrator_tick.sh``,
-``scripts/kakao_send.sh``, ...) live beside the package in a development
+``scripts/notify_send.sh``, ...) live beside the package in a development
 checkout and under ``todo_system/_engine/scripts/`` in an installed wheel
 (``pyproject.toml`` force-includes them). Daemon units and operators used to
 spell the checkout path; this module is the one entry point that works in both

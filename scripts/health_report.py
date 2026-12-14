@@ -32,7 +32,7 @@ Design rules:
 - judge_* functions are pure (no file/subprocess IO) and unit-tested; the
   collectors (gather_*/read_*/tail_*) do the IO and take injectable paths.
 - stdlib only — launchd runs this with bare /usr/bin/python3 (no uv/venv).
-- 정상이면 무음 (silent when healthy): the episode is always written, kakao
+- 정상이면 무음 (silent when healthy): the episode is always written, Slack
   fires only on ≥1 WARN.
 - Tests load this module by path via importlib → the top level must stay
   side-effect free (constants/defs only; entry point strictly under __main__).
@@ -413,10 +413,10 @@ def render_episode(results: list[CheckResult], now: dt.datetime) -> str:
     return "\n".join(lines)
 
 
-def build_kakao_message(results: list[CheckResult]) -> str:
+def build_alert_message(results: list[CheckResult]) -> str:
     """Short alert naming the WARN checks only (healthy checks are not mentioned).
 
-    Self-limiting via compose_alert (single length source = kakao_format): the
+    Self-limiting via compose_alert (single length source = notify_format): the
     headline (count + where to look) always fits, and the WARN check names ride as
     a word-clipped tail, so a run with many WARNs is never blind-cut mid-name."""
     warns = [r for r in results if r.level == "warn"]
@@ -455,7 +455,7 @@ STATE_PATH = VAULT / "Worker" / "_state" / "health.json"  # gitignored runtime s
 EPISODES_DIR = VAULT / "Memory" / "episodes"
 VAULT_LOGS_DIR = VAULT / "logs"
 # Engine file: resolve from the install dir, not the vault (split install).
-KAKAO_SEND_SH = _INSTALL_DIR / "scripts" / "kakao_send.sh"
+NOTIFY_SEND_SH = _INSTALL_DIR / "scripts" / "notify_send.sh"
 # Logs of the live paper run. This must look at the live-only directory, not the worker
 # worktree (~/Worker/ai-stock-trading) — when the live run was split out to ~/Trading on
 # 2026-08-07, the worker-side equity_curve.csv froze at that point. Pointing this at the
@@ -690,16 +690,16 @@ def write_episode(text: str, now: dt.datetime) -> Path:
     return path
 
 
-def send_kakao(message: str) -> None:
-    """kakao_send.sh is itself non-fatal (exits 0 on API errors); this wrapper
+def send_alert(message: str) -> None:
+    """notify_send.sh is itself non-fatal (exits 0 on API errors); this wrapper
     only guards against the script missing or hanging."""
     try:
         subprocess.run(
-            ["/bin/zsh", str(KAKAO_SEND_SH), message],
+            ["/bin/zsh", str(NOTIFY_SEND_SH), message],
             capture_output=True, timeout=60,
         )
     except (OSError, subprocess.SubprocessError) as e:
-        print(f"WARN kakao send failed (non-fatal): {e}", file=sys.stderr)
+        print(f"WARN Slack send failed (non-fatal): {e}", file=sys.stderr)
 
 
 def _commit_episode(episode_path: Path, now: dt.datetime, push: bool = False) -> None:
@@ -788,7 +788,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         print(episode_text)
         if warns:
-            print(f"[dry-run] 카카오 발송 예정 메시지: {build_kakao_message(results)}")
+            print(f"[dry-run] 카카오 발송 예정 메시지: {build_alert_message(results)}")
         else:
             print("[dry-run] 전체 정상 — 카카오 무음")
         return 0
@@ -802,7 +802,7 @@ def main(argv: list[str] | None = None) -> int:
         "episode": str(episode_path.relative_to(VAULT)),
     })
     if warns:
-        send_kakao(build_kakao_message(results))
+        send_alert(build_alert_message(results))
     print(f"health report: {episode_path} status={'warn' if warns else 'ok'}")
     if args.commit:
         _commit_episode(episode_path, now, push=args.push)

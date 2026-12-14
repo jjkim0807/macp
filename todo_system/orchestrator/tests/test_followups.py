@@ -273,7 +273,7 @@ class FollowupsTest(unittest.TestCase):
         self._reject(b, "중복")                          # plain: closes, records nothing
         self._reject(c, "사람 확인", route="human")      # a created task beats it
         self._reject(g, "기기 확인 필요", route=" HUMAN ")  # no md: closes anyway
-        with mock.patch("todo_system.kakao_format.route") as route:
+        with mock.patch("todo_system.notify_format.route") as route:
             self.assertEqual(sorted(followups.reconcile()), sorted([a, b, c, g]))
             recs = {r["id"]: r for r in followups.load_followups()}
             self.assertEqual((recs[a]["status"], recs[a]["resolution"]),

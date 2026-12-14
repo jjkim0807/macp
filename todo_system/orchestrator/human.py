@@ -3,7 +3,7 @@
 A human is a first-class agent that may respond on an unbounded schedule. This
 module (Mac-side) does two things:
 
-  deliver: pull the human's inbox and nudge them via KakaoTalk (kakao_send.sh).
+  deliver: pull the human's inbox and nudge them via Slack (notify_send.sh).
            The assignment is NOT considered done — it just got delivered. Humans
            are never timed out to failure; parking is the tracker's job.
   reply  : the human runs this to answer an assignment; it emits a RESULT /
@@ -21,22 +21,22 @@ from . import message as m
 from .mailbox import DEFAULT_ROOT, Mailbox, open_mailbox
 from .registry import Agent, load_registry
 # Single source of the length budget + the self-limiting composers. Re-exported
-# here so orchestrator-side callers keep the one name `human.KAKAO_TEXT_LIMIT`;
+# here so orchestrator-side callers keep the one name `human.NOTIFY_TEXT_LIMIT`;
 # the stdlib-only launchd scripts import the leaf directly (they cannot import
 # this module — it pulls PyYAML via .registry).
 from ..notify_format import (  # noqa: F401
-    KAKAO_TEXT_LIMIT,
+    NOTIFY_TEXT_LIMIT,
     LEVEL_IMMEDIATE,
     clip_words,
     compose_alert,
 )
-from .. import notify_format as _kakao_format
+from .. import notify_format as _notify_format
 from .. import i18n, paths
 
 # Two roots, split the way beta_publish._ENGINE_ROOT / _VAULT_DATA_ROOT are.
 # _ENGINE_ROOT comes from paths.engine_root() (the repo root in a development
 # checkout, todo_system/_engine in an installed wheel) and is immune to
-# MACP_VAULT_ROOT: it anchors scripts/kakao_send.sh and the subprocess cwd below
+# MACP_VAULT_ROOT: it anchors scripts/notify_send.sh and the subprocess cwd below
 # — engine files that ship with the code, never vault data. _VAULT_DATA_ROOT
 # resolves through the vault resolver so a redirected vault (public-engine /
 # vault split, remote clones) is read from the right place; anchored at
@@ -50,7 +50,7 @@ from .. import i18n, paths
 # footprint unchanged (it already pulls PyYAML via .registry).
 _ENGINE_ROOT = paths.engine_root()
 _VAULT_DATA_ROOT = paths.vault_root(start=paths.vault_search_start())
-KAKAO_SCRIPT = _ENGINE_ROOT / "scripts" / "kakao_send.sh"
+NOTIFY_SCRIPT = _ENGINE_ROOT / "scripts" / "notify_send.sh"
 
 # notify(text, link) -> None
 Notifier = Callable[[str, "str | None"], None]
@@ -66,14 +66,14 @@ _HEAD_KEYS = {
 }
 
 
-def compose_kakao(msg: m.Envelope, agent: Agent) -> str:
+def compose_notice(msg: m.Envelope, agent: Agent) -> str:
     """Compose a self-limiting phone nudge for a human's inbox message.
 
     The headline (what happened + the ask) always goes out whole; the task id
     identifies WHICH task on line 2; the free-text summary — which may be a long
     English outcome — rides along as a word-clipped tail, never a blind cut.
-    Length is <= KAKAO_TEXT_LIMIT by construction (the old `text[:179]` bisected
-    the summary mid-token; see macp-kakao-message-silent-truncation)."""
+    Length is <= NOTIFY_TEXT_LIMIT by construction (the old `text[:179]` bisected
+    the summary mid-token; see silent-truncation fix)."""
     p = msg.payload or {}
     head = i18n.t(_HEAD_KEYS.get(msg.type, "human.head.other"))
     headline = i18n.t("human.headline", head=head)
@@ -88,28 +88,28 @@ def compose_kakao(msg: m.Envelope, agent: Agent) -> str:
     return compose_alert(headline, lines, tail=summary)
 
 
-def kakao_notifier(text: str, link: str | None = None, *,
+def default_notifier(text: str, link: str | None = None, *,
                    level: str | None = None, event_key: str | None = None) -> None:
-    """Default notifier — fire kakao_send.sh. Non-fatal, like the script itself.
+    """Default notifier — fire notify_send.sh. Non-fatal, like the script itself.
 
-    `level` / `event_key` are the opt-in noise tiers (scripts/KAKAO_ALERTS.md);
+    `level` / `event_key` are the opt-in noise tiers (scripts/NOTIFY_ALERTS.md);
     both None — every pre-existing caller — is an immediate send with no routing
     state touched. digest/silent never spawn; routing fails open to a send."""
     if level or event_key:
         try:
-            verdict, routed = _kakao_format.route(text, level=level, event_key=event_key)
+            verdict, routed = _notify_format.route(text, level=level, event_key=event_key)
         except Exception:
             verdict, routed = "send", text
         if verdict != "send":
             return
         text = routed if routed is not None else text
-    if not KAKAO_SCRIPT.exists():
+    if not NOTIFY_SCRIPT.exists():
         return
-    args = [str(KAKAO_SCRIPT), text] + ([link] if link else [])
+    args = [str(NOTIFY_SCRIPT), text] + ([link] if link else [])
     try:
         subprocess.run(args, cwd=str(_ENGINE_ROOT), capture_output=True,
                        text=True, encoding="utf-8", errors="replace", timeout=30,
-                       env=_kakao_format.sender_env(_VAULT_DATA_ROOT))
+                       env=_notify_format.sender_env(_VAULT_DATA_ROOT))
     except Exception:
         pass
 
@@ -117,7 +117,7 @@ def kakao_notifier(text: str, link: str | None = None, *,
 def deliver_pending(
     mailbox: Mailbox,
     agent: Agent,
-    notify: Notifier = kakao_notifier,
+    notify: Notifier = default_notifier,
     dry_run: bool = False,
     route=None,
 ) -> list[m.Envelope]:
@@ -137,13 +137,13 @@ def deliver_pending(
     phone buzz — that is what stops the reversal from reintroducing noise. The
     route seam is injectable for tests; it falls open to `notify` so a routing
     failure can never swallow a delivery."""
-    route = route or _kakao_format.route
+    route = route or _notify_format.route
     msgs = mailbox.receive(agent.id)
     delivered: list[m.Envelope] = []
     for msg in msgs:
-        text = compose_kakao(msg, agent)
+        text = compose_notice(msg, agent)
         if dry_run:
-            print(f"[dry-run kakao -> {agent.id}] {text!r}")
+            print(f"[dry-run Slack -> {agent.id}] {text!r}")
         elif msg.type == m.TASK_ASSIGN:
             try:
                 verdict, routed = route(text, level=LEVEL_IMMEDIATE,
@@ -222,7 +222,7 @@ def _main(argv: list[str] | None = None) -> int:
     p.add_argument("--registry", default=None)
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    pd = sub.add_parser("deliver", help="Deliver a human's pending inbox via kakao")
+    pd = sub.add_parser("deliver", help="Deliver a human's pending inbox via Slack")
     pd.add_argument("--agent", required=True)
     pd.add_argument("--dry-run", action="store_true")
 

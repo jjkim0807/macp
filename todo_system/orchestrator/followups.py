@@ -21,7 +21,7 @@ whole point: durable-until-resolved beats silently-gone.
 
 A rejection that needed a person used to vanish the same way (by 2026-09-19, 75
 of 170 rejection lines mentioned a human or a decision and nobody was told), so
-from 2026-09-19 a line carrying `"route": "human"` parked the row behind a kakao
+from 2026-09-19 a line carrying `"route": "human"` parked the row behind a Slack
 digest and a human-decision CLI. The 2026-11-20 decision (ask a person only about
 irreversible actions) turned that park into a record: the line now closes the row
 like any rejection and leaves one "확인 못 함" line in the source task's Progress

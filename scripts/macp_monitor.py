@@ -599,7 +599,7 @@ def check_stale_pending(findings: list, q_runs: list, assigns: dict,
 
 def check_poison(findings: list, assigns: dict) -> None:
     """Tasks quarantined (awaiting_human, refail>=threshold). These self-notify
-    via kakao, but a recurring poison on macp's OWN repos is worth a tracked
+    via Slack, but a recurring poison on macp's OWN repos is worth a tracked
     issue (vs one-off downstream flakes)."""
     poisoned = [
         {"slug": a["task_id"], "refail": a.get("refail_count", 0),

@@ -472,9 +472,9 @@ GET /api/channels → 200 {"channels": [ {"id": "...", "title": "...", "can_post
 ### 4.5 메신저 알림 중복 방지
 
 **규칙: 채널에 뜬 사건은 메신저에서 한 번만, 행동이 필요할 때만 울린다.** 등급의 정의(즉시·요약·무음)와 사건 키 10분
-합치기는 그대로다(`KAKAO_ALERTS.md:7-13`). 바뀌는 것은 **채널 출처 태스크**(§5.2 의 출처 판정)의 FYI 뿐이다.
+합치기는 그대로다(`NOTIFY_ALERTS.md:7-13`). 바뀌는 것은 **채널 출처 태스크**(§5.2 의 출처 판정)의 FYI 뿐이다.
 
-| 발신처 (`KAKAO_ALERTS.md` 행) | 지금 | 채널 출처 태스크일 때 | 이유 |
+| 발신처 (`NOTIFY_ALERTS.md` 행) | 지금 | 채널 출처 태스크일 때 | 이유 |
 |---|---|---|---|
 | 검토요청 `_notify_review` — `review:<framing>:<task>` + 6h (`:41`) | 즉시 | **즉시 유지** + 채널 딥링크 | 사람 판단 |
 | 유실·격리·timeout·상위 점검 `_notify_orphaned_commits`·`_notify_poison`·`_notify_timeout_park`·`_notify_parent_complete` (`:42-45`) · 첫 할당 `_nudge` (`:48`) | 즉시 | 즉시 유지 + 딥링크 | 수동 처리 |
@@ -488,19 +488,19 @@ GET /api/channels → 200 {"channels": [ {"id": "...", "title": "...", "can_post
 | 그 밖의 발신처(`:52-58,62-69` — 정체·유휴·재기동·미커밋 정지·베타·헬스·인증·SMS 수신 거부 등; 외부 리포의 나머지 행 `:78-85`) | 지금 등급 | 그대로 | 채널 출처와 무관한 시스템·외부 경보이거나 이미 행동이 필요한 즉시 등급이다 |
 | (새) 즉답 · 라우팅 판정 · `note` | — | **보내지 않는다** | 채널에서 시킨 일의 응답은 채널에만 |
 | (새) 권한 값 변경 감지(§5.2) | — | 즉시 — `channel-policy:<channel-id\|slug>` | 사람이 `/policy-ok` 를 보내야 풀린다 |
-| 출처 조회·라우팅 실패 | — | **원래 등급으로 보낸다** | fail-open — 알림을 잃는 비용이 중복보다 크다(`orchestrator.py:1319-1323`, `human.py:151-154`, `kakao_format.py:195-197,248-249`) |
+| 출처 조회·라우팅 실패 | — | **원래 등급으로 보낸다** | fail-open — 알림을 잃는 비용이 중복보다 크다(`orchestrator.py:1319-1323`, `human.py:151-154`, `notify_format.py:195-197,248-249`) |
 
 **판정 지점.** 덮어야 할 발신처는 셋이다.
 - 오케스트레이터 경보의 단일 관문 `_notify_routed`(`orchestrator.py:1309-1329`).
 - 그 관문을 거치지 않고 라우팅 코어를 직접 부르는 TASK_ASSIGN(`human.py:147-154`).
-- 워커 발신처 `worker.kakao_notify`(`KAKAO_ALERTS.md:19-20`).
+- 워커 발신처 `worker.notify_send`(`NOTIFY_ALERTS.md:19-20`).
 
-셋 다 stdlib-only 라우팅 코어 `kakao_format.route()`(`kakao_format.py:174-249`)를 지난다 — `alert_route` 기본값
-(`orchestrator.py:420`), `deliver_pending` 의 `route`(`human.py:140`), `kakao_notify` 의 호출(`worker.py:810`). 그래서 강등은
+셋 다 stdlib-only 라우팅 코어 `notify_format.route()`(`notify_format.py:174-249`)를 지난다 — `alert_route` 기본값
+(`orchestrator.py:420`), `deliver_pending` 의 `route`(`human.py:140`), `notify_send` 의 호출(`worker.py:810`). 그래서 강등은
 `route()` 안의 한 곳이 한다.
 - **요약 → 무음만.** 키 접두가 `worker-start:`·`worker-done:` 인 요약 알림이고 그 slug 가 출처 색인(§5.2)에 있으면 무음으로
   내린다. 두 키는 이미 넘어오므로(`worker.py:4917-4918,4990-4991`) 발신처 호출은 바뀌지 않는다. 즉시 등급은 건드리지 않는다.
-- **near-leaf 규율.** `kakao_format` 은 stdlib 와 `paths`·`i18n` 만 import 한다(`kakao_format.py:22-31`). 그래서 출처 색인의
+- **near-leaf 규율.** `notify_format` 은 stdlib 와 `paths`·`i18n` 만 import 한다(`notify_format.py:22-31`). 그래서 출처 색인의
   경로는 `paths` 의 리졸버로 푼다(C1). 색인을 못 읽으면 원래 등급이다.
 - **딥링크**는 발신처가 알림의 링크 인자로 싣고 본문에는 넣지 않는다(`orchestrator.py:1392-1395` 와 같은 규칙). 이미 PR
   링크가 있으면 PR 을 둔다. TASK_ASSIGN 은 지금 링크 없이 보내므로(`human.py:154`) 그 자리를 채운다. 링크 형식은 C7 이
@@ -545,7 +545,7 @@ GET /api/channels → 200 {"channels": [ {"id": "...", "title": "...", "can_post
 | `auto_merge` 기본값 | 선언 frontmatter `auto_merge:` 를 라우터가 복사한다. 없으면 `false`(`tasks.md:116`). quick 도 이 값을 따른다(`worker-quick.md:32-34,42`) | 선언 |
 | `allowed_tools` 기본값 | 선언 `allowed_tools:` 가 있으면 복사한다 — 태스크 목록은 implement 에만 쓰인다(`TASK_TOOLS_STAGES` `stages.py:446`). 없으면 스테이지 기본(`STAGE_TOOLS` `:375-403`)이다. `FORBIDDEN_TOOL_SUBSTRINGS`(`:419-426`)는 어느 쪽이든 그대로다 | 선언 |
 | 권한·실행 필드가 바뀜 — 선언 또는 채널 출처 태스크 md | 드레인(선언)과 디스패치 때의 오케스트레이터(태스크)가 첫 행의 필드와 `worker_mode`(선언은 `allow_quick` 도)를 마지막 확인값(git 밖 `MACP_CHANNEL_DIR` 에 기록)과 비교한다. 다르면 그 채널은 새 태스크를 `review` 로만 만들고, 그 태스크는 디스패치하지 않으며, `note` 와 메신저 즉시 알림(4.5)을 낸다. 사람이 채널에서 `/policy-ok <channel-id\|slug>` 를 보내면 새 값을 확인값으로 적고 풀린다. 대시보드가 만든 기본값 선언(§6 C3)과 라우터가 만든 태스크는 확인된 값으로 시작하고, `/reroute` 는 md 와 확인값을 함께 고친다. 확인값이 아직 없는 손 선언도 첫 `/policy-ok` 까지 `review` 만 만든다 | 선언과 태스크 md 는 볼트 파일이라 볼트를 cwd 로 도는 delegate 런도 고칠 수 있다(`concepts.md:110-111`). 자기 md 의 `worker_mode` 를 `auto` 로 바꾸는 승격도 이것이 막는다. `/policy-ok` 는 토큰이 있어야 보낸다(5.3) |
-| 실계좌·결제·사용자 명의 제출 | R2 → `manual`(§3.2). 바닥이라 모델·`/reroute`·`/resume` 도 넘지 못한다. quick 금지(`worker-quick.md:55-61`), 알림 등급 하향 금지(`KAKAO_ALERTS.md:82`). 사람이 채널 밖에서 md 를 고쳐 런에 맡기면, 자매 ① 이 생긴 뒤에는 태스크 본문이 허용해도 카드를 거친다(그 태스크 AC) | R2 · (볼트) CLAUDE.md §12 |
+| 실계좌·결제·사용자 명의 제출 | R2 → `manual`(§3.2). 바닥이라 모델·`/reroute`·`/resume` 도 넘지 못한다. quick 금지(`worker-quick.md:55-61`), 알림 등급 하향 금지(`NOTIFY_ALERTS.md:82`). 사람이 채널 밖에서 md 를 고쳐 런에 맡기면, 자매 ① 이 생긴 뒤에는 태스크 본문이 허용해도 카드를 거친다(그 태스크 AC) | R2 · (볼트) CLAUDE.md §12 |
 | 상시 래퍼 | 채널 출처 태스크에는 `macp-sms`·`macp-mail`·`macp-browser` 규칙과 브라우저 MCP(`--mcp-config`·`mcp__macp-browser__*`)가 붙지 않는다. 지금은 implement·verify·quick·delegate 가 이것들을 태스크 `allowed_tools` 와 무관하게 받는다(`_STANDING_RULES` `stages.py:368-373`, 덧붙이는 곳 `_safe_tools` `:501-505`, 브라우저 MCP `:506-508` — 설정이 있을 때만 `:317-321`). `macp-remote-gate`·`macp-emulator` 는 남는다 — 검증 도구이고 로그인·본인 확인 면이 아니다 | 아래 |
 
 **상시 래퍼를 빼는 이유와 다시 붙는 길.**
@@ -639,13 +639,13 @@ allowlist 는 샌드박스가 아니다(`SECURITY.md:7-13,22-23`). 금지 목록
 
 | leaf | 단계 | 범위(touches) | depends_on | 로컬 검증 명령 |
 |---|---|---|---|---|
-| **C1** 선언 로더 + 대화록 스토어 + 출처 색인 | expand | `todo_system/channels.py`(신규 — `Worker/channels/<id>.md` 파싱·검증, flock append·0700/0600·`msg_id` 멱등·보존 집행, 대화록에서 다시 만드는 출처 색인) + `todo_system/paths.py`(`MACP_CHANNEL_DIR` 리졸버 — `kakao_format` 이 import 할 수 있게 stdlib, 4.5) + `docs/configuration.md`(`MACP_CHANNEL_DIR`·`MACP_CHANNEL_RETENTION_DAYS`) + `todo_system/tests/test_channels.py`(신규). **배선 없음** | **없음**(additive — 안전한 첫 leaf) | `uv run pytest todo_system/tests/test_channels.py` · `uvx ruff check .` · `bash scripts/check_engine_isolation.sh` |
+| **C1** 선언 로더 + 대화록 스토어 + 출처 색인 | expand | `todo_system/channels.py`(신규 — `Worker/channels/<id>.md` 파싱·검증, flock append·0700/0600·`msg_id` 멱등·보존 집행, 대화록에서 다시 만드는 출처 색인) + `todo_system/paths.py`(`MACP_CHANNEL_DIR` 리졸버 — `notify_format` 이 import 할 수 있게 stdlib, 4.5) + `docs/configuration.md`(`MACP_CHANNEL_DIR`·`MACP_CHANNEL_RETENTION_DAYS`) + `todo_system/tests/test_channels.py`(신규). **배선 없음** | **없음**(additive — 안전한 첫 leaf) | `uv run pytest todo_system/tests/test_channels.py` · `uvx ruff check .` · `bash scripts/check_engine_isolation.sh` |
 | **C2** 규칙 라우터 + 태스크 md 작성기 + 마스킹 | expand | `todo_system/channel_router.py`(신규 — R0~R6 순수 함수·R2 바닥·모델 보조 seam·§3.6 상한·고정 템플릿 + 선언 기본값·`channel`/`channel_msg`·데이터 펜스 발췌·§5.4 마스킹·권한 값 대조) + `todo_system/tests/test_channel_router.py`(신규 — 규칙 표 테스트) | **C1** | `uv run pytest todo_system/tests/test_channel_router.py` · `uvx ruff check .` |
 | **C3** 대시보드 채널 라우트 | migrate | `scripts/macp_dashboard.py`: `POST /api/channel/<id>/messages`(저장만·§5.1 표), `GET /api/channel/<id>`·`GET /api/channels`(§4.3 — 이 단계에선 대화록만), `POST /api/channels`(선언을 안전한 기본값으로 만든다 §2.1) + `todo_system/tests/test_macp_dashboard.py` | **C1** | `uv run pytest todo_system/tests/test_macp_dashboard.py` · `uvx ruff check .` |
 | **C4** 권한 경계 | migrate | `todo_system/orchestrator/stages.py`(`_safe_tools` 가 채널 출처면 sms·mail·browser 규칙·브라우저 MCP 를 붙이지 않는다, `stage_env` 에서 토큰 제거, `answer`·`route` 를 `_READONLY_GUARANTEE_STAGES` 에) + `todo_system/orchestrator/runner.py`(payload `channel` 을 도구·`--mcp-config` 결정에 넘긴다) + `todo_system/orchestrator/orchestrator.py`(출처 판정·권한 값 대조 → payload `channel`·`channel_msg`) + `SECURITY.md`(토큰 파일·OS 사용자·브라우저 프로필 줄) + `todo_system/orchestrator/tests/test_channel_permissions.py`(신규) | **C1** | `uv run pytest todo_system/orchestrator/tests/test_channel_permissions.py todo_system/orchestrator/tests/test_sms_tool_wiring.py todo_system/orchestrator/tests/test_mail_tool_wiring.py todo_system/orchestrator/tests/test_browser_tool_wiring.py todo_system/orchestrator/tests/test_stage_mcp_browser.py todo_system/tests/test_agent_backend_golden.py`(기존 배선 테스트·골든 **무수정** — 비채널 argv 바이트 동일) · `uvx ruff check .` |
 | **C5** 드레인 + 디스패치 배선 | migrate | `todo_system/channel_drain.py`(신규): 대화록 → 라우터 → md 작성 또는 즉답 → `route`·`reply`·`note` 줄. 즉답 체크아웃은 러너의 외부 리포 클론(`worker_root` `paths.py:380-388`)에서 만든 채널별 분리 worktree 로, `origin/<기본 브랜치>` 에 맞춰 읽기 전용으로 쓴다. 볼트 채널은 볼트를 쓴다. + `scripts/systemd/gen_units.py`(60 s 타이머 + 서비스 한 쌍 — 엔진 핵심 유닛 목록 `:2-9` 에 더한다; 수신은 본부뿐 §2.4) + `scripts/macp_dashboard.py`(라벨이 `channel:` 을 먼저 따른다 — `_project_of` `:1283-1288`) + 테스트(신규) + **E2E(§6.2)** | **C2, C3, C4** | `uv run pytest todo_system/tests/test_channel_drain.py todo_system/tests/test_channel_e2e.py todo_system/tests/test_macp_dashboard.py scripts/systemd/test_gen_units.py`(골든 `scripts/systemd/testdata/default_units.golden` 은 드레인 유닛 한 쌍만 느는 **의식적 갱신**) · `uvx ruff check .` |
 | **C6** 사람 명령 | migrate | `channel_drain.py`: `/reroute`(디스패치 뒤면 `CANCEL` 봉투 송신 지점 신설 — `message.py:26`, `_reroute` `orchestrator.py:2014-2025` 모양), `/reply`, `/resume`, `/policy-ok`(§4.4·§5.2) + `todo_system/tests/test_channel_commands.py`(신규) | **C5** | `uv run pytest todo_system/tests/test_channel_commands.py todo_system/tests/test_channel_e2e.py` · `uvx ruff check .` |
-| **C7** 결과 회신 + 메신저 중복 방지 | migrate | `channel_drain.py`(`result` 줄) + `scripts/macp_dashboard.py`(GET 의 스레드 조립 §4.2) + `todo_system/kakao_format.py`(`route()` 안의 강등 + 딥링크 헬퍼, stdlib) + 발신처 셋의 링크 인자(`orchestrator.py`·`human.py`·`worker.py` — 딥링크만, 등급·키는 그대로) + `scripts/KAKAO_ALERTS.md`(채널 규칙 한 절 + 새 발신처 행) + `todo_system/tests/test_channel_reply.py`(신규) | **C5** — 라이브 진행은 run-event-stream S1 이 있으면 쓴다(블로커 아님) | `uv run pytest todo_system/tests/test_channel_reply.py todo_system/tests/test_channel_e2e.py todo_system/tests/test_kakao_format.py todo_system/tests/test_kakao_alerts_doc_anchors.py todo_system/orchestrator/tests/test_orchestrator_kakao_alerts.py todo_system/tests/test_macp_dashboard.py` · `uvx ruff check .` |
+| **C7** 결과 회신 + 메신저 중복 방지 | migrate | `channel_drain.py`(`result` 줄) + `scripts/macp_dashboard.py`(GET 의 스레드 조립 §4.2) + `todo_system/notify_format.py`(`route()` 안의 강등 + 딥링크 헬퍼, stdlib) + 발신처 셋의 링크 인자(`orchestrator.py`·`human.py`·`worker.py` — 딥링크만, 등급·키는 그대로) + `scripts/NOTIFY_ALERTS.md`(채널 규칙 한 절 + 새 발신처 행) + `todo_system/tests/test_channel_reply.py`(신규) | **C5** — 라이브 진행은 run-event-stream S1 이 있으면 쓴다(블로커 아님) | `uv run pytest todo_system/tests/test_channel_reply.py todo_system/tests/test_channel_e2e.py todo_system/tests/test_notify_format.py todo_system/tests/test_notify_alerts_doc_anchors.py todo_system/orchestrator/tests/test_orchestrator_notify_alerts.py todo_system/tests/test_macp_dashboard.py` · `uvx ruff check .` |
 | **C8** 웹 채널 화면 | migrate | `scripts/macp_dashboard.py` 의 `HTML` 셸: 채널 목록·스레드·입력창, 메시지마다 라우팅 결과와 "다시 나누기"(→ `/reroute`, §3.5), "채널 열기"(→ `POST /api/channels`). 3초 `since=` 증분, escape + 셸 계약 테스트 | **C6, C7** | `uv run pytest todo_system/tests/test_macp_dashboard.py` · `uvx ruff check .` · 390px 측정(§6.2) |
 | **C9** 앱 채널 화면 | migrate | 별도 리포 `macp-dashboard-android`(이 체크아웃 밖). `worker_mode: blocked` + `depends_on: [C8]`, `emulator: true`, `screen_check: true`, 앱 표준 AC(§6.2) | **C8** | `flutter analyze` · `flutter test` · 에뮬레이터 화면 확인 |
 | **C10** 채널 안 승인 카드 + 라이브 스트림 | human_gate | `scripts/macp_dashboard.py`: 스레드의 `approval` 카드(응답은 자매 ① 카드 API 로만), `live` 스레드의 런 링크 → `GET /api/run/events` + 테스트 | **C7** + 자매 ①([inflight-approvals.md](inflight-approvals.md)) + run-event-stream S1·S3 | `uv run pytest todo_system/tests/test_macp_dashboard.py`(① 착지 후) |
@@ -763,7 +763,7 @@ S1·S3 뒤다.
     커밋하지 않고, 명령은 자기 채널의 태스크에만 걸린다. 승인은 카드 API 하나이고, 자유 텍스트는 승인이 아니다.
 11. **메신저**(§4.5): "채널에 뜬 사건은 메신저에서 한 번만, 행동이 필요할 때만 울린다." 행동이 필요한 알림은 즉시 +
     딥링크이고, 채널 출처의 worker start/done 은 무음이다. 즉답·라우팅은 보내지 않고, 실계좌는 하향하지 않으며, 실패는
-    fail-open 이다. 강등은 `kakao_format.route()` 안 한 곳에서 기존 사건 키로 한다.
+    fail-open 이다. 강등은 `notify_format.route()` 안 한 곳에서 기존 사건 키로 한다.
 12. **입력 인증**(§5.1): 대시보드 토큰 층이고, 토큰 미설정이면 503 이다. JSON 전용이고 400·401/429·404·413·415 로 거절한다.
     거절은 저장 0줄이고, 핸들러는 저장만 하며, 라우트는 따로 둔다.
 13. **권한 비확대**(§5.2): 메시지는 권한·실행 필드를 정하지 못한다. 태스크는 고정 템플릿 + 선언 기본값(`auto_merge` 가

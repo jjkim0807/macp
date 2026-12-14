@@ -48,7 +48,7 @@ _SCRUB = (
     "VIRTUAL_ENV",
     "UV_PROJECT_ENVIRONMENT",
     "MAESTRO_VAULT_DIR",
-    "KAKAO_VAULT_DIR",
+    "NOTIFY_VAULT_DIR",
     "MACP_VAULT_ROOT",
     "MACP_PYTHON",
     "MACP_REPO_SLUG",
@@ -61,7 +61,7 @@ _GEN_UNITS_SCRUB = ("MACP_ENGINE_PYTHON", "MACP_CALENDAR_ID", "MACP_LABEL_PREFIX
                     "MACP_HOST_ID", "MACP_CLAUDE_RC_NAME", "MACP_VAULT_ROOT",
                     "MAESTRO_VAULT_DIR", "MACP_ENGINE_ROOT")
 # Same classification as scripts/systemd/test_gen_units.py (not importable from here).
-# Engine-core only: the author-only engine-script units (kakao-refresh/digest,
+# Engine-core only: the author-only engine-script units (Slack-refresh/digest,
 # claude-auth-watch) and the vault-only units (Remote Control stack, usage monitor)
 # were dropped from gen_units, so only these four engine-script units remain.
 CONVERTED = {

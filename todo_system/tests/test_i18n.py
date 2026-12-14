@@ -264,7 +264,7 @@ def test_dashboard_phrases_follows_ui_language(monkeypatch):
 
 
 # --- alerts: ko golden ------------------------------------------------------------
-# Slack/Kakao alert bodies, pinned byte for byte as they read before they went
+# Slack alert bodies, pinned byte for byte as they read before they went
 # through i18n.t(). Fixtures are ASCII so the en tests below can reuse them: task
 # titles, slugs and blockers are data, not translated text.
 
@@ -430,10 +430,10 @@ def test_ko_human_nudges_are_byte_identical(monkeypatch):
     for type_, head in HUMAN_KO_HEADS.items():
         env = m.Envelope(to="human-1", type=type_, task_id=SLUG,
                          payload={"summary": "please review"})
-        assert human.compose_kakao(env, _human_agent()) == (
+        assert human.compose_notice(env, _human_agent()) == (
             f"{head} — 확인해주세요\n📋 {SLUG}\nplease review"), type_
     bare = m.Envelope(to="human-1", type=m.RESULT)
-    assert human.compose_kakao(bare, _human_agent()) == "✉️ 메시지가 도착했어요 — 확인해주세요"
+    assert human.compose_notice(bare, _human_agent()) == "✉️ 메시지가 도착했어요 — 확인해주세요"
 
 
 # --- alerts: en -------------------------------------------------------------------
@@ -530,11 +530,11 @@ def test_en_human_nudges_have_no_hangul(monkeypatch):
     for type_ in HUMAN_KO_HEADS:
         env = m.Envelope(to="human-1", type=type_, task_id=SLUG,
                          payload={"summary": "please review"})
-        text = human.compose_kakao(env, _human_agent())
+        text = human.compose_notice(env, _human_agent())
         assert text.splitlines()[0].endswith(" — please take a look"), type_
         _no_hangul(text, type_)
     bare = m.Envelope(to="human-1", type=m.RESULT)
-    assert human.compose_kakao(bare, _human_agent()) == "✉️ A message arrived — please take a look"
+    assert human.compose_notice(bare, _human_agent()) == "✉️ A message arrived — please take a look"
 
 
 # --- leftover strings: sms alert hints, ff-only pull failures, vault push stall ----

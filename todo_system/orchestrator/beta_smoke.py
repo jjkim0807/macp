@@ -643,11 +643,11 @@ def _restore_clock(run: Runner, node_script: Path | str, env: dict, clock_state:
 
 
 def _default_notify(message: str) -> None:
-    """Best-effort kakao alert, imported lazily so this module stays stdlib-only
+    """Best-effort Slack alert, imported lazily so this module stays stdlib-only
     AT IMPORT (``check_engine_isolation.sh`` archives and imports the tree)."""
     try:
         from .. import worker
-        worker.kakao_notify(message)
+        worker.notify_send(message)
     except Exception:       # noqa: BLE001 — notification is best-effort
         pass
 

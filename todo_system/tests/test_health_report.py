@@ -3,7 +3,7 @@
 The six judge_* functions are pure (no IO); this file pins their ok/warn/skip
 boundaries against the incidents they were built to re-detect, plus the
 lstart/watchdog/equity parsers, the byte-cursor log tailer, and the episode/
-kakao renderers. Silent-when-healthy is load-bearing: kakao text names WARN
+Slack renderers. Silent-when-healthy is load-bearing: Slack text names WARN
 checks only, and a 'skip' alone never flips the overall status to warn.
 
 scripts/ has no __init__.py, so the module is loaded by path via importlib —
@@ -23,7 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from todo_system.kakao_format import KAKAO_TEXT_LIMIT
+from todo_system.notify_format import NOTIFY_TEXT_LIMIT
 from todo_system.orchestrator import dashboard
 from todo_system.orchestrator.assignment import Assignment
 
@@ -181,7 +181,7 @@ class Ledger(unittest.TestCase):
         self.assertNotIn("원장 미정리", r.detail)
         self.assertNotIn("\n", r.detail)             # one episode table cell
         self.assertNotIn(PARK_BLOCKER, r.detail)     # slugs only, not the blocker prose
-        # ok here ⇒ episode status ok ⇒ main() sends no kakao (정상이면 무음)
+        # ok here ⇒ episode status ok ⇒ main() sends no Slack (정상이면 무음)
         self.assertIn("status: ok", H.render_episode([r], SUNDAY))
 
     def test_park_and_real_lie_warn_only_for_the_lie(self):
@@ -561,22 +561,22 @@ class Renderers(unittest.TestCase):
         self.assertIn("status: ok", text)  # skip is surfaced but is not a WARN
         self.assertIn("점검 불능", text)
 
-    def test_kakao_names_only_warn_checks(self):
+    def test_alert_names_only_warn_checks(self):
         results = [
             H.CheckResult(H.CHECK_DAEMON, "warn", "stale"),
             H.CheckResult(H.CHECK_FRESHNESS, "ok", "fine"),
         ]
-        msg = H.build_kakao_message(results)
+        msg = H.build_alert_message(results)
         self.assertIn(H.CHECK_DAEMON, msg)
         self.assertNotIn(H.CHECK_FRESHNESS, msg)
-        self.assertLessEqual(len(msg), KAKAO_TEXT_LIMIT)
+        self.assertLessEqual(len(msg), NOTIFY_TEXT_LIMIT)
 
-    def test_kakao_message_capped(self):
+    def test_alert_message_capped(self):
         # 8 long WARN names → the names ride as a clipped tail; the single length
-        # source is now todo_system.kakao_format (health_report no longer defines
-        # its own KAKAO_TEXT_LIMIT), and the message is self-limiting by construction.
+        # source is now todo_system.notify_format (health_report no longer defines
+        # its own NOTIFY_TEXT_LIMIT), and the message is self-limiting by construction.
         results = [H.CheckResult("점검-" + "x" * 40, "warn", "d") for _ in range(8)]
-        self.assertLessEqual(len(H.build_kakao_message(results)), KAKAO_TEXT_LIMIT)
+        self.assertLessEqual(len(H.build_alert_message(results)), NOTIFY_TEXT_LIMIT)
 
 
 if __name__ == "__main__":

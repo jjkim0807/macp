@@ -514,10 +514,8 @@ tasks_created: <N>
 
 `scripts/notify_send.sh` is the engine's notification entry point: it sends to the host's
 Slack channel and is a harmless no-op (one warning line) when no Slack secret is configured.
-Check `Worker/planner_policy.yaml` → `notifications`. Each switch is read under its
-`notify_on_*` name first; when that key is absent, read the old `kakao_on_*` key of the
-same suffix (`notify_on_error` → `kakao_on_error`, and so on). The old names are still
-honoured until the shim-removal task deletes them.
+Check `Worker/planner_policy.yaml` → `notifications` and read the `notify_on_*` switches
+below. A switch that is absent counts as its default shown here.
 
 - **`notify_on_tasks_created: true`** → If `verdict: tasks_created`, run:
   ```bash

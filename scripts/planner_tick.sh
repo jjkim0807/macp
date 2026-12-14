@@ -54,12 +54,12 @@ fi
 # tests pin as a string), so paths with spaces are not supported. A split
 # checkout (engine != vault) puts the engine on PYTHONPATH and runs python -P,
 # as the 13b scripts do; the vault has no scripts/, so the alert names the
-# engine's kakao_send.sh.
+# engine's notify_send.sh.
 ENGINE_PY="uv run python"
-KAKAO_SEND="scripts/kakao_send.sh"
+NOTIFY_SEND="scripts/notify_send.sh"
 if [[ "$VAULT_DIR" != "$ENGINE_DIR" ]]; then
   export MACP_VAULT_ROOT="$VAULT_DIR"
-  KAKAO_SEND="$ENGINE_DIR/scripts/kakao_send.sh"
+  NOTIFY_SEND="$ENGINE_DIR/scripts/notify_send.sh"
   if [[ "$INSTALLED" -eq 0 ]]; then
     export PYTHONPATH="$ENGINE_DIR${PYTHONPATH:+:$PYTHONPATH}"
     ENGINE_PY="uv run --project $ENGINE_DIR python -P"
@@ -383,7 +383,7 @@ fi
 _release_checkout_lease
 
 # Planner health (todo_system/orchestrator/planner_health.py): keep the claude RC
-# in Worker/_state/planner_health.json and page through the same $KAKAO_SEND as
+# in Worker/_state/planner_health.json and page through the same $NOTIFY_SEND as
 # the worker/* post-verify below when calls keep failing (3 in a row) or
 # Worker/planner_state.json last_run stays >24h old across this call — once per
 # 6h, with the last error line. 2026-11-27..12-01 every call died on an argv
@@ -395,12 +395,12 @@ _health_status="$(printf '%s\n' "$HEALTH" | sed -n 's/^STATUS=//p' | head -1)"
 HEALTH_ALERT="$(printf '%s\n' "$HEALTH" | sed -n 's/^ALERT=//p' | head -1)"
 if [ -n "$HEALTH_ALERT" ]; then
   echo "[planner-tick] ALERT planner unhealthy: $HEALTH_ALERT"
-  bash "$KAKAO_SEND" "$HEALTH_ALERT" >/dev/null 2>&1 || true
+  bash "$NOTIFY_SEND" "$HEALTH_ALERT" >/dev/null 2>&1 || true
 fi
 
 # Post-verify: worker/* tips must be UNCHANGED by the run. Lease + branch pin
 # should guarantee it; if a worker branch gained or moved a commit anyway, alert
-# via the existing kakao plumbing and let a human decide (no auto cherry-pick).
+# via the existing Slack plumbing and let a human decide (no auto cherry-pick).
 # The runner legitimately creates, pushes and deletes worker/* branches while the
 # planner runs (7 of 7 alerts up to 2026-10-06 were that: pure deletions after
 # merge, or the runner's own stage commits), so only a commit whose subject is the
@@ -419,7 +419,7 @@ if [ "$WORKER_TIPS_BEFORE" != "$WORKER_TIPS_AFTER" ]; then
   done < <(comm -13 <(printf '%s\n' "$WORKER_TIPS_BEFORE") <(printf '%s\n' "$WORKER_TIPS_AFTER"))
   if [ -n "$PLANNER_HITS" ]; then
     echo "[planner-tick] WARN planner commit landed on worker/*: $PLANNER_HITS"
-    bash "$KAKAO_SEND" "[Planner] 플래너 커밋이 worker/* 브랜치에 들어감 — 사람이 옮겨야 함: $PLANNER_HITS" >/dev/null 2>&1 || true
+    bash "$NOTIFY_SEND" "[Planner] 플래너 커밋이 worker/* 브랜치에 들어감 — 사람이 옮겨야 함: $PLANNER_HITS" >/dev/null 2>&1 || true
   else
     echo "[planner-tick] worker/* moved during planner run (runner activity, no planner commit) — not alerting"
   fi

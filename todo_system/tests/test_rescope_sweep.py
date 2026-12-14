@@ -1,6 +1,6 @@
 """Sweep + collect()-gating coverage (AC2/AC4/AC3).
 
-`execute_rescope` is driven directly with an injected notifier (no real Kakao):
+`execute_rescope` is driven directly with an injected notifier (no real Slack):
 the happy path auto-splits a parked task into three chained sub-tasks, flips the
 parent to an off bundle, tidies the parked assignment via `ledger.save`, and fires
 exactly one 🔀 digest alert (zero ⛔). Idempotency, run-dir fallback, and the two

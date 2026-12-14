@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build the KakaoTalk memo message for today's brief.
+"""Build the Slack memo message for today's brief.
 
 Reads the brief path + today date from env vars, prints the final message
-(<= 180 chars to stay well under Kakao's ~200-char text limit) to stdout.
+(<= 180 chars — a glanceable push, the cap kept from the old memo channel) to stdout.
 Lives in its own file because mixing this Python source with a heredoc
 inside ``$(...)`` confuses zsh on parenthesis-heavy lines.
 """
@@ -14,7 +14,7 @@ import re
 import sys
 
 
-MAX_TOTAL = 180  # safety margin below Kakao's ~200-char text limit
+MAX_TOTAL = 180  # short push; cap kept from the old ~200-char memo channel
 
 
 def main() -> int:
@@ -57,7 +57,7 @@ def main() -> int:
                 break
 
     # 3) Mail one-liner: the brief's 📮 section opens with '> 📮 ...'
-    #    (mailroom's 21:30 kakao digest was folded into this message 2026-09-11).
+    #    (mailroom's 21:30 Slack digest was folded into this message 2026-09-11).
     mail_line = ""
     for line in text.splitlines():
         if line.startswith("> 📮"):

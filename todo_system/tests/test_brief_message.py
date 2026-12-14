@@ -4,7 +4,7 @@ Drives the script as a subprocess (it is a pure, argument-free script that
 reads ``BRIEF_FILE``/``TODAY`` env vars and prints the assembled memo to
 stdout) so the 180-char truncation cascade is exercised the same way the
 real morning brief pipeline invokes it. Follows the ``_run``/env-dict
-pattern established in ``test_kakao_send.py``.
+pattern established in ``test_notify_send.py``.
 """
 
 from __future__ import annotations

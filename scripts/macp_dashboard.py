@@ -3257,9 +3257,9 @@ logger.addHandler(logging.NullHandler())
 def _send_ingest_alert(message: str) -> None:
     # Imported here, not at module top: `worker` pulls in the orchestrator, which
     # the engine-isolation note near `_checkout_key` keeps out of this module.
-    # Going through worker.kakao_notify also keeps the test conftest guard on it.
+    # Going through worker.notify_send also keeps the test conftest guard on it.
     from todo_system import worker
-    worker.kakao_notify(message)
+    worker.notify_send(message)
 
 
 # seams: looked up at call time, tests patch them

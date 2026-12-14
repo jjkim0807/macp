@@ -33,7 +33,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from todo_system import cli, kakao_format
+from todo_system import cli, notify_format
 from todo_system.orchestrator import resume
 from todo_system.orchestrator.mailbox import FileMailbox
 from todo_system.orchestrator.orchestrator import Orchestrator, _parse_ts
@@ -674,7 +674,7 @@ class ConsumeTest(VaultFixture):
         self.reserve("lowturnover")
 
         def angry(msg, *, event_key):
-            raise RuntimeError("kakao down")
+            raise RuntimeError("slack down")
 
         resumed = resume.consume(self.ledger, self.root, backdate_s=self.BACKDATE,
                                  now=NOW, notify=angry, log=self.logs.append,
@@ -768,7 +768,7 @@ class OrchestratorHookTest(VaultFixture):
             self.orch.reconcile_resumes()
 
         self.assertEqual([(lvl, key) for _, lvl, key in self.routed],
-                         [(kakao_format.LEVEL_DIGEST, "resume:lowturnover")])
+                         [(notify_format.LEVEL_DIGEST, "resume:lowturnover")])
 
     def test_reconcile_resumes_never_raises(self):
         self.reserve("lowturnover")

@@ -461,9 +461,9 @@ class IngestEndpointTests(_StoreCase):
             self._settle()
         self.assertEqual(self.alerts, [])
 
-    def test_default_sender_goes_through_worker_kakao_notify(self):
+    def test_default_sender_goes_through_worker_notify_send(self):
         from todo_system import worker
-        with mock.patch.object(worker, "kakao_notify") as kn:
+        with mock.patch.object(worker, "notify_send") as kn:
             self.M._send_ingest_alert("x")
         kn.assert_called_once_with("x")
 

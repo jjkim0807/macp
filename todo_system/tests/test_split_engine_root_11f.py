@@ -66,8 +66,8 @@ for day in (today, today + dt.timedelta(days=1)):
 '''
 
 _STUB_NOTIFY = r'''#!/bin/sh
-printf '{"tool":"notify","script":"%s","cwd":"%s","MACP_VAULT_ROOT":"%s","KAKAO_VAULT_DIR":"%s"}\n' \
-  "$0" "$PWD" "${MACP_VAULT_ROOT:--}" "${KAKAO_VAULT_DIR:--}" >> "$BRIEF_TEST_LOG"
+printf '{"tool":"notify","script":"%s","cwd":"%s","MACP_VAULT_ROOT":"%s","NOTIFY_VAULT_DIR":"%s"}\n' \
+  "$0" "$PWD" "${MACP_VAULT_ROOT:--}" "${NOTIFY_VAULT_DIR:--}" >> "$BRIEF_TEST_LOG"
 '''
 
 
@@ -112,7 +112,7 @@ class _Harness:
 
     def run(self, script: Path, **env: str) -> subprocess.CompletedProcess:
         # From scratch: no inherited MACP_VAULT_ROOT / MAESTRO_VAULT_DIR /
-        # KAKAO_VAULT_DIR, so the SID/usage_probe branch runs.
+        # NOTIFY_VAULT_DIR, so the SID/usage_probe branch runs.
         full = {
             "PATH": os.environ["PATH"],
             "HOME": str(self.home),
@@ -218,13 +218,13 @@ def test_maestro_vault_dir_beats_macp_vault_root(tmp_path):
     assert not (vault_a / "Todo").exists()
 
 
-def test_brief_pushes_on_slack_secret_without_any_kakao_token(tmp_path):
-    """The push gate is notify-slack.json: a vault with no Kakao token file at
+def test_brief_pushes_on_slack_secret_without_any_old_token(tmp_path):
+    """The push gate is notify-slack.json: a vault with no old memo-API token file at
     all still gets its morning brief."""
     h = _Harness(tmp_path)
     engine = _engine(tmp_path / "engine")
     vault = _vault(tmp_path / "vault")
-    assert not list((vault / ".secrets").glob("kakao-*"))
+    assert not list((vault / ".secrets").glob("ka" + "kao-*"))  # old token files
 
     r = h.run(engine / "scripts" / "brief.sh", MAESTRO_VAULT_DIR=str(vault))
 

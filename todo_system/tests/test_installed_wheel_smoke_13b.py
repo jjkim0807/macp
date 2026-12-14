@@ -11,9 +11,9 @@ What it pins, from site-packages, with ``python -P`` and ``PYTHONPATH`` /
 
 * ``todo_system/_engine`` ships no ``pyproject.toml`` — the premise of the
   scripts' layout test — and the installed scripts carry the 13b branch.
-* ``engine_script kakao_send.sh`` (the old-name shim) runs the shipped
-  ``notify_send.sh`` from site-packages and delivers to Slack; with
-  ``KAKAO_LEVEL=digest`` it reaches ``kakao_route.py``'s real router under
+* ``engine_script notify_send.sh`` runs the shipped script from
+  site-packages and delivers to Slack; with
+  ``NOTIFY_LEVEL=digest`` it reaches ``notify_route.py``'s real router under
   ``MACP_PYTHON`` (queued, nothing sent) instead of its import-failure
   fail-open (sent anyway): before 13b the ``/usr/bin/python3`` call could not
   import ``todo_system`` from ``_engine``. The network is a local fake Slack
@@ -45,12 +45,9 @@ _SCRUB = (
     "VIRTUAL_ENV",
     "UV_PROJECT_ENVIRONMENT",
     "MAESTRO_VAULT_DIR",
-    "KAKAO_VAULT_DIR",
+    "NOTIFY_VAULT_DIR",
     "MACP_VAULT_ROOT",
     "MACP_PYTHON",
-    "KAKAO_LEVEL",
-    "KAKAO_EVENT_KEY",
-    "KAKAO_PROFILE",
     "NOTIFY_LEVEL",
     "NOTIFY_EVENT_KEY",
     "NOTIFY_PROFILE",
@@ -60,8 +57,6 @@ _REPO_SLUG = "acme/smoke-13b"
 _BRANCH = '[[ ! -f "$ENGINE_DIR/pyproject.toml" && -n "${MACP_PYTHON:-}" ]]'
 _DAEMON_SCRIPTS = ("orchestrator_tick.sh", "brief.sh",
                    "notify_send.sh", "notify_brief.sh")
-# old name -> the body it execs
-_SHIMS = {"kakao_send.sh": "notify_send.sh", "notify_kakao.sh": "notify_brief.sh"}
 _SAMPLE_TASK = """---
 tags:
   - todo
@@ -95,7 +90,7 @@ needs_zsh = pytest.mark.skipif(shutil.which("zsh") is None,
                                reason="the daemon scripts are #!/bin/zsh")
 needs_system_python = pytest.mark.skipif(
     not Path("/usr/bin/python3").exists(),
-    reason="the kakao scripts keep their stdlib helpers on /usr/bin/python3")
+    reason="the Slack scripts keep their stdlib helpers on /usr/bin/python3")
 
 
 def _base_env() -> dict[str, str]:
@@ -222,23 +217,20 @@ def test_wheel_scripts_carry_the_installed_branch(site_engine):
     for name in _DAEMON_SCRIPTS:
         text = (site_engine / "scripts" / name).read_text(encoding="utf-8")
         assert text.count(_BRANCH) == 1, name
-    for name, body in _SHIMS.items():
-        text = (site_engine / "scripts" / name).read_text(encoding="utf-8")
-        assert body in text and "MACP_PYTHON" not in text, name
 
 
-# --- positive control: the shim runs the shipped body from site-packages ----------
+# --- positive control: the shipped send script runs from site-packages ------------
 
 
 @needs_zsh
 @needs_system_python
-def test_engine_script_runs_kakao_send_shim_from_site_packages(installed, vault, empty_cwd,
-                                                               home, slack):
+def test_engine_script_runs_notify_send_from_site_packages(installed, vault, empty_cwd,
+                                                           home, slack):
     env = _script_env(vault, home)
     before = len(slack.requests)
-    proc = _engine_script(installed, empty_cwd, env, "kakao_send.sh", "smoke 13b")
+    proc = _engine_script(installed, empty_cwd, env, "notify_send.sh", "smoke 13b")
     out = proc.stdout + proc.stderr
-    print(f"--- engine_script kakao_send.sh rc={proc.returncode} ---\n{out}")
+    print(f"--- engine_script notify_send.sh rc={proc.returncode} ---\n{out}")
     assert proc.returncode == 0, f"rc={proc.returncode}\n{out}"
     assert "sent (slack)" in out, out
     assert slack.texts()[before:] == ["smoke 13b"], slack.requests
@@ -249,16 +241,16 @@ def test_engine_script_runs_kakao_send_shim_from_site_packages(installed, vault,
 def test_engine_script_digest_routes_through_site_packages(installed, vault, empty_cwd,
                                                            home, slack):
     env = _script_env(vault, home)
-    env["KAKAO_LEVEL"] = "digest"
+    env["NOTIFY_LEVEL"] = "digest"
     before = len(slack.requests)
-    proc = _engine_script(installed, empty_cwd, env, "kakao_send.sh", "digest 13b")
+    proc = _engine_script(installed, empty_cwd, env, "notify_send.sh", "digest 13b")
     out = proc.stdout + proc.stderr
-    print(f"--- engine_script kakao_send.sh (digest) rc={proc.returncode} ---\n{out}")
+    print(f"--- engine_script notify_send.sh (digest) rc={proc.returncode} ---\n{out}")
     assert proc.returncode == 0, f"rc={proc.returncode}\n{out}"
-    # RED before 13b: kakao_route.py failed its import, printed SEND (fail-open)
+    # RED before 13b: notify_route.py failed its import, printed SEND (fail-open)
     # and the memo went out. Routed for real, it is queued and nothing is sent.
     assert "route: QUEUED" in out, out
     assert len(slack.requests) == before
-    queue = vault / "logs" / "kakao_digest.jsonl"
-    assert queue.is_file(), sorted(p.name for p in (vault / "logs").iterdir())
+    queue = vault / "logs" / "notify" / "digest.jsonl"
+    assert queue.is_file(), sorted(str(p) for p in (vault / "logs").rglob("*"))
     assert "digest 13b" in queue.read_text(encoding="utf-8")

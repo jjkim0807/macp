@@ -924,7 +924,7 @@ def _quiet_other_steps(monkeypatch):
     return worker
 
 
-def test_cmd_maintenance_runs_the_step_with_kakao_notify(monkeypatch, capsys):
+def test_cmd_maintenance_runs_the_step_with_notify_send(monkeypatch, capsys):
     worker = _quiet_other_steps(monkeypatch)
     seen = []
 
@@ -934,7 +934,7 @@ def test_cmd_maintenance_runs_the_step_with_kakao_notify(monkeypatch, capsys):
 
     monkeypatch.setattr(worker.maintenance_disk, "check_and_prune", step)
     assert worker.cmd_maintenance() == 0
-    assert seen == [{"notify": worker.kakao_notify}]
+    assert seen == [{"notify": worker.notify_send}]
     assert "disk-prune: free 6.0G → 9.0G" in capsys.readouterr().out
 
 

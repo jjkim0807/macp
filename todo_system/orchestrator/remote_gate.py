@@ -548,12 +548,12 @@ def note_budget_alert(cfg: dict, now: dt.datetime | None = None, *,
 
 
 def _default_notify(message: str) -> None:
-    """Best-effort kakao alert. Imported lazily so this engine module stays
+    """Best-effort Slack alert. Imported lazily so this engine module stays
     stdlib-only AT IMPORT (``check_engine_isolation.sh`` archives and imports the
-    tree); ``worker.kakao_notify`` itself never raises."""
+    tree); ``worker.notify_send`` itself never raises."""
     try:
         from .. import worker
-        worker.kakao_notify(message)
+        worker.notify_send(message)
     except Exception:       # noqa: BLE001 — notification is best-effort
         pass
 

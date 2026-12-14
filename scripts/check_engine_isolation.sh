@@ -38,7 +38,7 @@
 #     orchestrator/stages.py (via [[macp-vault-root-human-stages-modules]]) were each
 #     migrated to `paths.vault_root(...)` (for human·stages, `_VAULT_DATA_ROOT`), so
 #     all three respect MACP_VAULT_ROOT for vault data.
-#     All three modules anchor only the engine files (`scripts/kakao_send.sh`,
+#     All three modules anchor only the engine files (`scripts/notify_send.sh`,
 #     `scripts/health_report.py`; the stage prompts sit in the package,
 #     `todo_system/prompts`) to `_ENGINE_ROOT` relative to
 #     `__file__` (human·stages use `parents[2]`, worker.py uses `parents[1]` —
@@ -109,11 +109,11 @@ echo
 # Neutralize redirect env vars this repo/shell may already carry, to make the
 # isolation certain:
 #   MAESTRO_VAULT_DIR  → brief/tick-family alias
-#   KAKAO_VAULT_DIR    → kakao-family alias
+#   NOTIFY_VAULT_DIR    → notify-script data-root seam
 #   VIRTUAL_ENV        → keeps the activated real repo .venv from leaking in (uv makes
 #                        a fresh ENGINE_TMP/.venv anyway, but this removes the
 #                        warning and keeps it hermetic)
-ISO_ENV=(env -u MAESTRO_VAULT_DIR -u KAKAO_VAULT_DIR -u VIRTUAL_ENV
+ISO_ENV=(env -u MAESTRO_VAULT_DIR -u NOTIFY_VAULT_DIR -u VIRTUAL_ENV
          MACP_VAULT_ROOT="$VAULT_TMP")
 
 # Safely capture rc + merged output (including stderr). Wrapped in set +e and then
@@ -190,7 +190,7 @@ while IFS= read -r name; do
     MACP_*|USAGE_GUARD_*|CLAUDE_*) TRY_ENV+=(-u "$name") ;;
   esac
 done < <(compgen -e)
-TRY_ENV+=(-u MAESTRO_VAULT_DIR -u KAKAO_VAULT_DIR -u VIRTUAL_ENV -u PYTHONPATH
+TRY_ENV+=(-u MAESTRO_VAULT_DIR -u NOTIFY_VAULT_DIR -u VIRTUAL_ENV -u PYTHONPATH
           HOME="$TRY_HOME" PATH="$TRY_BIN:$PATH")
 if [ -n "$REAL_UV_CACHE" ]; then TRY_ENV+=(UV_CACHE_DIR="$REAL_UV_CACHE"); fi
 if [ -n "$REAL_UV_PYTHON" ]; then TRY_ENV+=(UV_PYTHON_INSTALL_DIR="$REAL_UV_PYTHON"); fi

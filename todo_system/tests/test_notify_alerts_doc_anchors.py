@@ -1,6 +1,6 @@
-"""Pins ``scripts/KAKAO_ALERTS.md`` anchors to real code.
+"""Pins ``scripts/NOTIFY_ALERTS.md`` anchors to real code.
 
-The catalog cites each kakao alert source as a `` `module/path.py:function` ``
+The catalog cites each Slack alert source as a `` `module/path.py:function` ``
 token (no line number — line numbers drift silently every time the module is
 edited). This test extracts every such token from the doc and asserts the
 named function is actually defined in that module, so a rename or deletion
@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DOC = REPO_ROOT / "scripts" / "KAKAO_ALERTS.md"
+DOC = REPO_ROOT / "scripts" / "NOTIFY_ALERTS.md"
 
 ANCHOR_RE = re.compile(r"`([\w./-]+\.py):([A-Za-z_][A-Za-z0-9_]*)`")
 STALE_LINE_ANCHOR_RE = re.compile(r"`[\w./-]+\.py:\d+`")
@@ -58,7 +58,7 @@ def test_every_doc_anchor_function_exists() -> None:
             continue
         if not _defines_function(module_path, func_name):
             missing.append(f"{rel_path}:{func_name} — function not found")
-    assert not missing, "KAKAO_ALERTS.md anchors drifted:\n" + "\n".join(missing)
+    assert not missing, "NOTIFY_ALERTS.md anchors drifted:\n" + "\n".join(missing)
 
 
 def test_doc_anchors_carry_no_line_numbers() -> None:

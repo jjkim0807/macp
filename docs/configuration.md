@@ -315,18 +315,22 @@ process. [scripts/NOTIFICATIONS.md](../scripts/NOTIFICATIONS.md) lists the exact
 switches. Without notifications, the daily brief and the dashboard are where parked
 tasks show up.
 
-Notification entry points and settings (names as of the KakaoTalk removal):
+Notification entry points and settings:
 
-| What | Name | Old name — a shim, deleted in the next clean-up task |
-|---|---|---|
-| send one alert | `scripts/notify_send.sh "<msg>" [link]` | `scripts/kakao_send.sh` |
-| send the morning brief | `scripts/notify_brief.sh` | `scripts/notify_kakao.sh` |
-| compose / route module | `todo_system.notify_format` | `todo_system.kakao_format` |
-| noise tier (`immediate`/`digest`/`silent`) | env `NOTIFY_LEVEL` | env `KAKAO_LEVEL` |
-| duplicate-merge key | env `NOTIFY_EVENT_KEY` | env `KAKAO_EVENT_KEY` |
-| Slack channel key | env `NOTIFY_PROFILE` (or `NOTIFY_CHANNEL_KEY`) | env `KAKAO_PROFILE` |
-| planner alert switches (`Worker/planner_policy.yaml` → `notifications`) | `notify_on_tasks_created`, `notify_on_error`, `notify_on_exhausted` | `kakao_on_*` |
+| What | Name |
+|---|---|
+| send one alert | `scripts/notify_send.sh "<msg>" [link]` |
+| send the morning brief | `scripts/notify_brief.sh` |
+| compose / route module | `todo_system.notify_format` |
+| noise tier (`immediate`/`digest`/`silent`) | env `NOTIFY_LEVEL` |
+| duplicate-merge key | env `NOTIFY_EVENT_KEY` |
+| Slack channel key | env `NOTIFY_PROFILE` (or `NOTIFY_CHANNEL_KEY`) |
+| fail loudly instead of exit 0 | env `NOTIFY_SEND_STRICT=1` |
+| planner alert switches (`Worker/planner_policy.yaml` → `notifications`) | `notify_on_tasks_created`, `notify_on_error`, `notify_on_exhausted` |
+| tier table per sender | `scripts/NOTIFY_ALERTS.md` |
+| routing state (digest queue, dedup window, route log) | `<vault>/logs/notify/` — the directory ignores itself (`.gitignore` of `*`) |
 
-The new name is read first; the old one only when the new one is unset. Old names
-are shims so callers outside the engine keep working while they move; the next
-clean-up task deletes them.
+History: these names replaced the KakaoTalk-era ones in 2026-12. The old names
+(`kakao_send.sh`, `notify_kakao.sh`, `kakao_format`, `KAKAO_*` env, `kakao_on_*`
+policy keys) were kept as shims for one release and removed on 2026-12-15; they
+are no longer read.

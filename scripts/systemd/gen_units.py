@@ -4,7 +4,7 @@ Linux host (Ubuntu). Renders only the engine-core units — runner, orchestrator
 planner, maintenance, todo-sync, dashboard, brief, health — so a third party can
 run gen_units.py from a bare engine checkout and every rendered ``ExecStart``
 resolves to a script that ships in this repository (or a data path under their
-vault). Author-only units (stock trading, mailroom, Remote Control, Kakao token
+vault). Author-only units (stock trading, mailroom, Remote Control, notify
 refresh / digest, the logged-in browser, the usage monitor) live in the author's
 vault, not in the engine, and are deliberately NOT rendered here.
 

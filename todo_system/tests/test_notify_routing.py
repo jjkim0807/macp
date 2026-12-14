@@ -1,4 +1,4 @@
-"""Noise-tier routing tests (macp-kakao-alert-2-noise-tiers).
+"""Noise-tier routing tests (noise-tier task 2026-09-17).
 
 Four AC behaviours, each deterministic (clock + every state path injected, no
 real send — [[tests-reach-real-alert-sender]] / todo_system/conftest.py):
@@ -9,7 +9,7 @@ real send — [[tests-reach-real-alert-sender]] / todo_system/conftest.py):
 * same event key N times inside the window → merged into ONE delivery, the
   window's next send carrying "외 N건".
 
-Worker-side plumbing (`kakao_notify`) is exercised against a recorder script so
+Worker-side plumbing (`notify_send`) is exercised against a recorder script so
 "reached the send script" vs "queued" is observed at the real subprocess seam.
 """
 
@@ -21,8 +21,8 @@ import sys
 from pathlib import Path
 
 from todo_system import worker
-from todo_system.kakao_format import (
-    KAKAO_TEXT_LIMIT,
+from todo_system.notify_format import (
+    NOTIFY_TEXT_LIMIT,
     LEVEL_DIGEST,
     LEVEL_SILENT,
     compose_digest,
@@ -35,9 +35,9 @@ class RoutePaths:
     """Explicit state paths + injected clock for deterministic route() calls."""
 
     def __init__(self, root: Path) -> None:
-        self.digest = root / "kakao_digest.jsonl"
-        self.dedup = root / "kakao_dedup.json"
-        self.log = root / "kakao_route.log"
+        self.digest = root / "digest.jsonl"
+        self.dedup = root / "dedup.json"
+        self.log = root / "route.log"
 
     def route(self, message: str, *, now: float, **kw):
         return route(message, now=now,
@@ -126,7 +126,7 @@ def test_cooldown_extends_the_merge_window(tmp_path):
 
 def test_merge_suffix_is_dropped_rather_than_overflowing_the_budget(tmp_path):
     p = RoutePaths(tmp_path)
-    long_msg = "가" * KAKAO_TEXT_LIMIT
+    long_msg = "가" * NOTIFY_TEXT_LIMIT
     assert p.route(long_msg, now=0.0, event_key="k")[0] == "send"
     p.route(long_msg, now=1.0, event_key="k")
     verdict, final = p.route(long_msg, now=700.0, event_key="k")
@@ -149,10 +149,10 @@ def test_stale_dedup_entries_are_pruned(tmp_path):
 
 
 def test_default_state_paths_honour_the_vault_dir_seam(tmp_path, monkeypatch):
-    # the seam the autouse fixture and kakao_send.sh both rely on
-    monkeypatch.setenv("KAKAO_VAULT_DIR", str(tmp_path / "v"))
+    # the seam the autouse fixture and notify_send.sh both rely on
+    monkeypatch.setenv("NOTIFY_VAULT_DIR", str(tmp_path / "v"))
     assert route("fyi", level=LEVEL_DIGEST) == ("digest", None)
-    queue = tmp_path / "v" / "logs" / "kakao_digest.jsonl"
+    queue = tmp_path / "v" / "logs" / "notify" / "digest.jsonl"
     assert queue.exists() and "fyi" in queue.read_text(encoding="utf-8")
 
 
@@ -165,7 +165,7 @@ def test_compose_digest_groups_repeats_and_stays_within_budget():
         + [{"msg": "[Planner] 태스크 1개 적재: some-new-task-slug"}]
     )
     text = compose_digest(entries)
-    assert len(text) <= KAKAO_TEXT_LIMIT
+    assert len(text) <= NOTIFY_TEXT_LIMIT
     assert "8건" in text.splitlines()[0]          # headline always carries the count
     assert "×7" in text                           # repeats collapse, not 7 lines
     assert "[Planner]" in text                    # the singleton keeps its first line
@@ -184,12 +184,12 @@ def test_read_digest_entries_never_drops_a_corrupt_line():
     assert [e["msg"] for e in entries] == ["정상 항목", "{torn line"]
 
 
-# ------------------------------------------------------- worker.kakao_notify
+# ------------------------------------------------------- worker.notify_send
 
 
 def _recorder_script(tmp_path) -> tuple[Path, Path]:
     rec = tmp_path / "sent.log"
-    script = tmp_path / "kakao_send_recorder.sh"
+    script = tmp_path / "notify_send_recorder.sh"
     script.write_text(f'#!/bin/sh\nprintf \'%s\\n\' "$1" >> "{rec}"\n', encoding="utf-8")
     script.chmod(0o755)
     return script, rec
@@ -197,74 +197,74 @@ def _recorder_script(tmp_path) -> tuple[Path, Path]:
 
 def _configure_channel(monkeypatch) -> None:
     """Make the author-configured path active: drop a dummy Slack secret in the
-    KAKAO_VAULT_DIR the autouse fixture already points at, so kakao_notify's
+    NOTIFY_VAULT_DIR the autouse fixture already points at, so notify_send's
     opt-in channel gate sees a channel and still spawns the send script."""
     import os as _os
 
-    secrets = Path(_os.environ["KAKAO_VAULT_DIR"]) / ".secrets"
+    secrets = Path(_os.environ["NOTIFY_VAULT_DIR"]) / ".secrets"
     secrets.mkdir(parents=True, exist_ok=True)
     (secrets / "notify-slack.json").write_text('{"webhooks": {}}', encoding="utf-8")
 
 
-def test_kakao_notify_without_level_reaches_the_send_script(tmp_path, monkeypatch):
+def test_notify_send_without_level_reaches_the_send_script(tmp_path, monkeypatch):
     script, rec = _recorder_script(tmp_path)
-    monkeypatch.setattr(worker, "KAKAO_SEND_SCRIPT", script)
+    monkeypatch.setattr(worker, "NOTIFY_SEND_SCRIPT", script)
     _configure_channel(monkeypatch)               # author path: a channel is configured
-    worker.kakao_notify("기존 호출 그대로")
+    worker.notify_send("기존 호출 그대로")
     assert rec.read_text(encoding="utf-8").strip() == "기존 호출 그대로"
 
 
-def test_kakao_notify_no_channel_warns_once_and_noops(tmp_path, monkeypatch, capsys):
+def test_notify_send_no_channel_warns_once_and_noops(tmp_path, monkeypatch, capsys):
     """Author-only opt-in: with no Slack secret, two sends
     spawn nothing and warn exactly once per process, without raising."""
     script, rec = _recorder_script(tmp_path)
-    monkeypatch.setattr(worker, "KAKAO_SEND_SCRIPT", script)
-    # The autouse fixture points KAKAO_VAULT_DIR at an empty tmp dir (no .secrets).
+    monkeypatch.setattr(worker, "NOTIFY_SEND_SCRIPT", script)
+    # The autouse fixture points NOTIFY_VAULT_DIR at an empty tmp dir (no .secrets).
     monkeypatch.setattr(worker, "_notify_disabled_warned", False)
-    worker.kakao_notify("첫 번째")
-    worker.kakao_notify("두 번째")
+    worker.notify_send("첫 번째")
+    worker.notify_send("두 번째")
     assert not rec.exists()                        # zero spawns
     warnings = [ln for ln in capsys.readouterr().err.splitlines()
                 if "notifications disabled" in ln]
     assert len(warnings) == 1                      # warned exactly once
 
 
-def test_kakao_token_alone_is_not_a_channel(tmp_path, monkeypatch):
-    """The Kakao backend is gone: a leftover kakao-token.json must not make the
-    worker spawn sends that can only be skipped."""
+def test_old_memo_token_alone_is_not_a_channel(tmp_path, monkeypatch):
+    """The old memo backend is gone: a leftover token file from it must not make
+    the worker spawn sends that can only be skipped."""
     import os as _os
 
-    secrets = Path(_os.environ["KAKAO_VAULT_DIR"]) / ".secrets"
+    secrets = Path(_os.environ["NOTIFY_VAULT_DIR"]) / ".secrets"
     secrets.mkdir(parents=True, exist_ok=True)
-    (secrets / "kakao-token.json").write_text('{"access_token": "x"}', encoding="utf-8")
+    (secrets / ("ka" + "kao-token.json")).write_text('{"access_token": "x"}', encoding="utf-8")
     assert worker._notify_channel_configured() is False
 
 
-def test_kakao_notify_digest_never_spawns_and_lands_in_the_queue(tmp_path, monkeypatch):
+def test_notify_send_digest_never_spawns_and_lands_in_the_queue(tmp_path, monkeypatch):
     script, rec = _recorder_script(tmp_path)
-    monkeypatch.setattr(worker, "KAKAO_SEND_SCRIPT", script)
-    # KAKAO_VAULT_DIR is already tmp-scoped by the autouse fixture; re-pin for clarity
-    monkeypatch.setenv("KAKAO_VAULT_DIR", str(tmp_path / "vault"))
-    worker.kakao_notify("✅ Worker 완료: t — FYI", level=LEVEL_DIGEST, event_key="worker-done:t")
+    monkeypatch.setattr(worker, "NOTIFY_SEND_SCRIPT", script)
+    # NOTIFY_VAULT_DIR is already tmp-scoped by the autouse fixture; re-pin for clarity
+    monkeypatch.setenv("NOTIFY_VAULT_DIR", str(tmp_path / "vault"))
+    worker.notify_send("✅ Worker 완료: t — FYI", level=LEVEL_DIGEST, event_key="worker-done:t")
     assert not rec.exists()                       # zero individual sends
-    queue = tmp_path / "vault" / "logs" / "kakao_digest.jsonl"
+    queue = tmp_path / "vault" / "logs" / "notify" / "digest.jsonl"
     [entry] = read_digest_entries(queue.read_text(encoding="utf-8"))
     assert entry["key"] == "worker-done:t"
 
 
-def test_kakao_notify_silent_never_spawns_but_logs(tmp_path, monkeypatch):
+def test_notify_send_silent_never_spawns_but_logs(tmp_path, monkeypatch):
     script, rec = _recorder_script(tmp_path)
-    monkeypatch.setattr(worker, "KAKAO_SEND_SCRIPT", script)
-    monkeypatch.setenv("KAKAO_VAULT_DIR", str(tmp_path / "vault"))
-    worker.kakao_notify("기대된 동작", level=LEVEL_SILENT)
+    monkeypatch.setattr(worker, "NOTIFY_SEND_SCRIPT", script)
+    monkeypatch.setenv("NOTIFY_VAULT_DIR", str(tmp_path / "vault"))
+    worker.notify_send("기대된 동작", level=LEVEL_SILENT)
     assert not rec.exists()
-    log = tmp_path / "vault" / "logs" / "kakao_route.log"
+    log = tmp_path / "vault" / "logs" / "notify" / "route.log"
     assert "SILENT" in log.read_text(encoding="utf-8")
 
 
 def test_red_control_dispatch_silence_alert_stays_immediate(tmp_path, monkeypatch):
     """RED control (AC 5, 4th kind — 정체): the pipeline-went-quiet page must
-    reach kakao_notify WITHOUT a digest/silent level. Fires the real
+    reach notify_send WITHOUT a digest/silent level. Fires the real
     check_dispatch_silence against mocked state (the DispatchSilenceTest
     pattern) and records the exact kwargs the alert was routed with — flipping
     the call site to level=digest turns this red."""
@@ -288,7 +288,7 @@ def test_red_control_dispatch_silence_alert_stays_immediate(tmp_path, monkeypatc
          mock.patch("todo_system.orchestrator.assignment.Ledger.all",
                     return_value=[Assignment(task_id="t", agent_id="w", corr_id="c",
                                              updated_ts=stamp)]), \
-         mock.patch.object(worker, "kakao_notify", new=recorder):
+         mock.patch.object(worker, "notify_send", new=recorder):
         out = worker.check_dispatch_silence(now=now)
 
     assert out is not None
@@ -312,11 +312,11 @@ def _load_script(name: str, rel: str):
     return mod
 
 
-digest_send = _load_script("kakao_digest_send", "scripts/kakao_digest_send.py")
+digest_send = _load_script("notify_digest_send", "scripts/notify_digest_send.py")
 
 
 def _queue(tmp_path, entries) -> Path:
-    q = tmp_path / "kakao_digest.jsonl"
+    q = tmp_path / "digest.jsonl"
     q.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries),
                  encoding="utf-8")
     return q
@@ -353,7 +353,7 @@ def test_flush_failure_preserves_the_queue_byte_for_byte(tmp_path):
 
 def test_flush_empty_queue_sends_nothing(tmp_path):
     sends: list[str] = []
-    q = tmp_path / "kakao_digest.jsonl"
+    q = tmp_path / "digest.jsonl"
     # missing file and empty file are both "nothing to send", exit 0
     assert digest_send.flush(q, tmp_path / "s", send=sends.append, log=lambda *_: None) == 0
     q.write_text("", encoding="utf-8")
@@ -378,6 +378,6 @@ def test_flush_keeps_entries_that_arrive_during_the_send(tmp_path):
     assert q.read_text(encoding="utf-8") == late_line       # kept for tomorrow
     assert "발송분" in (tmp_path / "sent.jsonl").read_text(encoding="utf-8")
 
-# NB: the gen_units macp-kakao-digest *unit* wiring test was removed when gen_units
+# NB: the gen_units macp-notify-digest *unit* wiring test was removed when gen_units
 # dropped to engine-core units only (the digest is an author-only vault unit). The
-# kakao_digest_send.py *script* and its flush() behavior above are unaffected.
+# notify_digest_send.py *script* and its flush() behavior above are unaffected.

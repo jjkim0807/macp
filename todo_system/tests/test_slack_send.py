@@ -123,7 +123,7 @@ class SlackVault:
     def run(self, *args: str, **env_extra: str | None):
         env = {
             "PATH": os.environ["PATH"],
-            "KAKAO_VAULT_DIR": str(self.root),
+            "NOTIFY_VAULT_DIR": str(self.root),
             "PYTHONIOENCODING": "utf-8",
             "PYTHONUTF8": "1",
         }
@@ -174,7 +174,7 @@ def test_truncation_only_over_4000_no_180_cut():
 
 def test_profile_selects_its_own_webhook(vault, server):
     vault.write_webhooks({"default": server.url("default"), "kis": server.url("kis")})
-    result = vault.run("체결", KAKAO_PROFILE="kis")
+    result = vault.run("체결", NOTIFY_PROFILE="kis")
 
     assert result.returncode == 0, result.stderr
     assert len(server.requests) == 1
@@ -185,7 +185,7 @@ def test_profile_selects_its_own_webhook(vault, server):
 
 def test_notify_channel_key_wins_over_profile(vault, server):
     vault.write_webhooks({"default": server.url("default"), "digest": server.url("digest")})
-    result = vault.run("daily", KAKAO_PROFILE="kis", NOTIFY_CHANNEL_KEY="digest")
+    result = vault.run("daily", NOTIFY_PROFILE="kis", NOTIFY_CHANNEL_KEY="digest")
 
     assert result.returncode == 0, result.stderr
     assert server.requests[0]["path"] == "/hook/digest"
@@ -193,7 +193,7 @@ def test_notify_channel_key_wins_over_profile(vault, server):
 
 def test_unknown_channel_falls_back_to_default(vault, server):
     vault.write_webhooks({"default": server.url("default")})
-    result = vault.run("hi", KAKAO_PROFILE="nope")
+    result = vault.run("hi", NOTIFY_PROFILE="nope")
 
     assert result.returncode == 0, result.stderr
     assert server.requests[0]["path"] == "/hook/default"
@@ -201,7 +201,7 @@ def test_unknown_channel_falls_back_to_default(vault, server):
 
 def test_no_default_and_unknown_channel_skips_with_no_http(vault, server):
     vault.write_webhooks({"kis": server.url("kis")})
-    result = vault.run("hi", KAKAO_PROFILE="nope")
+    result = vault.run("hi", NOTIFY_PROFILE="nope")
 
     assert result.returncode != 0
     assert server.requests == []          # zero HTTP calls
@@ -336,9 +336,9 @@ def test_bot_channel_selection_and_default_fallback(vault, server):
     server.responses = [(200, json.dumps({"ok": True}), {})]
     vault.write_bot("xoxb-x", {"default": "C_DEF", "digest": "C_DIG"})
 
-    # NOTIFY_CHANNEL_KEY wins over KAKAO_PROFILE, same as the webhook path.
+    # NOTIFY_CHANNEL_KEY wins over NOTIFY_PROFILE, same as the webhook path.
     picked = vault.run(
-        "daily", KAKAO_PROFILE="kis", NOTIFY_CHANNEL_KEY="digest",
+        "daily", NOTIFY_PROFILE="kis", NOTIFY_CHANNEL_KEY="digest",
         SLACK_API_BASE=f"http://127.0.0.1:{server.port}",
     )
     assert picked.returncode == 0, picked.stderr
@@ -346,7 +346,7 @@ def test_bot_channel_selection_and_default_fallback(vault, server):
 
     # Unknown key falls back to 'default'.
     fell = vault.run(
-        "hi", KAKAO_PROFILE="nope",
+        "hi", NOTIFY_PROFILE="nope",
         SLACK_API_BASE=f"http://127.0.0.1:{server.port}",
     )
     assert fell.returncode == 0, fell.stderr
@@ -357,7 +357,7 @@ def test_bot_no_channel_skips_with_no_http(vault, server):
     server.responses = [(200, json.dumps({"ok": True}), {})]
     vault.write_bot("xoxb-x", {"kis": "C_KIS"})
     result = vault.run(
-        "hi", KAKAO_PROFILE="nope",
+        "hi", NOTIFY_PROFILE="nope",
         SLACK_API_BASE=f"http://127.0.0.1:{server.port}",
     )
 

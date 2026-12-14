@@ -17,7 +17,7 @@ Three layers, each pinned here:
   * the branch pin (a `todo_system/prompts/worker-planner.md` hard rule) covers
     the static case where HEAD is already on a worker branch when the planner
     starts;
-  * the post-verify in `planner_tick.sh` alerts (reusing `scripts/kakao_send.sh`)
+  * the post-verify in `planner_tick.sh` alerts (reusing `scripts/notify_send.sh`)
     if a worker/* commit appears anyway.
 
 These are RED before the fix: the strings are absent, `lease` has no dead-PID
@@ -470,10 +470,10 @@ class PlannerTickWiringTest(unittest.TestCase):
             if "orchestrator.lock" in line and not line.lstrip().startswith("#"):
                 self.fail(f"planner_tick references orchestrator.lock in code: {line!r}")
 
-    def test_post_verifies_worker_commits_via_existing_kakao(self):
+    def test_post_verifies_worker_commits_via_existing_notify(self):
         t = self._tick()
         self.assertIn("refs/heads/worker", t)      # snapshots worker/* tips
-        self.assertIn("kakao_send.sh", t)          # reuses the existing alert plumbing
+        self.assertIn("notify_send.sh", t)          # reuses the existing alert plumbing
 
 
 # ---------------------------------------------------------------------------

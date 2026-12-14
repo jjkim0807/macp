@@ -13,7 +13,7 @@ agents:
     kind: human
     projects: []          # e.g. [taxes-*, job-search] — tasks only a human can do
     mailbox: file://Worker/agents
-    notify: []            # [kakao] / [slack] once configured; empty = brief + dashboard only
+    notify: []            # [slack] once configured; empty = brief + dashboard only
     sla: none
   - id: worker-default
     kind: ai-local

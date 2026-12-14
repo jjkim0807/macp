@@ -496,8 +496,8 @@ def md_fingerprint(slug: str, items_dir: str | Path | None = None) -> str:
     cli.ITEMS_DIR default so both agree on where a task lives.
 
     The cli import sits inside the try too: a tick that lands mid-code-update
-    can fail that import (2026-09-17 macp-kakao-alert-2, ImportError from
-    kakao_format), and _retry's DONE path calls this unguarded.
+    can fail that import (2026-09-17 noise-tier task 2026-09-17, ImportError from
+    notify_format), and _retry's DONE path calls this unguarded.
     """
     try:
         from todo_system import cli

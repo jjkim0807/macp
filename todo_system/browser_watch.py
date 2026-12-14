@@ -339,7 +339,7 @@ def _sync_ops_task(kind: str) -> None:
     `recover` closes it; any `alert:<state>` (logged_out / no_chrome / the unknown
     3-streak) opens the single task with the same re-login steps the page carries.
     Delegated to ops_alerts, which is idempotent and fail-open, so this never
-    perturbs the existing kakao paging/throttle regardless of call order."""
+    perturbs the existing Slack paging/throttle regardless of call order."""
     if kind == "recover":
         ops_alerts.resolve_alert("hq-browser", "로그인 복구")
     elif kind.startswith("alert:"):

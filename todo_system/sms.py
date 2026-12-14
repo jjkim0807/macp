@@ -132,7 +132,7 @@ def _write_all(records: list[dict]) -> None:
 
 # -- ingest-failure alert throttle (used by the dashboard's POST /api/sms) ----
 ALERT_COOLDOWN = dt.timedelta(hours=6)
-ALERT_MAX_CHARS = 180  # scripts/kakao_send.sh cuts messages here
+ALERT_MAX_CHARS = 180  # scripts/notify_send.sh cuts messages here
 
 # Fallback only for when the state file can't be locked/read/written; the file is
 # the source of truth whenever it is usable (so restarts keep the window).

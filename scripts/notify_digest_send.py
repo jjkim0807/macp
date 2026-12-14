@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Flush the kakao digest queue as ONE daily memo (macp-kakao-digest.timer).
+"""Flush the Slack digest queue as ONE daily memo (macp-notify-digest.timer).
 
-Digest-tier alerts (scripts/KAKAO_ALERTS.md) are never sent individually —
-notify_format.route() appends them to logs/kakao_digest.jsonl and this sender,
+Digest-tier alerts (scripts/NOTIFY_ALERTS.md) are never sent individually —
+notify_format.route() appends them to logs/notify/digest.jsonl and this sender,
 run once a day by the systemd --user timer gen_units.py emits, delivers the
 whole queue as a single self-limiting memo. Deliberately NOT the morning brief:
 brief.sh runs a Claude call that has died to quota exhaustion before
@@ -11,8 +11,8 @@ someone else's outage.
 
 No-loss contract, in order:
   1. read the queue and remember how many BYTES were consumed;
-  2. send via kakao_send.sh with KAKAO_SEND_STRICT=1 (a failed send exits 1);
-  3. only on success: archive the consumed bytes to logs/kakao_digest.sent.jsonl
+  2. send via notify_send.sh with NOTIFY_SEND_STRICT=1 (a failed send exits 1);
+  3. only on success: archive the consumed bytes to logs/notify/digest.sent.jsonl
      and rewrite the queue with whatever arrived DURING the send (byte offset,
      under the same flock route()'s appends take).
 A failure leaves the queue byte-identical — the next timer run retries. A crash
@@ -31,28 +31,32 @@ from pathlib import Path
 _INSTALL_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_INSTALL_DIR))          # bootstrap — raw install location
 from todo_system import paths  # noqa: E402
-from todo_system.notify_format import compose_digest, read_digest_entries  # noqa: E402
+from todo_system.notify_format import (  # noqa: E402
+    DIGEST_QUEUE_NAME, DIGEST_SENT_NAME, STATE_SUBDIR, compose_digest, read_digest_entries,
+)
 # Engine root through the resolver: dev checkout -> repo root (same value as the
 # bootstrap above); wheel install -> todo_system/_engine, where scripts/ and
 # .claude/commands ship in repo layout. The bootstrap only puts the engine on
 # sys.path; this is the definition the rest of the module uses.
 _INSTALL_DIR = paths.engine_root()
 
-# KAKAO_VAULT_DIR keeps its historical top priority (ahead of MACP_VAULT_ROOT);
-# only the fallback is now the resolver, anchored at paths.vault_search_start():
-# the engine root in a checkout (byte-identical to the former
-# Path(__file__).resolve().parents[1] when neither env is set), None in an
-# installed wheel so the cwd-upward search runs instead of a site-packages anchor.
+# NOTIFY_VAULT_DIR has top priority (ahead of MACP_VAULT_ROOT); the fallback is
+# the resolver, anchored at paths.vault_search_start(): the engine root in a
+# checkout, None in an installed wheel so the cwd-upward search runs instead of
+# a site-packages anchor.
 VAULT = (
-    Path(os.environ["KAKAO_VAULT_DIR"])
-    if os.environ.get("KAKAO_VAULT_DIR")
+    Path(os.environ["NOTIFY_VAULT_DIR"])
+    if os.environ.get("NOTIFY_VAULT_DIR")
     else paths.vault_root(start=paths.vault_search_start())
 )
 
-QUEUE = VAULT / "logs" / "kakao_digest.jsonl"
-SENT = VAULT / "logs" / "kakao_digest.sent.jsonl"
+# Same state directory notify_format.route() appends to (logs/notify/). Not
+# created at import: route() creates it (with its .gitignore) on first queueing.
+_STATE = VAULT / "logs" / STATE_SUBDIR
+QUEUE = _STATE / DIGEST_QUEUE_NAME
+SENT = _STATE / DIGEST_SENT_NAME
 # Engine file: resolve from the install dir, not the vault (split install).
-SEND_SH = _INSTALL_DIR / "scripts" / "kakao_send.sh"
+SEND_SH = _INSTALL_DIR / "scripts" / "notify_send.sh"
 
 
 def _flock(fh) -> None:
@@ -64,12 +68,12 @@ def _flock(fh) -> None:
 
 
 def default_send(text: str) -> bool:
-    """One strict send. The routing env (NOTIFY_LEVEL/NOTIFY_EVENT_KEY and their
-    old names KAKAO_LEVEL/KAKAO_EVENT_KEY) is stripped so the digest memo itself
-    can never be routed back into the queue it drains."""
+    """One strict send. The routing env (NOTIFY_LEVEL/NOTIFY_EVENT_KEY) is
+    stripped so the digest memo itself can never be routed back into the queue
+    it drains."""
     env = {k: v for k, v in os.environ.items()
-           if k not in ("NOTIFY_LEVEL", "NOTIFY_EVENT_KEY", "KAKAO_LEVEL", "KAKAO_EVENT_KEY")}
-    env["KAKAO_SEND_STRICT"] = "1"
+           if k not in ("NOTIFY_LEVEL", "NOTIFY_EVENT_KEY")}
+    env["NOTIFY_SEND_STRICT"] = "1"
     # Send the digest memo to its own 'digest' Slack channel (slack_send.py reads
     # NOTIFY_CHANNEL_KEY first).
     env["NOTIFY_CHANNEL_KEY"] = "digest"
@@ -86,7 +90,7 @@ def flush(queue_path: Path = QUEUE, sent_path: Path = SENT,
     """Deliver the queue as one memo. Returns 0 on success or empty queue,
     1 when the send failed (queue preserved for the next run)."""
     if not queue_path.exists():
-        log("kakao-digest: queue empty (no file) — nothing to send")
+        log("notify-digest: queue empty (no file) — nothing to send")
         return 0
     with open(queue_path, "rb") as fh:
         _flock(fh)
@@ -94,12 +98,12 @@ def flush(queue_path: Path = QUEUE, sent_path: Path = SENT,
     consumed = len(raw)
     entries = read_digest_entries(raw.decode("utf-8", errors="replace"))
     if not entries:
-        log("kakao-digest: queue empty — nothing to send")
+        log("notify-digest: queue empty — nothing to send")
         return 0
 
     text = compose_digest(entries)
     if not send(text):
-        log(f"kakao-digest: send FAILED — queue preserved ({len(entries)} entries), "
+        log(f"notify-digest: send FAILED — queue preserved ({len(entries)} entries), "
             "will retry on the next timer run")
         return 1
 
@@ -113,7 +117,7 @@ def flush(queue_path: Path = QUEUE, sent_path: Path = SENT,
         fh.seek(0)
         fh.write(full[consumed:])
         fh.truncate()
-    log(f"kakao-digest: sent {len(entries)} entries in one memo "
+    log(f"notify-digest: sent {len(entries)} entries in one memo "
         f"({len(full) - consumed} bytes arrived during send, kept queued)")
     return 0
 

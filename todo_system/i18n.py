@@ -1,7 +1,7 @@
 """Engine log/CLI, alert and dashboard text in the configured UI language (``paths.ui_language()``).
 
 ``t(key, **fmt)`` is the one entry point for messages — log/CLI lines and the
-Slack/Kakao alert texts alike; the dashboard page's fragments live
+Slack alert texts alike; the dashboard page's fragments live
 in :data:`DASHBOARD` (see :func:`dashboard_phrases`). Scope is human-facing text
 only — strings a parser reads back (stage-artifact headings, the ``없음``
 sentinel, alert event keys, ledger ``last_note`` texts) stay out of these
@@ -61,7 +61,7 @@ MESSAGES: dict[str, dict[str, str]] = {
             "🤖⚠️ macp 볼트 push 정지: {stalled_min}분째 원격에 못 올림 "
             "(로컬 앞섬 {ahead} · 원격 앞섬 {behind}) — 볼트 체크아웃 수동 확인 필요"),
         "alert.vault_push_stall_tail": "원인: {reason}",
-        # daily digest + route() merge suffix (kakao_format)
+        # daily digest + route() merge suffix (notify_format)
         "digest.headline_fyi": "📮 macp 알림 요약 {n}건 — 조치 불필요",
         "digest.empty_entry": "(빈 항목)",
         "digest.merged": "외 {n}건 합침",

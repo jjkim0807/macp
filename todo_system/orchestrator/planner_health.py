@@ -27,7 +27,7 @@ they are two symptoms of one breakage, so paging both would be noise):
             leaves it stale did not work, whatever its RC said. A missing or
             unreadable ``last_run`` (fresh vault) skips this check.
 
-The page itself goes out through the shell's existing ``$KAKAO_SEND`` (the
+The page itself goes out through the shell's existing ``$NOTIFY_SEND`` (the
 channel dispatcher — Slack when its secret is present): this module only prints
 ``ALERT=<message>`` and records ``last_alert_at``. Knobs (env, read per call):
 ``MAESTRO_PLANNER_ALERT_FAILURES`` (3), ``MAESTRO_PLANNER_ALERT_STALL_HOURS``

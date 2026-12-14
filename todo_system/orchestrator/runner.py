@@ -397,7 +397,7 @@ class StagedExecutor(ClaudeCodeExecutor):
     @staticmethod
     def _review_required(payload: dict) -> bool:
         """Middle-risk tier: run the full pipeline + open the PR, but do NOT
-        auto-merge — park it for human approval (kakao). Triggered by
+        auto-merge — park it for human approval (Slack). Triggered by
         worker_mode 'review' or a 'review-required'/'review' tag."""
         p = payload or {}
         wm = (p.get("worker_mode") or "").lower()
@@ -998,7 +998,7 @@ class StagedExecutor(ClaudeCodeExecutor):
         Called only once the merge is confirmed. Returns a merge_note suffix (the
         published/aborted line, or "" when there is nothing to do). Deliberately
         fail-open: a repo with no beta_publish_config entry is a no-op, and any
-        exception is surfaced (progress + kakao) WITHOUT reverting the merge or
+        exception is surfaced (progress + Slack) WITHOUT reverting the merge or
         turning the outcome into review — the merged PR stands, retryable.
         """
         try:
@@ -1034,7 +1034,7 @@ class StagedExecutor(ClaudeCodeExecutor):
             try:
                 # headline carries what + the ask; the English exception rides as a
                 # word-clipped tail, so a long stack message is never blind-cut.
-                _worker.kakao_notify(compose_alert(
+                _worker.notify_send(compose_alert(
                     f"❌ 베타 발행 실패: {repos.repo_name(repo_url)} — 런 기록 확인이 필요합니다",
                     tail=f"{type(e).__name__}: {e}"))
             except Exception:       # noqa: BLE001 — notification is best-effort

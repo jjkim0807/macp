@@ -1,18 +1,18 @@
-"""Package-wide guards: no test may reach the real kakao channel or its state,
+"""Package-wide guards: no test may reach the real Slack channel or its state,
 nor this checkout's runtime files, nor the real ~/Worker clones.
 
 Applies to BOTH suites (todo_system/tests and todo_system/orchestrator/tests) —
 per-test monkeypatching proved leaky before ([[tests-reach-real-alert-sender]]),
-and the noise-tier router adds real state files (logs/kakao_digest.jsonl,
-kakao_dedup.json, kakao_route.log) that an incidental alert inside any test
+and the noise-tier router adds real state files (logs/notify/digest.jsonl,
+logs/notify/dedup.json, route.log) that an incidental alert inside any test
 would otherwise write into the live vault.
 
-* ``human.KAKAO_SCRIPT`` / ``worker.KAKAO_SEND_SCRIPT`` point at a path that
+* ``human.NOTIFY_SCRIPT`` / ``worker.NOTIFY_SEND_SCRIPT`` point at a path that
   does not exist, so the send helpers return before spawning anything. A test
   that wants to observe a spawn overrides the constant with its own recorder
   script on top of this.
-* ``KAKAO_VAULT_DIR`` redirects ``kakao_format.route()``'s default state files
-  (read from the env at call time, same seam kakao_send.sh honours) into the
+* ``NOTIFY_VAULT_DIR`` redirects ``notify_format.route()``'s default state files
+  (read from the env at call time, same seam notify_send.sh honours) into the
   test's tmp dir.
 
 Runtime files — ``Worker/_state/runner_heartbeat``, ``Worker/queue.lock`` and
@@ -479,11 +479,11 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
-def _kakao_isolated(tmp_path, monkeypatch):
-    missing = tmp_path / "no-such-kakao_send.sh"
-    monkeypatch.setattr(human, "KAKAO_SCRIPT", missing)
-    monkeypatch.setattr(worker, "KAKAO_SEND_SCRIPT", missing)
-    monkeypatch.setenv("KAKAO_VAULT_DIR", str(tmp_path / "kakao-vault"))
+def _notify_isolated(tmp_path, monkeypatch):
+    missing = tmp_path / "no-such-notify_send.sh"
+    monkeypatch.setattr(human, "NOTIFY_SCRIPT", missing)
+    monkeypatch.setattr(worker, "NOTIFY_SEND_SCRIPT", missing)
+    monkeypatch.setenv("NOTIFY_VAULT_DIR", str(tmp_path / "notify-vault"))
 
 
 @pytest.fixture(autouse=True)

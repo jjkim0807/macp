@@ -199,7 +199,7 @@ class OrchestratorTest(unittest.TestCase):
                   projects=["armchair-commander"], capabilities=["godot"],
                   repo="~/x"),
             Agent(id="alice", kind="human", projects=["withdrawal-*"],
-                  notify=["kakao"]),
+                  notify=["slack"]),
         ])
         self.sent: list = []
         self.orch = Orchestrator(self.mb, self.reg, self.ledger,
@@ -535,7 +535,7 @@ class OrchestratorTest(unittest.TestCase):
         a = self.orch.dispatch(Task("withdrawal-a2-final-decision",
                                     {"summary": "A2 결정 점검"}))
         self.assertEqual(a.state, A.AWAITING_HUMAN)
-        self.assertEqual(len(self.sent), 1)             # one kakao nudge
+        self.assertEqual(len(self.sent), 1)             # one Slack nudge
         self.assertIn("withdrawal-a2", self.sent[0])
         # human is never auto-failed; no TASK_ASSIGN sits unanswered as failure
         self.assertFalse(self.ledger.load(a.task_id).is_terminal)
@@ -2145,16 +2145,16 @@ class OrphanedCommitNotifyTest(unittest.TestCase):
         [text] = self._collect(m.FAIL, self._payload())
         self.assertIn("cherry-pick", text)
 
-    def test_the_message_survives_the_kakao_length_cut_intact(self):
-        """kakao_send.sh truncates at 179 chars + '…'. A blind cut lands mid-sha,
+    def test_the_message_survives_the_length_cut_intact(self):
+        """notify_send.sh truncates at 179 chars + '…'. A blind cut lands mid-sha,
         and a truncated sha still LOOKS usable — so the message has to fit, and
         the count+tip head has to be there whatever else is dropped."""
         from todo_system.orchestrator import human
         long_run = "/home/alice/Projects/MaestroACP/Worker/runs/20260818T220603-x"
         [text] = self._collect(m.FAIL, self._payload(run_dir=long_run))
 
-        self.assertLessEqual(len(text), human.KAKAO_TEXT_LIMIT,
-                             f"kakao would cut this: {text!r}")
+        self.assertLessEqual(len(text), human.NOTIFY_TEXT_LIMIT,
+                             f"the old cut would bisect this: {text!r}")
         self.assertIn(_ORPHANED["tip"][:8], text)         # AC②: the sha
         self.assertIn("3", text)                          # AC②: the count
         for sha in text.split("cherry-pick", 1)[-1].split("\n")[0].split():
@@ -2179,7 +2179,7 @@ class OrphanedCommitNotifyTest(unittest.TestCase):
             self.orch.collect()
 
         [text] = self.sent
-        self.assertLessEqual(len(text), human.KAKAO_TEXT_LIMIT)
+        self.assertLessEqual(len(text), human.NOTIFY_TEXT_LIMIT)
         self.assertIn("9", text)                       # count survives
         self.assertIn(_ORPHANED["tip"][:8], text)      # tip survives
         self.assertIn("(+6)", text)                    # 3 shown, 6 more on record
@@ -2187,7 +2187,7 @@ class OrphanedCommitNotifyTest(unittest.TestCase):
     def test_a_broken_notifier_does_not_break_collect(self):
         """Same contract as _notify_review: an alert failure must never cost the
         state transition."""
-        self.orch.notify = mock.Mock(side_effect=RuntimeError("kakao down"))
+        self.orch.notify = mock.Mock(side_effect=RuntimeError("slack down"))
         a = self.orch.dispatch(Task("t", {"summary": "x"}))
         self.mb.send(m.Envelope(to=m.ORCHESTRATOR, type=m.FAIL, frm="w",
                                 task_id=a.task_id, corr_id=a.corr_id,
@@ -2330,7 +2330,7 @@ class ReviewNotifyTest(unittest.TestCase):
         self.assertIn("run.log", self.sent[0])
         self.assertNotIn("report.md", self.sent[0])
 
-    def test_the_success_verdict_and_artifact_survive_the_kakao_cut(self):
+    def test_the_success_verdict_and_artifact_survive_the_length_cut(self):
         """With the real incident's slug and run-dir lengths, the verdict, the ask
         and the artifact pointer must all be present AND fit within the budget —
         now by construction (self-limiting compose), not by hoping the blind
@@ -2344,7 +2344,7 @@ class ReviewNotifyTest(unittest.TestCase):
                              slug=slug)
 
         text = sent[0]
-        self.assertLessEqual(len(text), human.KAKAO_TEXT_LIMIT)   # fits, no blind cut needed
+        self.assertLessEqual(len(text), human.NOTIFY_TEXT_LIMIT)   # fits, no blind cut needed
         self.assertIn("정상 완료", text)                            # the verdict
         self.assertIn("머지할 PR 없음", text)
         self.assertIn("닫", text)                                  # the ask: close the task
@@ -2486,9 +2486,9 @@ class AlertKindStampTest(unittest.TestCase):
         self.assertEqual(a.last_alert_kind, "failure-suspected")
 
     def test_a_notify_crash_does_not_lose_the_stamp(self):
-        # The stamp is set where head is chosen, OUTSIDE the notify try — a kakao
+        # The stamp is set where head is chosen, OUTSIDE the notify try — a Slack
         # failure loses the ping, never the record.
-        self.orch.notify = mock.Mock(side_effect=RuntimeError("kakao down"))
+        self.orch.notify = mock.Mock(side_effect=RuntimeError("slack down"))
         a = self.orch.dispatch(Task("t", {"summary": "x"}))
         msg = m.Envelope(to=m.ORCHESTRATOR, type=m.FAIL, frm="w", task_id="t",
                          corr_id=a.corr_id, payload={})
