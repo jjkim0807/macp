@@ -2818,6 +2818,12 @@ def check_dispatch_silence(now: float | None = None,
       working, and it can legitimately hold for hours.
     - Only "work is waiting, the guard is not the reason, and nothing has been
       dispatched in `threshold_s`" pages.
+    - The guard was the reason until a moment ago is not a stall either. Idle
+      time runs from the later of the last ledger change and the moment the
+      guard's last hold lifted (`usage_guard.hold_lifted_at`). Measured from the
+      ledger alone, a weekly pace hold that lifted at 12:33 was paged at 12:34
+      as "14.9h without a dispatch", one second before the orchestrator
+      dispatched (2026-12-16).
 
     Returns the message sent, or None. Never raises: this runs inside the
     maintenance tick.
@@ -2841,17 +2847,21 @@ def check_dispatch_silence(now: float | None = None,
         if not pending:
             return None                      # nothing dispatchable: silence is correct
 
+        released = None
         try:                                 # guard pacing is a legitimate hold
             from todo_system import usage_guard
-            if not usage_guard.check().get("allowed", True):
+            decision = usage_guard.check()
+            if not decision.get("allowed", True):
                 return None
+            released = usage_guard.hold_lifted_at(decision, now)
         except Exception:
             pass                             # guard unreadable -> keep checking
 
         from .orchestrator.orchestrator import _parse_ts
         stamps = [_parse_ts(a.updated_ts) for a in assignments if a.updated_ts]
         last = max((s for s in stamps if s), default=0.0)
-        idle = now - last
+        # The hours the guard spent holding are not idle: count from its release.
+        idle = now - max(last, released or 0.0)
         if idle < threshold_s:
             return None
 

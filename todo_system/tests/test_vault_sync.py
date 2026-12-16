@@ -1841,6 +1841,93 @@ class DispatchSilenceTest(unittest.TestCase):
         self.assertIsNotNone(out)
         self.assertEqual(len(sent), 1)
 
+    # --- the guard's hold ends: idle runs from the release, not the ledger ---
+    # 2026-12-16: a weekly pace hold (54% used, allowance 12) kept dispatch shut
+    # from 21:37 until 12:33:36; the 12:34:45 maintenance tick paged "14.9h
+    # without a dispatch (not the usage guard)" one second before the
+    # orchestrator dispatched. These run the REAL guard policy (evaluate +
+    # hold_lifted_at) on a fake clock; only the usage payload is made up.
+
+    @staticmethod
+    def _weekly_usage(util: float, resets_at: float) -> dict:
+        import datetime as dt
+        iso = dt.datetime.fromtimestamp(resets_at, dt.timezone.utc).isoformat()
+        return {"seven_day": {"utilization": util, "resets_at": iso}}
+
+    def _check_guarded(self, usage, idle_h, now=1_000_000.0, pending=4):
+        from todo_system import usage_guard as ug
+        from todo_system.orchestrator import tasks as t
+        from todo_system.orchestrator.assignment import Assignment
+        import datetime as dt
+        stamp = dt.datetime.fromtimestamp(now - idle_h * 3600).isoformat()
+        sent = []
+        pend = [type("T", (), {"slug": f"q{i}"})() for i in range(pending)]
+        env = {k: v for k, v in os.environ.items() if not k.startswith("USAGE_GUARD_")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            decision = ug.evaluate(usage, now)
+            with mock.patch.object(t, "load_dispatchable", return_value=pend), \
+                 mock.patch("todo_system.usage_guard.check", return_value=decision), \
+                 mock.patch("todo_system.orchestrator.assignment.Ledger.all",
+                            return_value=[Assignment(task_id="t", agent_id="w",
+                                                     corr_id="c", updated_ts=stamp)]), \
+                 mock.patch.object(worker, "notify_send", side_effect=sent.append):
+                out = worker.check_dispatch_silence(now=now)
+        return out, sent, decision
+
+    def test_no_page_one_minute_after_a_long_pace_hold_lifts(self):
+        from todo_system import usage_guard as ug
+        now = 1_000_000.0
+        # 54% weekly lifts when elapsed reaches 54 - 12 = 42%: put that 60s ago.
+        start = now - 60 - 0.42 * ug.WEEKLY_WINDOW_S
+        usage = self._weekly_usage(54.0, start + ug.WEEKLY_WINDOW_S)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("USAGE_GUARD_")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            # the guard really was holding for the whole 14.9h, until 60s ago
+            self.assertFalse(ug.evaluate(usage, now - 14.9 * 3600)["allowed"])
+            self.assertFalse(ug.evaluate(usage, now - 61)["allowed"])
+        out, sent, decision = self._check_guarded(usage, idle_h=14.9, now=now)
+        self.assertTrue(decision["allowed"])
+        self.assertIsNone(out)
+        self.assertEqual(sent, [])
+
+    def test_stall_after_a_hold_still_pages_once_past_the_threshold(self):
+        # the hold lifted 6.5h ago and nothing has moved since: a real stall
+        from todo_system import usage_guard as ug
+        now = 1_000_000.0
+        start = now - 6.5 * 3600 - 0.42 * ug.WEEKLY_WINDOW_S
+        usage = self._weekly_usage(54.0, start + ug.WEEKLY_WINDOW_S)
+        out, sent, _ = self._check_guarded(usage, idle_h=20.0, now=now)
+        self.assertIsNotNone(out)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("6.5시간째", sent[0])      # idle counted from the release
+
+    def test_no_hold_and_seven_hours_idle_pages_once_then_cools_down(self):
+        # guard allowing all along (10% of a week 4 days in): 7h idle is a stall
+        from todo_system import usage_guard as ug
+        now = 1_000_000.0
+        usage = self._weekly_usage(10.0, now + 3 * 86400)
+        out, sent, decision = self._check_guarded(usage, idle_h=7.0, now=now)
+        self.assertTrue(decision["allowed"])
+        # the only release it can see is the week's start, 4 days back
+        self.assertLess(ug.hold_lifted_at(decision, now), now - 7 * 3600)
+        self.assertIsNotNone(out)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("4", sent[0])
+        # within the 12h cooldown: no second page
+        again, sent2, _ = self._check_guarded(usage, idle_h=8.0, now=now + 3600)
+        self.assertIsNone(again)
+        self.assertEqual(sent2, [])
+
+    def test_no_page_right_after_the_weekly_window_resets(self):
+        # a weekly hard-cap hold lasts until the reset; the new window (started
+        # 30 min ago, 1% used) carries no trace of it, so its start is a release
+        from todo_system import usage_guard as ug
+        now = 1_000_000.0
+        usage = self._weekly_usage(1.0, now - 1800 + ug.WEEKLY_WINDOW_S)
+        out, sent, _ = self._check_guarded(usage, idle_h=30.0, now=now)
+        self.assertIsNone(out)
+        self.assertEqual(sent, [])
+
 
 
 class WorkStarvationTest(unittest.TestCase):

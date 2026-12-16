@@ -665,6 +665,66 @@ def evaluate(usage: dict, now: float | None = None, resets: dict | None = None) 
     }
 
 
+def hold_lifted_at(decision: dict | None, now: float | None = None) -> float | None:
+    """The latest moment at or before `now` when a hold this guard placed would
+    have lifted, read back from an ALLOWED decision's windows — or None when the
+    windows give no such moment. Pure (no I/O beyond `_cfg()`'s env read).
+
+    Why (2026-12-16): the dispatch-silence check measured idleness from the
+    last ledger change and asked the guard only about "right now". A weekly
+    pace hold kept dispatch shut overnight, lifted at 12:33:36, and the
+    maintenance tick at 12:34:45 paged "14.9h without a dispatch (not the usage
+    guard)" — one second before the orchestrator dispatched normally. The time
+    the guard spent holding is not a stall, so the caller measures idleness from
+    the later of the last ledger change and this moment.
+
+    Per window, from values the decision already carries (no new state):
+
+    - pace hold: the catch-up time for the window's CURRENT utilization —
+      `pace_release_at`, or the same catch-up with the limit-reset grants
+      (`resets`) when they widened the weekly line. Utilization never falls
+      within a window, so this is an upper bound on when the real hold lifted;
+      while nothing runs it is flat and the bound is exact. Erring late only
+      delays a page, never invents one.
+    - weekly hard cap: that hold lasts until the window resets, and the reset
+      leaves no trace in the new window's numbers — so the start of the current
+      weekly window counts as a release. The 5h session window is left out: it
+      restarts whenever someone uses the account, which would mask real stalls.
+
+    Moments before the window's start or after `now` are ignored."""
+    now = time.time() if now is None else now
+    if not isinstance(decision, dict):
+        return None
+    cfg = _cfg()
+    best: float | None = None
+    for w in decision.get("windows") or []:
+        name = w.get("name") if isinstance(w, dict) else None
+        if name not in ("session", "weekly"):
+            continue
+        try:
+            util = float(w["utilization"])
+            resets_at = float(w["resets_at"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        window_s = SESSION_WINDOW_S if name == "session" else WEEKLY_WINDOW_S
+        start = resets_at - window_s
+        allowance = cfg[f"{name}_allowance"]
+        grants = w.get("resets")
+        if isinstance(grants, dict):
+            # Same catch-up as _eval_window's grant branch.
+            avail = int(grants.get("available") or 0)
+            claimed = int(grants.get("claimed") or 0)
+            catch_pct = (util + 100.0 * claimed - allowance) / (1 + avail + claimed)
+            release = min(resets_at - window_s * (1.0 - catch_pct / 100.0), resets_at)
+        else:
+            release = pace_release_at(util, resets_at, window_s, allowance)
+        candidates = [release] + ([start] if name == "weekly" else [])
+        for t in candidates:
+            if start <= t <= now and (best is None or t > best):
+                best = t
+    return best
+
+
 def window_slack(w: dict, cfg: dict | None = None) -> float | None:
     """Percentage points between a window's utilization and the line the guard
     would block at (`min(elapsed% + allowance, hard_cap)`), floored at 0. Pure.
