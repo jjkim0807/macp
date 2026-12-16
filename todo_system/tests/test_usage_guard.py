@@ -640,6 +640,69 @@ def test_check_persists_release_eta(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# hold_lifted_at: when the last hold lifted, read back from an allowed decision
+# (2026-12-16 — the silence check paged 1 min after a 14.9h pace hold lifted)
+# ---------------------------------------------------------------------------
+
+
+def _weekly_only(util: float, resets_at: float) -> dict:
+    return {"seven_day": {"utilization": util,
+                          "resets_at": datetime.fromtimestamp(resets_at, timezone.utc).isoformat()}}
+
+
+def test_hold_lifted_at_is_the_pace_release_just_passed():
+    # 54% weekly, allowance 12 -> lifts when 42% of the week has elapsed: 60s ago
+    start = NOW - 60 - 0.42 * ug.WEEKLY_WINDOW_S
+    usage = _weekly_only(54.0, start + ug.WEEKLY_WINDOW_S)
+    held = ug.evaluate(usage, NOW - 120)
+    assert not held["allowed"]
+    d = ug.evaluate(usage, NOW)
+    assert d["allowed"]
+    assert ug.hold_lifted_at(d, NOW) == pytest.approx(held["blocked_until"], abs=1)
+    assert ug.hold_lifted_at(d, NOW) == pytest.approx(NOW - 60, abs=1)
+
+
+def test_hold_lifted_at_follows_the_limit_reset_grant_line():
+    # one grant available doubles the weekly line: (60 - 12) / 2 = 24% elapsed
+    start = NOW - 60 - 0.24 * ug.WEEKLY_WINDOW_S
+    usage = _weekly_only(60.0, start + ug.WEEKLY_WINDOW_S)
+    grants = {"available": 1, "claimed": 0}
+    held = ug.evaluate(usage, NOW - 120, resets=grants)
+    assert not held["allowed"]
+    d = ug.evaluate(usage, NOW, resets=grants)
+    assert d["allowed"]
+    assert ug.hold_lifted_at(d, NOW) == pytest.approx(held["blocked_until"], abs=1)
+
+
+def test_hold_lifted_at_counts_the_weekly_reset_as_a_release():
+    # a hard-cap hold ends at the reset; the new window's start is that moment
+    usage = _weekly_only(1.0, NOW - 1800 + ug.WEEKLY_WINDOW_S)
+    d = ug.evaluate(usage, NOW)
+    assert d["allowed"]
+    assert ug.hold_lifted_at(d, NOW) == pytest.approx(NOW - 1800, abs=1)
+
+
+def test_hold_lifted_at_ignores_the_session_window_start():
+    # a 5h session that just started is interactive use, not a released hold
+    usage = _usage(session_util=5.0, session_reset_in=ug.SESSION_WINDOW_S - 600,
+                   weekly_util=10.0, weekly_reset_in=3 * 86400.0)
+    d = ug.evaluate(usage, NOW)
+    assert d["allowed"]
+    assert ug.hold_lifted_at(d, NOW) == pytest.approx(NOW - 4 * 86400.0, abs=1)
+
+
+def test_hold_lifted_at_without_windows_is_none():
+    assert ug.hold_lifted_at({"allowed": True}, NOW) is None
+    assert ug.hold_lifted_at({"allowed": True, "disabled": True}, NOW) is None
+    assert ug.hold_lifted_at(ug._no_data_decision({"error": "offline"}, ug._cfg(), NOW),
+                             NOW) is None
+    assert ug.hold_lifted_at(None, NOW) is None
+    # an idle session window (no resets_at) gives no moment either
+    assert ug.hold_lifted_at({"windows": [{"name": "session", "utilization": 0.0,
+                                           "resets_at": None}]}, NOW) is None
+
+
+# ---------------------------------------------------------------------------
 # in-flight brake: session stage cap (2026-11-18 — 5h window ridden to 100%)
 # ---------------------------------------------------------------------------
 
