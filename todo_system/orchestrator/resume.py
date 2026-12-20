@@ -55,6 +55,7 @@ import json
 import subprocess
 from pathlib import Path
 
+from .. import i18n
 from .assignment import AWAITING_HUMAN, FAILED, RESUMED_SCHEDULED
 
 DEFAULT_EXPIRE_HOURS = 24
@@ -75,7 +76,11 @@ _SKIP_LINE_CAP = 3
 
 
 class ResumeError(RuntimeError):
-    """The reservation cannot be accepted — the CLI turns this into a non-zero exit."""
+    """The reservation cannot be accepted — the CLI turns this into a non-zero exit.
+
+    The message is resolved with `i18n.t` when raised, so `cli resume` prints
+    it in the UI language.
+    """
 
 
 def resume_dir(vault_root: str | Path) -> Path:
@@ -181,17 +186,15 @@ def schedule(vault_root: str | Path, slug: str, *, after_commit: str | None = No
     root = Path(vault_root)
     slug = (slug or "").strip()
     if not slug:
-        raise ResumeError("slug가 비어 있습니다")
+        raise ResumeError(i18n.t("resume.err.empty_slug"))
     task_md = root / "Todo" / "items" / f"{slug}.md"
     if not task_md.is_file():
-        raise ResumeError(f"태스크 파일이 없습니다: {task_md} — slug 오타인지 확인하세요")
+        raise ResumeError(i18n.t("resume.err.no_task", path=task_md))
     assignment = root / "Worker" / "assignments" / f"{slug}.json"
     if not assignment.is_file():
-        raise ResumeError(
-            f"assignment가 없습니다: {assignment} — 아직 디스패치되지 않은 태스크는 "
-            f"재개할 것이 없습니다(worker_mode를 auto로 두면 그냥 큐에 들어갑니다)")
+        raise ResumeError(i18n.t("resume.err.no_assignment", path=assignment))
     if expire_hours <= 0:
-        raise ResumeError(f"--expire-hours는 0보다 커야 합니다: {expire_hours}")
+        raise ResumeError(i18n.t("resume.err.expire_hours", hours=expire_hours))
 
     when = now or _now()
     record = {

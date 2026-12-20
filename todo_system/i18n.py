@@ -36,6 +36,32 @@ MESSAGES: dict[str, dict[str, str]] = {
         "resume.condition": "  조건: 라이브 체크아웃 HEAD가 main + {ancestry} + state가 awaiting_human/failed",
         "resume.expiry": "  만료: {hours}h 뒤 (만료되면 예약만 지워지고 경보 1회)",
         "resume.next_tick": "  다음 오케스트레이터 틱이 조건을 판정합니다 — assignment json은 건드리지 마세요.",
+        # resume.schedule() refusals (orchestrator/resume.py ResumeError)
+        "resume.err.empty_slug": "slug가 비어 있습니다",
+        "resume.err.no_task": "태스크 파일이 없습니다: {path} — slug 오타인지 확인하세요",
+        "resume.err.no_assignment": (
+            "assignment가 없습니다: {path} — 아직 디스패치되지 않은 태스크는 "
+            "재개할 것이 없습니다(worker_mode를 auto로 두면 그냥 큐에 들어갑니다)"),
+        "resume.err.expire_hours": "--expire-hours는 0보다 커야 합니다: {hours}",
+        # `cli session-end` summary (session_end._format_summary)
+        "session_end.title": "=== 세션 마무리 (CLAUDE.md §10) ===",
+        "session_end.counts": "무시 {ignored} / 커밋 {committed} / 처리할 것 {must}",
+        "session_end.committed": "커밋됨(저널): {files}",
+        "session_end.must_head": (
+            "처리할 것 (반드시 커밋 — 안 하면 워커 worktree·원격에 안 보이고, "
+            "원격이 같은 파일을 바꾸면 pull 보류·push 막힘):"),
+        "session_end.must_none": "처리할 것: 없음 (must_commit 잔여 없음).",
+        "session_end.sync_none": "동기화: origin/main 원격추적 ref 없음 — 상태 미확인.",
+        "session_end.sync": (
+            "동기화: behind {behind} / ahead {ahead} "
+            "— ahead>0은 정상(todo-sync 데몬이 push). 수동 push 불필요."),
+        "session_end.daemons_unavailable": "데몬: launchctl 사용 불가 — 생존 확인 생략.",
+        "session_end.daemons_none": "데몬: secondbrain 항목 없음 — 로드되지 않음(주의).",
+        "session_end.daemons": "데몬: {daemons}",
+        "session_end.not_running": "미실행",
+        "session_end.not_running_hint": (
+            "  ↳ '미실행'은 주기 작업(brief/health 등)이면 정상. "
+            "todo-sync·runner가 미실행이면 사람이 확인(재시작 금지 — auto-kickstart)."),
         "dash.state.paused": "일시정지(PAUSED) — 새 작업 디스패치 중단",
         "dash.state.hold": "usage guard HOLD — 사용량 한도로 대기",
         "dash.state.budget": "일일 실행 예산 도달 ({runs_today}/{budget}) — 리셋까지 대기",
@@ -669,6 +695,35 @@ MESSAGES: dict[str, dict[str, str]] = {
         "resume.condition": "  condition: live checkout HEAD is main + {ancestry} + state is awaiting_human/failed",
         "resume.expiry": "  expires: in {hours}h (on expiry only the reservation is removed, with one alert)",
         "resume.next_tick": "  the next orchestrator tick checks the conditions — do not edit the assignment json.",
+        # resume.schedule() refusals (orchestrator/resume.py ResumeError)
+        "resume.err.empty_slug": "the slug is empty",
+        "resume.err.no_task": "no task file: {path} — check the slug for a typo",
+        "resume.err.no_assignment": (
+            "no assignment: {path} — a task that was never dispatched has nothing to "
+            "resume (with worker_mode: auto it simply joins the queue)"),
+        "resume.err.expire_hours": "--expire-hours must be greater than 0: {hours}",
+        # `cli session-end` summary (session_end._format_summary)
+        "session_end.title": "=== session end ===",
+        "session_end.counts": "ignored {ignored} / committed {committed} / to handle {must}",
+        "session_end.committed": "committed (journal): {files}",
+        "session_end.must_head": (
+            "to handle (commit these — until then worker worktrees and the remote "
+            "don't see them, and a remote change to the same file holds the pull "
+            "and blocks the push):"),
+        "session_end.must_none": "to handle: none (no must_commit files left).",
+        "session_end.sync_none": "sync: no origin/main remote-tracking ref — state unknown.",
+        "session_end.sync": (
+            "sync: behind {behind} / ahead {ahead} "
+            "— ahead>0 is normal (the todo-sync daemon pushes). No manual push needed."),
+        "session_end.daemons_unavailable": (
+            "daemons: service manager unavailable — liveness check skipped."),
+        "session_end.daemons_none": "daemons: no secondbrain entries — not loaded (check this).",
+        "session_end.daemons": "daemons: {daemons}",
+        "session_end.not_running": "not running",
+        "session_end.not_running_hint": (
+            "  ↳ 'not running' is normal for periodic jobs (brief/health, …). "
+            "If todo-sync or the runner is not running, check it by hand "
+            "(do not restart it — the daemons auto-kickstart)."),
         "dash.state.paused": "paused (PAUSED) — no new dispatches",
         "dash.state.hold": "usage guard HOLD — waiting on the usage limit",
         "dash.state.budget": "daily run budget reached ({runs_today}/{budget}) — waiting for reset",
