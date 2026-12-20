@@ -559,6 +559,18 @@ MESSAGES: dict[str, dict[str, str]] = {
         "queue.upcoming": "⏳ 예약됨 ({n})",
         "queue.blocked": "🔗 선행 대기 ({n})",
         "queue.deps_done": "(선행 완료)",
+        # `cli now` / `cli focus` notes (cli.py render_now_markdown / render_focus_markdown_sqlite)
+        "now.title": "⚡ NOW (지금 실행할 1개)",
+        "now.empty": "실행할 open task가 없습니다.",
+        "now.no_next_action": "(next_action 미설정)",
+        "now.no_subtask": "(남은 subtask 없음)",
+        "now.no_if_then": "(if_then 미설정)",
+        "focus.none": "없음",
+        "focus.worker_excluded": (
+            "worker_mode: auto/delegate 태스크는 사람 섹션에서 제외 — 아래 별도 섹션 또는 "
+            "Dashboard의 '🤖 Worker Agent 현황' 참고"
+        ),
+        "focus.worker_section": "🤖 Worker 대기열 (사람 액션 불필요, 큐 미등록 포함)",
         # why a queued task is not out yet (orchestrator _wait_text / _slot_text)
         "wait.paused": "PAUSED — 수동 정지 중",
         "wait.usage_hold": "사용량 HOLD — {hold}",
@@ -1184,6 +1196,18 @@ MESSAGES: dict[str, dict[str, str]] = {
         "queue.upcoming": "⏳ Before start date ({n})",
         "queue.blocked": "🔗 Waiting on prerequisites ({n})",
         "queue.deps_done": "(prerequisites done)",
+        # `cli now` / `cli focus` notes (cli.py render_now_markdown / render_focus_markdown_sqlite)
+        "now.title": "⚡ NOW (the one task to do now)",
+        "now.empty": "No open task to work on.",
+        "now.no_next_action": "(next_action not set)",
+        "now.no_subtask": "(no open subtask left)",
+        "now.no_if_then": "(if_then not set)",
+        "focus.none": "none",
+        "focus.worker_excluded": (
+            "worker_mode: auto/delegate tasks are left out of the human sections — see "
+            "the separate section below or the Dashboard's worker agent section"
+        ),
+        "focus.worker_section": "🤖 Worker queue (no human action needed, unqueued tasks included)",
         # why a queued task is not out yet (orchestrator _wait_text / _slot_text)
         "wait.paused": "PAUSED — stopped by hand",
         "wait.usage_hold": "usage HOLD — {hold}",

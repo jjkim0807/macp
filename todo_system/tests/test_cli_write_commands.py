@@ -42,6 +42,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import os
+import re
 import shutil
 import sqlite3
 from pathlib import Path
@@ -387,6 +388,88 @@ def test_focus_days_argument(vault, capsys: pytest.CaptureFixture[str]) -> None:
     assert "## 🟡 Next 1 Days" in focus
     assert "Recently Updated (No Due, 3d)" in focus
     assert "## 🟡 Next 1 Days" in out
+
+
+# ---------------------------------------------------------------- UI language
+
+_HANGUL = re.compile(r"[\uac00-\ud7a3]")
+
+
+def _assert_no_hangul(label: str, text: str) -> None:
+    hit = _HANGUL.search(text)
+    assert hit is None, f"{label} has Korean at {hit.start()}: {text!r}"
+
+
+@pytest.mark.parametrize("cmd", ["now", "focus"])
+def test_now_focus_in_english_empty_vault_have_no_hangul(
+    vault, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, cmd: str
+) -> None:
+    """The engine default (en): a new user's `cli now` / `cli focus` print and
+    write NOW.md / FOCUS.md without one Korean character."""
+    monkeypatch.setenv("MACP_LANGUAGE", "en")
+
+    rc, out = _run(vault.db, capsys, cmd)
+
+    assert rc == 0
+    _assert_no_hangul(f"{cmd} stdout", out)
+    now = vault.now.read_text(encoding="utf-8")
+    focus = vault.focus.read_text(encoding="utf-8")
+    _assert_no_hangul("NOW.md", now)
+    _assert_no_hangul("FOCUS.md", focus)
+    if cmd == "now":
+        assert "# ⚡ NOW (the one task to do now)" in now
+        assert "- No open task to work on." in now
+    assert "## 🚨 Overdue\n\n- none\n" in focus
+
+
+@pytest.mark.parametrize("cmd", ["now", "focus"])
+def test_now_focus_in_english_with_a_human_task_have_no_hangul(
+    vault, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, cmd: str
+) -> None:
+    monkeypatch.setenv("MACP_LANGUAGE", "en")
+    human = {"slug": "human-en", "title": "Human task", "due": PAST, "worker_mode": "manual"}
+    worker = {"slug": "worker-en", "title": "Worker task", "due": PAST, "worker_mode": "auto"}
+    if cmd == "now":
+        _seed(vault.db, human, worker)          # DB rows: no subtasks
+    else:
+        # `focus` re-imports md files (and drops DB rows without one), so seed md.
+        for row in (human, worker):
+            _write_md(vault.items, row["slug"], title=row["title"], due=PAST,
+                      worker_mode=row["worker_mode"])
+
+    rc, out = _run(vault.db, capsys, cmd)
+
+    assert rc == 0
+    _assert_no_hangul(f"{cmd} stdout", out)
+    now = vault.now.read_text(encoding="utf-8")
+    focus = vault.focus.read_text(encoding="utf-8")
+    _assert_no_hangul("NOW.md", now)
+    _assert_no_hangul("FOCUS.md", focus)
+    assert "[[Todo/items/human-en|Human task]]" in now
+    assert "(next_action not set)" in now
+    if cmd == "now":
+        assert "(no open subtask left)" in now
+    assert "(if_then not set)" in now
+    assert "human-en" in _section(focus, OVERDUE)
+    assert "worker-en" in _section(focus, "## 🤖 Worker queue")
+    assert "> worker_mode: auto/delegate tasks are left out of the human sections" in focus
+
+
+def test_now_focus_in_korean_keep_the_korean_lines(
+    vault, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # conftest pins MACP_LANGUAGE=ko: the author's vault reads exactly as before.
+    _write_md(vault.items, "worker-ko", title="Worker task", due=PAST, worker_mode="auto")
+    assert _run(vault.db, capsys, "focus")[0] == 0
+
+    now = vault.now.read_text(encoding="utf-8")
+    focus = vault.focus.read_text(encoding="utf-8")
+    assert "# ⚡ NOW (지금 실행할 1개)\n" in now
+    assert "- 실행할 open task가 없습니다.\n" in now
+    assert "## 🚨 Overdue\n\n- 없음\n" in focus
+    assert ("> worker_mode: auto/delegate 태스크는 사람 섹션에서 제외 — 아래 별도 섹션 또는 "
+            "Dashboard의 '🤖 Worker Agent 현황' 참고\n") in focus
+    assert "## 🤖 Worker 대기열 (사람 액션 불필요, 큐 미등록 포함)\n" in focus
 
 
 # ---------------------------------------------------------------- live vault
