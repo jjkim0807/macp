@@ -2141,13 +2141,15 @@ class Orchestrator:
             causes: list[str] = []
             repo, branch = str(p.get("repo") or ""), str(p.get("branch") or "")
             note = a.last_note or ""
-            if repo and branch and stages.BRANCH_NOT_ON_ORIGIN_NOTE not in note \
+            # Either language counts as "already named": the runner wrote its
+            # note in its own host's UI language.
+            if repo and branch and not stages.names_branch_not_on_origin(note) \
                     and stages.branch_missing_on_origin(branch, url=repo):
-                causes.append(f"{stages.BRANCH_NOT_ON_ORIGIN_NOTE}({msg.frm})")
+                causes.append(f"{stages.branch_not_on_origin_note()}({msg.frm})")
             missing = self.agent_missing_tools(msg.frm)
             if missing:
-                causes.append(f"러너 환경: {msg.frm}에 {', '.join(missing)} 없음 — "
-                              "테스트 실패면 환경 탓일 수 있어 본부 재검증 필요")
+                causes.append(i18n.t("runner.env_missing_tools", agent=msg.frm,
+                                     tools=", ".join(missing)))
             if not causes:
                 return
             a.last_note = (" · ".join(causes) + (f" · {note}" if note else ""))[:200]

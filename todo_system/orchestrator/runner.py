@@ -31,6 +31,7 @@ from typing import Callable, Protocol
 
 from ..claude_auth import claude_env
 from ..notify_format import compose_alert
+from .. import i18n
 from .. import paths
 from .. import worker as _worker
 from . import background
@@ -945,7 +946,7 @@ class StagedExecutor(ClaudeCodeExecutor):
                 sink["pr_url"] = pub["pr_url"]
             if not pub.get("pushed") and int(pub.get("commits") or 0) > 0:
                 sink["review_required"] = True
-                sink["review_note"] = (f"delegate {stages.BRANCH_NOT_ON_ORIGIN_NOTE}: "
+                sink["review_note"] = (f"delegate {stages.branch_not_on_origin_note()}: "
                                        f"{pub.get('note') or 'push failed'}")[:200]
                 return
             if want_merge and pub.get("pr_url"):
@@ -975,8 +976,8 @@ class StagedExecutor(ClaudeCodeExecutor):
         try:
             base = stages.default_branch(repo)
             body = (f"Delegate run for `{task_id}`.\n\n"
-                    "런이 실패했다 — 자동 머지하지 않음. (This run failed — not "
-                    "auto-merged.) The runner pushed the branch so the commits the "
+                    f"{i18n.t('runner.failed_pr_lead')} "
+                    "The runner pushed the branch so the commits the "
                     "run made are not stranded on the runner's disk. A retry of the "
                     "same task continues this branch; a human reviews this PR.")
             pub = stages.publish_branch(repo, branch, body=body, progress=progress,
@@ -2138,14 +2139,13 @@ class StagedExecutor(ClaudeCodeExecutor):
                             # Nothing to merge because nothing reached origin: name
                             # it, instead of the conflict/check/perm guess below.
                             merge_note = (" — auto_merge did NOT land: "
-                                          f"{stages.BRANCH_NOT_ON_ORIGIN_NOTE}; needs review")
+                                          f"{stages.branch_not_on_origin_note()}; needs review")
                         else:
                             # One note per cause (stages.merge_blocker): a run
                             # whose checks never finished in time is not a
                             # conflict, a red check or a permission problem.
                             cause = stages.merge_blocker(run_dir, last_stage)
-                            why = stages.MERGE_BLOCKER_NOTES.get(
-                                cause or "", stages.MERGE_BLOCKER_UNKNOWN_NOTE)
+                            why = stages.merge_blocker_note(cause)
                             merge_note = f" — auto_merge did NOT land: {why}; needs review"
                 else:
                     # Merge confirmed — the deterministic, non-LLM "it landed" event
