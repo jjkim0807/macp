@@ -424,6 +424,18 @@ MESSAGES: dict[str, dict[str, str]] = {
         "lite.init.vault_exists": "볼트가 이미 있어요: {path}",
         "lite.init.no_repo": "git 리포 안이 아니라서 볼트만 준비했어요 — 내 리포 안에서 `macp add \"<바꿀 것 한 문장>\"`을 실행하세요",
         "lite.memory.no_project": "error: not inside a .macp-managed project — 이 리포는 첫 `macp add \"<할 일>\"`으로 등록돼요 (`macp init`은 리포를 등록하지 않아요)",
+        # files macp writes into the user's repository (macp/memory.py)
+        "memory.index_intro": (
+            "이 프로젝트를 개발할 때 필요한 컨텍스트·결정·사실을 여기 누적한다. "
+            "`.macp/memory/` 파일들은 프로젝트 repo와 함께 커밋/푸시되어 다른 환경에서도 "
+            "동일한 컨텍스트로 이어진다."),
+        "memory.prelude": "프로젝트 개발 컨텍스트·결정·사실 누적.",
+        "memory.items_header": "## 항목",
+        "memory.agents_guide": (
+            "이 프로젝트는 MaestroACP(`macp`)로 관리됩니다. 작업하며 의미있는 결정·컨텍스트·"
+            "gotcha가 생기면 `macp memory add <name> --content \"...\"`로 `.macp/memory/`에 "
+            "남기세요 — 프로젝트 repo와 함께 커밋되어 다른 환경/에이전트가 그대로 이어받습니다. "
+            "(등록/진행상황 업데이트는 `/macp` 슬래시 커맨드로도 가능.)"),
         "lite.init.repo_untouched": "리포는 그대로예요: {repo} — 첫 태스크를 만들 때 등록해요",
         "lite.init.already_registered": "이미 등록된 리포예요: {repo}",
         "lite.init.claude_ok": "Claude Code 응답 확인: {model} ({source})",
@@ -1080,6 +1092,19 @@ MESSAGES: dict[str, dict[str, str]] = {
         "lite.init.vault_exists": "vault already exists: {path}",
         "lite.init.no_repo": "not inside a git repository, so only the vault was prepared — run `macp add \"<one sentence: what should change>\"` inside your repository",
         "lite.memory.no_project": "error: not inside a .macp-managed project — this repository is registered by its first `macp add \"<task>\"` (`macp init` does not register it)",
+        # files macp writes into the user's repository (macp/memory.py)
+        "memory.index_intro": (
+            "Context, decisions and facts needed to develop this project accumulate here. "
+            "The `.macp/memory/` files are committed and pushed with the project repository, "
+            "so another environment continues with the same context."),
+        "memory.prelude": "Accumulated project development context, decisions and facts.",
+        "memory.items_header": "## Memory files",
+        "memory.agents_guide": (
+            "This project is managed with MaestroACP (`macp`). When a meaningful decision, "
+            "piece of context or gotcha comes up while you work, record it in `.macp/memory/` "
+            "with `macp memory add <name> --content \"...\"` — it is committed with the "
+            "project repository, so other environments and agents pick it up as is. "
+            "(Registration and progress updates also work through the `/macp` slash command.)"),
         "lite.init.repo_untouched": "your repository is untouched: {repo} — it is registered when you add its first task",
         "lite.init.already_registered": "repository already registered: {repo}",
         "lite.init.claude_ok": "Claude Code answers: {model} ({source})",

@@ -491,8 +491,10 @@ def test_init_writes_nothing_then_the_first_add_registers_like_init_did(tmp_path
     # the task names the context file registration made, exactly as before
     assert "Read first: AGENTS.md (repository root)." in task.read_text(encoding="utf-8")
 
-    # the same files `macp init` wrote before this change
+    # the same files `macp init` wrote before this change — in the same UI language
+    # as the subprocess (AGENTS.md / index.md text follows MACP_LANGUAGE)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("MACP_LANGUAGE", "en")
     twin = _user_repo(tmp_path / "twin")
     lite.register_repo(twin, vault)
     for rel in lite.WATCHED_REPO_FILES:

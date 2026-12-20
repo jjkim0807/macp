@@ -14,10 +14,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from .. import i18n
 from .config import PROJECT_DIR
 
 MEMORY_IMPORT = "@.macp/memory/index.md"
 CLAUDE_CONTEXT_FILES = ("CLAUDE.md", "AGENTS.md")   # Claude Code auto-loaded
+_INDEX_TITLE = "# Project memory (MaestroACP)"
 
 
 def memory_dir(root: Path | str) -> Path:
@@ -34,10 +36,7 @@ def ensure_memory(root: Path | str) -> Path:
     idx = index_path(root)
     if not idx.exists():
         idx.write_text(
-            "# Project memory (MaestroACP)\n\n"
-            "이 프로젝트를 개발할 때 필요한 컨텍스트·결정·사실을 여기 누적한다. "
-            "`.macp/memory/` 파일들은 프로젝트 repo와 함께 커밋/푸시되어 다른 환경에서도 "
-            "동일한 컨텍스트로 이어진다.\n", encoding="utf-8")
+            f"{_INDEX_TITLE}\n\n{i18n.t('memory.index_intro')}\n", encoding="utf-8")
     return idx
 
 
@@ -89,17 +88,29 @@ def link_agent_context(root: Path | str) -> list[str]:
     else:
         guide = (
             f"# Agent guide\n\n<!-- MaestroACP -->\n{POINTER}\n\n"
-            "이 프로젝트는 MaestroACP(`macp`)로 관리됩니다. 작업하며 의미있는 결정·컨텍스트·"
-            "gotcha가 생기면 `macp memory add <name> --content \"...\"`로 `.macp/memory/`에 "
-            "남기세요 — 프로젝트 repo와 함께 커밋되어 다른 환경/에이전트가 그대로 이어받습니다. "
-            "(등록/진행상황 업데이트는 `/macp` 슬래시 커맨드로도 가능.)\n")
+            f"{i18n.t('memory.agents_guide')}\n")
         am.write_text(guide, encoding="utf-8")
         actions.append("AGENTS.md created")
     return actions
 
 
-_ITEMS_HEADER = "## 항목"
-_DEFAULT_PRELUDE = "# Project memory (MaestroACP)\n\n프로젝트 개발 컨텍스트·결정·사실 누적.\n"
+def _items_header() -> str:
+    """The items-section heading in the UI language — used only when the index has
+    no items section yet (an existing heading is written back as it was)."""
+    return i18n.t("memory.items_header")
+
+
+def _items_headers() -> set[str]:
+    """Every language's items-section heading: an index written under one UI
+    language must still parse under the other (`## 항목` ↔ `## Memory files`)."""
+    return {table["memory.items_header"] for table in i18n.MESSAGES.values()
+            if "memory.items_header" in table}
+
+
+def _default_prelude() -> str:
+    return f"{_INDEX_TITLE}\n\n{i18n.t('memory.prelude')}\n"
+
+
 # A top-level item line: `- [text](target)<tail>`. Indented lines are continuations.
 _LINK_RE = re.compile(r"^-\s*\[[^\]]*\]\(([^)\s]+)\)(.*)$")
 
@@ -107,14 +118,22 @@ _LINK_RE = re.compile(r"^-\s*\[[^\]]*\]\(([^)\s]+)\)(.*)$")
 def _parse_index(text: str) -> tuple[str, list[str], dict[str, tuple[str, list[str]]], str]:
     """Split an existing index.md into (prelude, head_lines, items, trailer).
 
-    prelude = everything before the `## 항목` line (the whole text if absent);
+    prelude = everything before the items heading — `## 항목` or `## Memory files`,
+    whichever comes first, whatever the UI language (the whole text if absent);
     head_lines = non-link lines in the section before its first item;
     items = {target: (tail after `](target)`, continuation lines)} — first wins;
     trailer = from the first `#` header after the section to the end."""
+    return _parse_index_with_header(text)[:4]
+
+
+def _parse_index_with_header(
+        text: str) -> tuple[str, list[str], dict[str, tuple[str, list[str]]], str, str | None]:
+    """:func:`_parse_index` plus the heading line it found (``None`` if absent)."""
     lines = text.splitlines()
-    start = next((i for i, line in enumerate(lines) if line.strip() == _ITEMS_HEADER), None)
+    headers = _items_headers()
+    start = next((i for i, line in enumerate(lines) if line.strip() in headers), None)
     if start is None:
-        return text, [], {}, ""
+        return text, [], {}, "", None
     head: list[str] = []
     items: dict[str, tuple[str, list[str]]] = {}
     trailer = ""
@@ -134,23 +153,28 @@ def _parse_index(text: str) -> tuple[str, list[str], dict[str, tuple[str, list[s
                 current = items[key][1]
         elif line.strip() and current is not None:
             current.append(line)
-    return "\n".join(lines[:start]), head, items, trailer
+    return "\n".join(lines[:start]), head, items, trailer, lines[start].strip()
 
 
 def _refresh_index(root: Path | str) -> None:
     """Regenerate index.md: the file list and its order come from the directory,
     while each item's hand-written tail, its continuation lines and all prose
-    outside the `## 항목` section are carried over from the existing index."""
+    outside the items section are carried over from the existing index.
+
+    The items heading the file already has is written back unchanged, in
+    whichever language it is — switching the UI language never rewrites a
+    committed index's heading. Only an index without the section gets the
+    heading of the current UI language."""
     d = memory_dir(root)
     idx = index_path(root)
     files = sorted(p.name for p in d.glob("*.md") if p.name != "index.md")
     existing = idx.read_text(encoding="utf-8") if idx.exists() else ""
-    prelude, head, items, trailer = _parse_index(existing)
+    prelude, head, items, trailer, header = _parse_index_with_header(existing)
     if not prelude.strip():
-        prelude = _DEFAULT_PRELUDE
+        prelude = _default_prelude()
     out = prelude.rstrip("\n") + "\n"
     if files:
-        out += "\n" + _ITEMS_HEADER + "\n" + "".join(f"{line}\n" for line in head)
+        out += "\n" + (header or _items_header()) + "\n" + "".join(f"{line}\n" for line in head)
         for f in files:
             tail, cont = items.get(f, ("", []))
             out += f"- [{f}]({f}){tail}\n" + "".join(f"{line}\n" for line in cont)

@@ -82,6 +82,9 @@ class ProjectMemoryTest(unittest.TestCase):
     def test_refresh_index_empty_has_no_items_section(self):
         MEM.ensure_memory(self.proj)
         text = MEM.index_path(self.proj).read_text(encoding="utf-8")
+        # no items heading in any UI language (`## 항목` / `## Memory files`)
+        for header in MEM._items_headers():
+            self.assertNotIn(header, text)
         self.assertNotIn("## 항목", text)
 
     def _annotate(self, old: str, new: str) -> None:
