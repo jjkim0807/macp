@@ -108,5 +108,20 @@ class DisplayNotBefore(unittest.TestCase):
                 self.assertEqual(nb.display_not_before(v), "")
 
 
+class DroppedTimeTailKeepsParseUnchanged(unittest.TestCase):
+    """`dropped_time_tail` is diagnostic only: parse_not_before is unchanged."""
+
+    def test_parse_still_falls_back_to_midnight(self):
+        for v in ("2026-12-20 24:00", "2026-12-20 9am",
+                  "2026-12-20 18:00 KST", "2026-12-20 1800"):
+            self.assertEqual(nb.parse_not_before(v), dt.datetime(2026, 12, 20))
+            self.assertIsNotNone(nb.dropped_time_tail(v))
+
+    def test_memo_tail_and_valid_values_have_no_dropped_tail(self):
+        for v in ("2026-10-12 (after exam)", "2026-12-20", "2026-12-20 18:00",
+                  "2026-12-20T09:00:00Z", None, "-", dt.date(2026, 12, 20)):
+            self.assertIsNone(nb.dropped_time_tail(v))
+
+
 if __name__ == "__main__":
     unittest.main()
