@@ -33,7 +33,7 @@ LITE_VERBS = ("init", "add", "up", "status", "dashboard", "memory")
 
 QUICK_START = (
     "Quick start, inside a git repository you own:\n"
-    "  macp init      # creates the vault ~/.macp/vault and registers the repository\n"
+    "  macp init      # creates the vault ~/.macp/vault (the repository is registered by its first `macp add`)\n"
     "Or point MACP_VAULT_ROOT at an existing vault (a copy of vault-template).\n"
 )
 

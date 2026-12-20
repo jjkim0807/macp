@@ -36,6 +36,7 @@ from pathlib import Path
 
 from .. import not_before as nb_gate
 from .. import ownership
+from ..sqlite_ro import ro_uri
 
 STALE_DAYS = 7
 MAX_SURFACED = 5
@@ -85,7 +86,7 @@ def find_stale(db_path: str | Path,
     today_date = dt.date.fromisoformat(today)
 
     human_sql, human_params = ownership.human_owned_sql_filter()
-    uri = f"file:{Path(db_path)}?mode=ro"
+    uri = ro_uri(db_path)
     con = sqlite3.connect(uri, uri=True)
     con.row_factory = sqlite3.Row
     try:

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import paths
+from ..sqlite_ro import ro_uri
 from .assignment import Ledger
 from .atomic_io import atomic_write_text
 from .mailbox import DEFAULT_ROOT, Mailbox, open_mailbox
@@ -158,9 +159,7 @@ class GitTodoCacheReader(TodoCacheReader):
     def counts(self) -> dict:
         con = None
         try:
-            # Plain as_posix() in the URI: a `?` or `#` in the path would need
-            # quoting, and no vault path carries one.
-            con = sqlite3.connect(f"file:{self.db_path.as_posix()}?mode=ro", uri=True)
+            con = sqlite3.connect(ro_uri(self.db_path), uri=True)
             done = con.execute("SELECT COUNT(*) FROM tasks WHERE status='done'").fetchone()[0]
             auto_done = con.execute(
                 "SELECT COUNT(*) FROM tasks WHERE status='done' AND worker_mode IN ('auto','delegate')"

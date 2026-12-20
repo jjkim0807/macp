@@ -424,6 +424,16 @@ def test_no_vault_anywhere_points_at_macp_init(tmp_path):
     assert "macp init" in r.stderr and "Traceback" not in r.stderr
 
 
+def test_memory_add_after_init_points_at_macp_add_not_init(tmp_path):
+    env, _ = _clean_env(tmp_path)
+    repo = _user_repo(tmp_path / "proj")
+    assert _macp(["init"], repo, env).returncode == 0
+    r = _macp(["memory", "add", "first-fact", "--content", "hello"], repo, env)
+    assert r.returncode == 2
+    assert "macp add" in r.stdout and "run: macp init" not in r.stdout
+    assert not any("\uac00" <= c <= "\ud7a3" for c in r.stdout)
+
+
 def test_existing_verbs_fall_back_to_the_default_vault(tmp_path):
     env, home = _clean_env(tmp_path)
     shutil.copytree(REPO_ROOT / "vault-template", home / ".macp" / "vault")

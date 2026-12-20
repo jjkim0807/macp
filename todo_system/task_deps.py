@@ -34,6 +34,7 @@ from pathlib import Path
 from . import not_before as _nb
 from .cli import DB_PATH, ITEMS_DIR, parse_frontmatter
 from .orchestrator.statuses import is_cancelled, is_closed
+from .sqlite_ro import ro_uri
 
 # `review` = run nothing until a human looks (not in DISPATCHABLE_MODES). It was
 # missing here, and an unknown value fell through to "auto" — so
@@ -184,7 +185,7 @@ def _in_cycle(slug: str, tasks: dict[str, dict]) -> bool:
 def _db_status(db: Path | str) -> dict[str, str]:
     m: dict[str, str] = {}
     try:
-        con = sqlite3.connect(f"file:{Path(db)}?mode=ro", uri=True)
+        con = sqlite3.connect(ro_uri(db), uri=True)
         for slug, status in con.execute("SELECT slug, status FROM tasks"):
             m[slug] = (status or "").lower()
         con.close()
