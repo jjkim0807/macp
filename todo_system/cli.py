@@ -492,15 +492,15 @@ def render_now_markdown(con: sqlite3.Connection | None = None) -> str:
             "  - now\n"
             f"updated: {dt.date.today().isoformat()}\n"
             "---\n\n"
-            "# ⚡ NOW (지금 실행할 1개)\n\n"
+            f"# {i18n.t('now.title')}\n\n"
             f"> last_synced: {now}\n\n"
-            "- 실행할 open task가 없습니다.\n"
+            f"- {i18n.t('now.empty')}\n"
         )
 
     task_link = f"[[{task['path'].replace('.md', '')}|{task['title']}]]"
-    next_action = task["next_action"] or "(next_action 미설정)"
-    first_subtask = get_first_open_subtask(con, task["id"]) or "(남은 subtask 없음)"
-    if_then = task["if_then"] or "(if_then 미설정)"
+    next_action = task["next_action"] or i18n.t("now.no_next_action")
+    first_subtask = get_first_open_subtask(con, task["id"]) or i18n.t("now.no_subtask")
+    if_then = task["if_then"] or i18n.t("now.no_if_then")
 
     parent_slug = _row_get(task, "parent_slug")
     parent_id = _row_get(task, "parent_id")
@@ -522,7 +522,7 @@ def render_now_markdown(con: sqlite3.Connection | None = None) -> str:
         "  - now\n"
         f"updated: {dt.date.today().isoformat()}\n"
         "---\n\n"
-        "# ⚡ NOW (지금 실행할 1개)\n\n"
+        f"# {i18n.t('now.title')}\n\n"
         f"> last_synced: {now}\n\n"
         f"{parent_block}"
         f"- **Task**: {task_link}\n"
@@ -626,7 +626,7 @@ def render_focus_markdown_sqlite(
 
     def section(title: str, items: list[sqlite3.Row]) -> str:
         if not items:
-            return f"## {title}\n\n- 없음\n\n"
+            return f"## {title}\n\n- {i18n.t('focus.none')}\n\n"
         return "## " + title + "\n\n" + "\n".join(fmt_row(i) for i in items) + "\n\n"
 
     def worker_section(title: str, items: list[sqlite3.Row]) -> str:
@@ -645,13 +645,12 @@ def render_focus_markdown_sqlite(
         "# 📅 Date-Filtered Tasks\n\n"
         f"> last_synced: {now}\n"
         f"> filter: due <= {horizon.isoformat()} or updated within {recent_days} days (undated)\n"
-        f"> worker_mode: auto/delegate 태스크는 사람 섹션에서 제외 — 아래 별도 섹션 또는 "
-        "Dashboard의 '🤖 Worker Agent 현황' 참고\n\n"
+        f"> {i18n.t('focus.worker_excluded')}\n\n"
         + section("🚨 Overdue", overdue)
         + section("🟠 Today", today_items)
         + section(f"🟡 Next {days} Days", upcoming)
         + section(f"🔵 Recently Updated (No Due, {recent_days}d)", recently_updated_undated)
-        + worker_section("🤖 Worker 대기열 (사람 액션 불필요, 큐 미등록 포함)", worker_owned)
+        + worker_section(i18n.t("focus.worker_section"), worker_owned)
     )
 
 

@@ -559,6 +559,36 @@ MESSAGES: dict[str, dict[str, str]] = {
         "queue.upcoming": "⏳ 예약됨 ({n})",
         "queue.blocked": "🔗 선행 대기 ({n})",
         "queue.deps_done": "(선행 완료)",
+        # `cli now` / `cli focus` notes (cli.py render_now_markdown / render_focus_markdown_sqlite)
+        "now.title": "⚡ NOW (지금 실행할 1개)",
+        "now.empty": "실행할 open task가 없습니다.",
+        "now.no_next_action": "(next_action 미설정)",
+        "now.no_subtask": "(남은 subtask 없음)",
+        "now.no_if_then": "(if_then 미설정)",
+        "focus.none": "없음",
+        "focus.worker_excluded": (
+            "worker_mode: auto/delegate 태스크는 사람 섹션에서 제외 — 아래 별도 섹션 또는 "
+            "Dashboard의 '🤖 Worker Agent 현황' 참고"
+        ),
+        "focus.worker_section": "🤖 Worker 대기열 (사람 액션 불필요, 큐 미등록 포함)",
+        # why an expected auto-merge did not land (stages.merge_blocker_note), the
+        # missing-branch note (stages.branch_not_on_origin_note), the remote park
+        # diagnosis (orchestrator._explain_remote_park) and the failed-run PR body
+        # (runner._publish_failed_external_delegate)
+        "runner.merge_blocker.timeout": (
+            "검사가 시간 상한 안에 끝나지 않음 — 검증 안 돼 머지 보류"
+            "(러너 시간 부족, 코드 결함 아님)"
+        ),
+        "runner.merge_blocker.conflict": "PR 충돌 — 기본 브랜치와 겹쳐 머지 안 됨",
+        "runner.merge_blocker.red_check": "검사 실패 — 실패한 검사가 있어 머지 안 됨",
+        "runner.merge_blocker.perm": "권한 없음 — gh pr merge가 거부됨",
+        "runner.merge_blocker.unknown": "원인 미상(충돌·검사 실패·권한 중 무엇인지 기록 없음)",
+        "runner.branch_not_on_origin": "브랜치가 원격에 없음 — 러너 push 실패",
+        "runner.env_missing_tools": (
+            "러너 환경: {agent}에 {tools} 없음 — "
+            "테스트 실패면 환경 탓일 수 있어 본부 재검증 필요"
+        ),
+        "runner.failed_pr_lead": "런이 실패했다 — 자동 머지하지 않음. (This run failed — not auto-merged.)",
         # why a queued task is not out yet (orchestrator _wait_text / _slot_text)
         "wait.paused": "PAUSED — 수동 정지 중",
         "wait.usage_hold": "사용량 HOLD — {hold}",
@@ -1184,6 +1214,36 @@ MESSAGES: dict[str, dict[str, str]] = {
         "queue.upcoming": "⏳ Before start date ({n})",
         "queue.blocked": "🔗 Waiting on prerequisites ({n})",
         "queue.deps_done": "(prerequisites done)",
+        # `cli now` / `cli focus` notes (cli.py render_now_markdown / render_focus_markdown_sqlite)
+        "now.title": "⚡ NOW (the one task to do now)",
+        "now.empty": "No open task to work on.",
+        "now.no_next_action": "(next_action not set)",
+        "now.no_subtask": "(no open subtask left)",
+        "now.no_if_then": "(if_then not set)",
+        "focus.none": "none",
+        "focus.worker_excluded": (
+            "worker_mode: auto/delegate tasks are left out of the human sections — see "
+            "the separate section below or the Dashboard's worker agent section"
+        ),
+        "focus.worker_section": "🤖 Worker queue (no human action needed, unqueued tasks included)",
+        # why an expected auto-merge did not land (stages.merge_blocker_note), the
+        # missing-branch note (stages.branch_not_on_origin_note), the remote park
+        # diagnosis (orchestrator._explain_remote_park) and the failed-run PR body
+        # (runner._publish_failed_external_delegate)
+        "runner.merge_blocker.timeout": (
+            "checks did not finish within the time cap — merge held, nothing verified "
+            "(the runner ran short of time, not a code defect)"
+        ),
+        "runner.merge_blocker.conflict": "PR conflict — it overlaps the default branch and was not merged",
+        "runner.merge_blocker.red_check": "check failed — a failing check kept it from merging",
+        "runner.merge_blocker.perm": "no permission — gh pr merge was refused",
+        "runner.merge_blocker.unknown": "cause unknown (nothing recorded whether a conflict, a failed check or permissions)",
+        "runner.branch_not_on_origin": "branch is not on origin — the runner's push failed",
+        "runner.env_missing_tools": (
+            "runner environment: {agent} lacks {tools} — a test failure may be the "
+            "host's, re-verify on the dispatching host"
+        ),
+        "runner.failed_pr_lead": "This run failed — not auto-merged.",
         # why a queued task is not out yet (orchestrator _wait_text / _slot_text)
         "wait.paused": "PAUSED — stopped by hand",
         "wait.usage_hold": "usage HOLD — {hold}",

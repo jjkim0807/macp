@@ -28,6 +28,7 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
+from .. import i18n
 from .. import paths
 
 # Two roots, split the way beta_publish._ENGINE_ROOT / _VAULT_DATA_ROOT are.
@@ -1184,14 +1185,19 @@ MERGE_BLOCKER_TIMEOUT = "timeout"
 MERGE_BLOCKER_CONFLICT = "conflict"
 MERGE_BLOCKER_RED_CHECK = "red_check"
 MERGE_BLOCKER_PERM = "perm"
-MERGE_BLOCKER_NOTES = {
-    MERGE_BLOCKER_TIMEOUT: ("검사가 시간 상한 안에 끝나지 않음 — 검증 안 돼 머지 보류"
-                            "(러너 시간 부족, 코드 결함 아님)"),
-    MERGE_BLOCKER_CONFLICT: "PR 충돌 — 기본 브랜치와 겹쳐 머지 안 됨",
-    MERGE_BLOCKER_RED_CHECK: "검사 실패 — 실패한 검사가 있어 머지 안 됨",
-    MERGE_BLOCKER_PERM: "권한 없음 — gh pr merge가 거부됨",
-}
-MERGE_BLOCKER_UNKNOWN_NOTE = "원인 미상(충돌·검사 실패·권한 중 무엇인지 기록 없음)"
+MERGE_BLOCKER_CAUSES = (MERGE_BLOCKER_TIMEOUT, MERGE_BLOCKER_CONFLICT,
+                        MERGE_BLOCKER_RED_CHECK, MERGE_BLOCKER_PERM)
+
+
+def merge_blocker_note(cause: str | None) -> str:
+    """The park note for a `merge_blocker` cause (one of MERGE_BLOCKER_CAUSES),
+    or the cause-unknown note for anything else, in the UI language at call time
+    (i18n `runner.merge_blocker.*`). The cause codes themselves never change."""
+    if cause in MERGE_BLOCKER_CAUSES:
+        return i18n.t(f"runner.merge_blocker.{cause}")
+    return i18n.t("runner.merge_blocker.unknown")
+
+
 _MERGE_BLOCKER_RE = re.compile(
     r"^merge_blocker:\s*['\"]?(timeout|conflict|red_check|perm)\b", re.I | re.M)
 
@@ -2318,7 +2324,22 @@ def remote_branch_state(branch: str, *, repo_dir: Path | None = None,
     return bool((r.stdout or "").strip())
 
 
-BRANCH_NOT_ON_ORIGIN_NOTE = "브랜치가 원격에 없음 — 러너 push 실패"
+_BRANCH_NOT_ON_ORIGIN_KEY = "runner.branch_not_on_origin"
+
+
+def branch_not_on_origin_note() -> str:
+    """'The branch is not on origin — the runner's push failed', in the UI
+    language at call time."""
+    return i18n.t(_BRANCH_NOT_ON_ORIGIN_KEY)
+
+
+def names_branch_not_on_origin(note: str) -> bool:
+    """True when `note` already carries the branch-not-on-origin note in ANY UI
+    language: a remote runner writes its note in its own host's language, which
+    need not be the dispatcher's, and the dispatcher must not add it twice."""
+    note = note or ""
+    return any(text in note for table in i18n.MESSAGES.values()
+               if (text := table.get(_BRANCH_NOT_ON_ORIGIN_KEY)))
 
 
 def branch_missing_on_origin(branch: str, *, repo_dir: Path | None = None,

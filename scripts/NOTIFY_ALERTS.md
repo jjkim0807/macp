@@ -29,7 +29,9 @@
 - **요약 타이머 활성화(배포 1줄)**: `python3 scripts/systemd/gen_units.py --enable --only macp-notify-digest`
 - **채널**: Slack 하나다. `.secrets/notify-slack.json`이 없으면 `notify_send.sh`는 WARN 한 줄 후 exit 0
   (`NOTIFY_SEND_STRICT=1`이면 1). 라우팅(등급 판정)은 발송 **앞에서 1회**만 돌아 digest/silent/억제는
-  나가지 않는다. 시크릿 형식·채널 키(`default`/`kis`/`digest`)는 `scripts/NOTIFICATIONS.md` §1.
+  나가지 않는다. 시크릿 형식·채널 키(`default`/`digest`/프로필별 키)는 `scripts/NOTIFICATIONS.md` §1.
+- **다른 리포**: 같은 `scripts/notify_send.sh`를 `NOTIFY_LEVEL`·`NOTIFY_EVENT_KEY`(·채널을 가르려면
+  `NOTIFY_PROFILE`)와 함께 불러 자기 알림의 등급을 고른다 — 등급 판단 기준은 위 「등급 정의」 그대로다.
 
 ## 발신처 전수 표 — macp 코드
 
@@ -63,36 +65,3 @@
 | `scripts/claude_auth_watch.py:check_remote_control_binary` | 🔐 자동 복구됨 | **요약** | 이미 자가 회복 — `NOTIFY_LEVEL=digest` env 옵트인 |
 | `todo_system/prompts/worker-planner.md` `[Planner] 태스크 N개 적재` | [Planner] 적재 | **요약** | FYI. 2026-10-11 적용(`NOTIFY_LEVEL=digest`). 단 `planner_policy.yaml`의 `notify_on_tasks_created: false`라 현재는 발송 안 됨. 마크다운 프롬프트 안의 셸 커맨드라 함수 앵커 없음 — grep `NOTIFY_LEVEL=digest.*Planner` |
 | `scripts/notify_brief.sh` 아침 브리프 | 데일리 브리프 | (등급 밖) | 자체가 일 1회 요약 채널 — 라우팅 대상 아님. 셸 스크립트라 함수 앵커 없음 |
-
-## 발신처 전수 표 — 외부 리포 (권고 등급, 코드는 후속 태스크로)
-
-이 리포에서는 코드를 못 고친다. 후속 태스크: `Todo/items/ai-stock-trading-kakao-noise-tiers.md`,
-`Todo/items/mailroom-kakao-noise-tiers.md` (`depends_on: macp-kakao-alert-2-noise-tiers`).
-
-| 발신처 (추정 위치) | 종류 / 예시 문구 | 권고 등급 | 근거 |
-|---|---|---|---|
-| ai-stock-trading `trading_loop.py` (KIS_ALERT_SCRIPT 경유, `scripts/systemd/gen_units.py:68`이 배선) | 🤖📈 KIS 페이퍼트레이딩: 1주일 트레이딩 시작 | 요약 | 페이퍼 시작 FYI |
-| ai-stock-trading `watchdog.py` | 🤖📈 KIS 페이퍼트레이딩: 연속 N회 에러 | **요약까지만 — 무음 금지** | "연속 N회 에러"는 리스크 감시 정전을 가릴 수 있음(2026-09-16 VTS 타임아웃 6연속은 외부 장애·자가 회복이었지만, 같은 문구가 리스크 정전일 수도). `KIS_ENV=real`은 **전부 즉시** |
-| ai-stock-trading `scripts/live_sync.py` | 🤖📈 KIS 라이브 동기화: SYNCED: synced | 요약 | 정상 동기화 FYI |
-| ai-stock-trading `scripts/live_sync.py` | SYNCED: synced_no_restart | 무음 | 루프를 일부러 안 켠 실계좌 클론의 기대된 동작 |
-| ai-stock-trading — 실계좌(`KIS_ENV=real`) 알림 전부 | 주문/에러/동기화 무엇이든 | **즉시** | 실계좌는 돈 — 등급 하향 금지 |
-| mailroom tick (`NOTIFY_PROFILE=mailroom`) | 📬 새 로그인 감지 | 즉시 + 같은 사건 합치기 | 보안 알림. 단 같은 발신자·같은 종류·짧은 창의 다계정 중복(2026-09-15 Windows 로그인 1건이 3계정 3통)은 1건으로 |
-| mailroom tick | 📮 일일 요약 | 요약(현행 유지 가능) | 이미 일 1회 요약 — macp digest에 실어도, 자체 발송 유지해도 무방 |
-| ~~notify_send.sh 프로필 토큰 없음 WARN~~ | — | — | 카카오 백엔드와 함께 삭제(2026-12). 지금은 프로필이 Slack 채널 키이고, 맵에 없으면 `default` 채널로 간다 |
-
-## 재생 결과 (2026-09-11 00:00 ~ 09-16 23:59, `logs/notify_send.out.log`)
-
-재생 스크립트: `Worker/runs/20260917T011944-macp-kakao-alert-2-noise-tiers/replay_classify.py`.
-로그에는 이 창에 `sent (200)` 라인이 **32건** 남아 있다(태스크 본문의 "34건"은 작성 시점
-집계 — 창 경계 포함 방식 차이로 2건 차이, 로그가 정본).
-
-**before: 32건 전부 개별 즉시 발송.** → **after:**
-
-| 등급 | 건수 | 내역 |
-|---|---|---|
-| 즉시 | 17건 → **15통** | 검토요청 9, mailroom 로그인 감지 3(같은 사건 → 1통, "외 2건"), macp 정체 1, 상위태스크 점검 1, 인증 이상 1, 커밋유실 1, 헬스리포트 WARN 1 |
-| 요약 | 14건 → **하루 1통** (창 내 최대 6통) | 할당 FYI 5, Planner 적재 4, KIS 라이브 동기화 2, KIS 페이퍼 시작 1, KIS 페이퍼 연속에러(페이퍼) 1, mailroom 일일 요약 1 |
-| 무음 | 1건 → **0통** | KIS synced_no_restart 1 |
-
-개별 카톡 32통 → 즉시 15통 + 요약 ≤6통 = **최대 21통 (−34%)**, 그중 폰을 울릴 가치가
-있는 즉시 알림 비중은 47% → 71%.

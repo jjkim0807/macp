@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -238,7 +239,7 @@ class ExternalDelegatePublishTest(_ExecutorHarness):
             landed=False, missing=True)
         merge.assert_not_called()
         self.assertTrue(out.payload.get("review_required"))
-        self.assertIn(stages.BRANCH_NOT_ON_ORIGIN_NOTE, out.summary)
+        self.assertIn(stages.branch_not_on_origin_note(), out.summary)
         self.assertIn("permission denied", out.summary)       # git's own reason
         self.assertNotIn("conflict/red check/perm", out.summary)
 
@@ -258,7 +259,7 @@ class ExternalDelegatePublishTest(_ExecutorHarness):
             missing=True, pipeline=("report",),
             artifact=("report.md", "---\nmerged: no\n---\n"))
         self.assertTrue(out.payload.get("review_required"))
-        self.assertIn(stages.BRANCH_NOT_ON_ORIGIN_NOTE, out.summary)
+        self.assertIn(stages.branch_not_on_origin_note(), out.summary)
         self.assertNotIn("conflict/red check/perm", out.summary)
 
     def test_landed_gate_says_unknown_when_nothing_names_the_cause(self):
@@ -266,8 +267,8 @@ class ExternalDelegatePublishTest(_ExecutorHarness):
             {"repo": REPO_URL, "auto_merge": True}, publish={}, landed=False,
             missing=False, pipeline=("report",),
             artifact=("report.md", "---\nmerged: no\n---\n"))
-        self.assertIn(stages.MERGE_BLOCKER_UNKNOWN_NOTE, out.summary)
-        self.assertNotIn(stages.BRANCH_NOT_ON_ORIGIN_NOTE, out.summary)
+        self.assertIn(stages.merge_blocker_note(None), out.summary)
+        self.assertNotIn(stages.branch_not_on_origin_note(), out.summary)
         self.assertTrue(out.payload.get("review_required"))
 
 
@@ -295,7 +296,7 @@ class MergeNotLandedCauseTest(_ExecutorHarness):
 
     def test_verify_timed_out_is_a_runner_time_shortage(self):
         s = self._park(_VERIFY_SKIP, _REPORT_HELD)
-        self.assertIn(stages.MERGE_BLOCKER_NOTES["timeout"], s)
+        self.assertIn(stages.merge_blocker_note("timeout"), s)
         self.assertIn("시간", s)
 
     def test_each_cause_reads_differently(self):
@@ -306,14 +307,26 @@ class MergeNotLandedCauseTest(_ExecutorHarness):
                 self.runs.mkdir()
                 s = self._park(_VERIFY_PASS,
                                _REPORT_HELD + f"merge_blocker: {cause}\n")
-                self.assertIn(stages.MERGE_BLOCKER_NOTES[cause], s)
+                self.assertIn(stages.merge_blocker_note(cause), s)
                 notes[cause] = s
         self.assertEqual(len(set(notes.values())), 4, notes)
 
     def test_ci_failed_report_is_a_red_check(self):
         s = self._park(_VERIFY_PASS, _REPORT_HELD.replace(
             "overall_status: pass", "overall_status: ci_failed"))
-        self.assertIn(stages.MERGE_BLOCKER_NOTES["red_check"], s)
+        self.assertIn(stages.merge_blocker_note("red_check"), s)
+
+    def test_each_cause_in_english_has_no_hangul(self):
+        for cause in ("conflict", "red_check", "perm", "timeout"):
+            with self.subTest(cause=cause):
+                self.runs = self.tmp / f"runs-en-{cause}"
+                self.runs.mkdir()
+                with mock.patch.dict(os.environ, {"MACP_LANGUAGE": "en"}):
+                    s = self._park(_VERIFY_PASS,
+                                   _REPORT_HELD + f"merge_blocker: {cause}\n")
+                    note = stages.merge_blocker_note(cause)
+                self.assertIn(f"auto_merge did NOT land: {note}; needs review", s)
+                self.assertIsNone(_HANGUL.search(note), note)
 
     def test_deliberate_hold_still_wins(self):
         out, _, _ = self._run(
@@ -532,6 +545,16 @@ class FailedExternalDelegatePushTest(_OriginFixture):
                 out, pub, merge = self._run(self._payload(auto_merge=True), effect)
                 self.assertFalse(out.ok)
                 merge.assert_not_called()
+
+    def test_failed_run_pr_body_in_english_is_one_english_sentence(self):
+        with mock.patch.dict(os.environ, {"MACP_LANGUAGE": "en"}):
+            out, pub, merge = self._run(self._payload(), self._commits_no_artifact)
+        self.assertFalse(out.ok)
+        body = pub.call_args.kwargs["body"]
+        self.assertIn("This run failed — not auto-merged.", body)
+        self.assertEqual(body.count("This run failed"), 1, body)
+        self.assertIsNone(_HANGUL.search(body), body)
+        merge.assert_not_called()
 
     def test_failed_run_with_no_commits_pushes_nothing(self):
         out, pub, merge = self._run(self._payload(), self._commits_nothing)
@@ -811,7 +834,7 @@ class RemoteResultParkNoteTest(_OrchBase):
         row = self._dispatch_and_reply()
         self.assertEqual(row.state, A.AWAITING_HUMAN)
         self.assertTrue(row.last_note.startswith(
-            f"{stages.BRANCH_NOT_ON_ORIGIN_NOTE}({REMOTE})"), row.last_note)
+            f"{stages.branch_not_on_origin_note()}({REMOTE})"), row.last_note)
         self.assertIn("did NOT land", row.last_note)          # the runner's note stays
         self.assertEqual(row.history[-1]["type"], "remote-park-diagnosis")
 
@@ -826,14 +849,14 @@ class RemoteResultParkNoteTest(_OrchBase):
         row = self._dispatch_and_reply(missing=["zsh"])
         self.assertIn(f"러너 환경: {REMOTE}에 zsh 없음", row.last_note)
         self.assertIn("본부 재검증", row.last_note)
-        self.assertNotIn(stages.BRANCH_NOT_ON_ORIGIN_NOTE, row.last_note)
+        self.assertNotIn(stages.branch_not_on_origin_note(), row.last_note)
 
     def test_timeout_park_reaches_last_note_by_its_own_words(self):
         # #288's shape from a remote runner: the ledger note says the checks ran
         # out of time, not "conflict/red check/perm".
         self._push_branch("worker/retro")
         timeout = ("staged pipeline complete (2 stages) — auto_merge did NOT land: "
-                   f"{stages.MERGE_BLOCKER_NOTES['timeout']}; needs review")
+                   f"{stages.merge_blocker_note('timeout')}; needs review")
         row = self._dispatch_and_reply(summary=timeout)
         self.assertEqual(row.state, A.AWAITING_HUMAN)
         self.assertEqual(row.last_note, timeout[:200])
@@ -841,7 +864,7 @@ class RemoteResultParkNoteTest(_OrchBase):
         self.assertNotIn("conflict/red check/perm", row.last_note)
 
     def test_runner_note_that_already_names_it_is_not_doubled(self):
-        own = f"auto_merge did NOT land: {stages.BRANCH_NOT_ON_ORIGIN_NOTE}; needs review"
+        own = f"auto_merge did NOT land: {stages.branch_not_on_origin_note()}; needs review"
         with mock.patch.object(stages, "branch_missing_on_origin") as probe:
             row = self._dispatch_and_reply(summary=own)
         probe.assert_not_called()
@@ -866,6 +889,83 @@ class RemoteResultParkNoteTest(_OrchBase):
             self.orch.collect()
         probe.assert_not_called()
         self.assertEqual(self.ledger.load("local").last_note, GENERIC)
+
+    # -- UI language ---------------------------------------------------------
+    def test_runner_missing_tool_note_in_english_has_no_hangul(self):
+        self._push_branch("worker/retro")
+        with mock.patch.dict(os.environ, {"MACP_LANGUAGE": "en"}):
+            row = self._dispatch_and_reply(missing=["zsh"])
+        self.assertIn(f"runner environment: {REMOTE} lacks zsh", row.last_note)
+        self.assertIn("re-verify on the dispatching host", row.last_note)
+        self.assertIsNone(_HANGUL.search(row.last_note), row.last_note)
+
+    def test_branch_missing_note_in_english_has_no_hangul(self):
+        with mock.patch.dict(os.environ, {"MACP_LANGUAGE": "en"}):
+            row = self._dispatch_and_reply()
+            expected = f"{stages.branch_not_on_origin_note()}({REMOTE})"
+        self.assertTrue(row.last_note.startswith(expected), row.last_note)
+        self.assertIsNone(_HANGUL.search(row.last_note), row.last_note)
+
+    # The remote runner writes its note in ITS host's language; the dispatcher
+    # may run in the other one. Neither direction adds the note twice.
+    def _not_doubled(self, runner_lang: str, hq_lang: str) -> None:
+        with mock.patch.dict(os.environ, {"MACP_LANGUAGE": runner_lang}):
+            own = f"auto_merge did NOT land: {stages.branch_not_on_origin_note()}; needs review"
+        with mock.patch.dict(os.environ, {"MACP_LANGUAGE": hq_lang}), \
+                mock.patch.object(stages, "branch_missing_on_origin") as probe:
+            row = self._dispatch_and_reply(summary=own)
+        probe.assert_not_called()
+        self.assertEqual(row.last_note, own)
+
+    def test_english_runner_note_is_not_doubled_by_a_korean_dispatcher(self):
+        self._not_doubled("en", "ko")
+
+    def test_korean_runner_note_is_not_doubled_by_an_english_dispatcher(self):
+        self._not_doubled("ko", "en")
+
+
+_HANGUL = re.compile(r"[\uac00-\ud7a3]")
+
+
+class RunnerNoteLanguageTest(unittest.TestCase):
+    """The runner's human notes resolve in the UI language when composed; the
+    machine-read parts (cause codes, `auto_merge did NOT land:`) never change."""
+
+    KO = {
+        "timeout": ("검사가 시간 상한 안에 끝나지 않음 — 검증 안 돼 머지 보류"
+                    "(러너 시간 부족, 코드 결함 아님)"),
+        "conflict": "PR 충돌 — 기본 브랜치와 겹쳐 머지 안 됨",
+        "red_check": "검사 실패 — 실패한 검사가 있어 머지 안 됨",
+        "perm": "권한 없음 — gh pr merge가 거부됨",
+        None: "원인 미상(충돌·검사 실패·권한 중 무엇인지 기록 없음)",
+    }
+
+    def test_korean_notes_are_the_old_text(self):
+        with mock.patch.dict(os.environ, {"MACP_LANGUAGE": "ko"}):
+            for cause, text in self.KO.items():
+                self.assertEqual(stages.merge_blocker_note(cause), text)
+            self.assertEqual(stages.merge_blocker_note("bogus"), self.KO[None])
+            self.assertEqual(stages.branch_not_on_origin_note(),
+                             "브랜치가 원격에 없음 — 러너 push 실패")
+
+    def test_english_notes_have_no_hangul_and_differ(self):
+        with mock.patch.dict(os.environ, {"MACP_LANGUAGE": "en"}):
+            notes = [stages.merge_blocker_note(c) for c in self.KO]
+            notes.append(stages.branch_not_on_origin_note())
+        for note in notes:
+            self.assertIsNone(_HANGUL.search(note), note)
+            self.assertNotIn("conflict/red check/perm", note)
+        self.assertEqual(len(set(notes)), len(notes), notes)
+
+    def test_names_branch_not_on_origin_sees_both_languages(self):
+        for lang in ("ko", "en"):
+            with mock.patch.dict(os.environ, {"MACP_LANGUAGE": lang}):
+                note = f"x · {stages.branch_not_on_origin_note()}(remote) · y"
+            for other in ("ko", "en"):
+                with mock.patch.dict(os.environ, {"MACP_LANGUAGE": other}):
+                    self.assertTrue(stages.names_branch_not_on_origin(note), (lang, other))
+        self.assertFalse(stages.names_branch_not_on_origin(GENERIC))
+        self.assertFalse(stages.names_branch_not_on_origin(""))
 
 
 if __name__ == "__main__":

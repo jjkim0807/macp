@@ -20,17 +20,17 @@ ANCHOR_RE = re.compile(r"`([\w./-]+\.py):([A-Za-z_][A-Za-z0-9_]*)`")
 STALE_LINE_ANCHOR_RE = re.compile(r"`[\w./-]+\.py:\d+`")
 
 # Only the "발신처 전수 표 — macp 코드" table is this repo's own catalog (module:function
-# anchors this test pins). The following "외부 리포" table and replay-log section cite
-# other repos' files/lines incidentally and are out of scope.
+# anchors this test pins). The section runs to the next `## ` heading, or to the end of
+# the file when it is the last one (it is since the other-repo table and the replay
+# log were removed).
 _SECTION_START = "## 발신처 전수 표 — macp 코드"
-_SECTION_END = "## 발신처 전수 표 — 외부 리포"
 
 
 def _macp_code_section() -> str:
     text = DOC.read_text(encoding="utf-8")
     start = text.index(_SECTION_START)
-    end = text.index(_SECTION_END)
-    return text[start:end]
+    end = text.find("\n## ", start + len(_SECTION_START))
+    return text[start:] if end == -1 else text[start:end]
 
 
 def _doc_anchors() -> list[tuple[str, str]]:

@@ -406,6 +406,5 @@ def test_scripts_declare_the_installed_branch_once():
         assert "ENGINE_PY=(/usr/bin/python3)" in text, name
         assert 'ENGINE_PY=("$MACP_PYTHON" -P)' in text, name
         assert '"${ENGINE_PY[@]}"' in text, name
-    for old, new in (("notify_send.sh", _SEND), ("notify_brief.sh", _NOTIFY)):
-        text = (_REAL_ENGINE / "scripts" / old).read_text(encoding="utf-8")
-        assert f'exec bash "$(dirname "$0")/{new}" "$@"' in text, old
+    # The old-name shim loop went with the shims on 2026-12-15 (#294); its rename
+    # left it comparing each script with itself.

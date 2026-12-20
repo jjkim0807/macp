@@ -418,22 +418,28 @@ dispatcher checks two things the runner's own note cannot show and puts them fir
 the ledger note (the reason on the dashboard and in `trace <slug>`):
 
 - origin has no branch for the run and no merged PR for it:
-  `브랜치가 원격에 없음 — 러너 push 실패(<agent>)` ("the branch is not on origin — the
-  runner did not push"). The runner writes the same words when its own check finds it.
-- the runner reported tools missing: `러너 환경: <agent>에 <tools> 없음 — …`
-  ("runner environment: <agent> lacks <tools>"). A test failure there may be the host's,
-  not the change's. Re-run the checks on the dispatching host before deciding.
+  `branch is not on origin — the runner's push failed(<agent>)`. The runner writes the
+  same words when its own check finds it.
+- the runner reported tools missing: `runner environment: <agent> lacks <tools> — …`.
+  A test failure there may be the host's, not the change's. Re-run the checks on the
+  dispatching host before deciding.
 
 Any runner (remote or local) names why an expected auto-merge did not land, one note per
 cause, after `auto_merge did NOT land:`:
 
 | cause | read from | note |
 | --- | --- | --- |
-| timeout | verify.md `overall_status: skip`, or `merge_blocker: timeout` | `검사가 시간 상한 안에 끝나지 않음 — …(러너 시간 부족, 코드 결함 아님)` ("checks did not finish in time — the runner ran short, not a code defect") |
-| conflict | `merge_blocker: conflict` | `PR 충돌 — …` ("the PR conflicts") |
-| red check | `merge_blocker: red_check`, or report.md `overall_status: ci_failed` | `검사 실패 — …` ("a check failed") |
-| permission | `merge_blocker: perm` | `권한 없음 — …` ("gh refused the merge") |
-| none of these | — | `원인 미상(…)` ("cause unknown") |
+| timeout | verify.md `overall_status: skip`, or `merge_blocker: timeout` | `checks did not finish within the time cap — … (the runner ran short of time, not a code defect)` |
+| conflict | `merge_blocker: conflict` | `PR conflict — …` |
+| red check | `merge_blocker: red_check`, or report.md `overall_status: ci_failed` | `check failed — …` |
+| permission | `merge_blocker: perm` | `no permission — gh pr merge was refused` |
+| none of these | — | `cause unknown (…)` |
+
+These notes, like the rest of the engine's human-facing text, follow the UI language
+(`language` in `.macp/config.toml` or `MACP_LANGUAGE`; the quotes above are `en`). The
+cause codes and the `auto_merge did NOT land:` prefix never change. A remote runner
+writes its note in its own host's language, and the dispatcher recognises the
+missing-branch note in either language, so it is never added twice.
 
 `merge_blocker:` is a frontmatter line the report stage writes beside `merged: no`
 (worker-report.md); the runner reads it from the last stage's artifact. A deliberate hold, a rebase conflict and a branch missing on origin keep
@@ -444,10 +450,10 @@ its PR and, with `auto_merge: true`, squash-merges it. The same happens for a va
 delegate run. If git refuses the push, the run parks with git's reason in its note.
 
 The runner also pushes an external delegate run that fails: a stage FAIL, a stage timeout
-or any other exception. It opens a PR whose body says the run failed (`런이 실패했다 —
-자동 머지하지 않음`), and it never merges that PR, even with `auto_merge: true`. Without
-this push, the commits stay on the runner's disk only, and a retry on HQ or on another
-runner cannot see them. A retry of the same task continues that branch. Its push
+or any other exception. It opens a PR whose body says the run failed (`This run failed —
+not auto-merged.`), and it never merges that PR, even with `auto_merge: true`. Without
+this push, the commits stay on the runner's disk only, and a retry on the dispatching
+host or on another runner cannot see them. A retry of the same task continues that branch. Its push
 fast-forwards and reuses the open PR. A branch that git will not fast-forward is left as
 it is and the refusal is logged. The runner never force-pushes. A run with no commits
 pushes nothing. A cancelled or superseded run pushes nothing, the same as a vault
