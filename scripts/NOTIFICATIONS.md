@@ -19,8 +19,8 @@ goes through `scripts/notify_brief.sh`. A channel is considered **configured**
 when the vault holds:
 
 - `<vault>/.secrets/notify-slack.json` (600, gitignored) — either shape:
-  - `{"webhooks": {"default": "<url>", "kis": "<url>", "digest": "<url>"}}` (incoming webhooks), or
-  - `{"bot_token": "xoxb-…", "channels": {"default": "<id>", "kis": "<id>"}}` (bot; wins when both are present).
+  - `{"webhooks": {"default": "<url>", "alerts": "<url>", "digest": "<url>"}}` (incoming webhooks), or
+  - `{"bot_token": "xoxb-…", "channels": {"default": "<id>", "alerts": "<id>"}}` (bot; wins when both are present).
 
 Without that file `notify_send` is a silent no-op after printing exactly
 **one** `notifications disabled: …` line to stderr per process, and
@@ -54,8 +54,8 @@ uses `default`.
 History: the KakaoTalk backend (memo API, token refresh, OAuth helper, refresh
 LaunchAgent) and `NOTIFY_BACKENDS` were deleted in 2026-12. Its entry-point names
 (`kakao_send.sh`, `notify_kakao.sh`, `kakao_format`, the `KAKAO_*` env and the
-`kakao_on_*` policy keys) stayed one release as shims while mailroom,
-ai-stock-trading and the vault `ops/` moved, and were removed on 2026-12-15.
+`kakao_on_*` policy keys) stayed one release as shims while dependent repos
+moved, and were removed on 2026-12-15.
 The old routing state files (`logs/kakao_digest.jsonl`, `kakao_dedup.json`,
 `kakao_route.log`) are no longer read or written; they can be deleted.
 
