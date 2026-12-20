@@ -26,8 +26,10 @@ import datetime as dt
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -1155,6 +1157,85 @@ class FindRewrittenFailSafeTest(VaultFixture):
         self.assertTrue(any("아직 아님" in line for line in logs))
         self.assertFalse(any("건너뜀" in line for line in logs), logs)
         self.assertEqual(self.ledger.load("lowturnover").state, AWAITING_HUMAN)
+
+
+_REPO = Path(__file__).resolve().parents[3]
+_HANGUL = re.compile("[가-힣]")
+
+
+class TestCliResumeRefusalLanguage(unittest.TestCase):
+    """`cli resume` refusals through the real command path, per UI language.
+
+    Runs `python -m todo_system.cli resume …` in a subprocess with a clean HOME
+    against a copy of `vault-template` and no MACP_*/USAGE_GUARD_* variables.
+    With no language configured (en) the output has no Hangul; with
+    MACP_LANGUAGE=ko it is the pre-i18n text, byte for byte (resume.py at 2faa4f7).
+    """
+
+    # (argv after `resume`, ko line the CLI printed before i18n; {v} = vault root)
+    CASES = {
+        "no_task": (["nope", "--after-commit", "abc"],
+                    "resume 예약 거부: 태스크 파일이 없습니다: {v}/Todo/items/nope.md"
+                    " — slug 오타인지 확인하세요"),
+        "no_assignment": (["smoke-one"],
+                          "resume 예약 거부: assignment가 없습니다: "
+                          "{v}/Worker/assignments/smoke-one.json — 아직 디스패치되지 않은 "
+                          "태스크는 재개할 것이 없습니다(worker_mode를 auto로 두면 그냥 큐에 "
+                          "들어갑니다)"),
+        "empty_slug": ([""], "resume 예약 거부: slug가 비어 있습니다"),
+        "expire_hours": (["dispatched", "--expire-hours", "0"],
+                         "resume 예약 거부: --expire-hours는 0보다 커야 합니다: 0.0"),
+    }
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        tmp = Path(self._tmp.name)
+        self.vault = tmp / "vault"
+        shutil.copytree(_REPO / "vault-template", self.vault)
+        items = self.vault / "Todo" / "items"
+        items.mkdir(parents=True, exist_ok=True)
+        for slug in ("smoke-one", "dispatched"):
+            (items / f"{slug}.md").write_text("---\nstatus: open\n---\n# x\n", encoding="utf-8")
+        assignments = self.vault / "Worker" / "assignments"
+        assignments.mkdir(parents=True, exist_ok=True)
+        (assignments / "dispatched.json").write_text("{}\n", encoding="utf-8")
+        self.home = tmp / "home"
+        self.home.mkdir()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def run_cli(self, argv, language=None):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("MACP_", "USAGE_GUARD_"))}
+        env["HOME"] = str(self.home)
+        env["MACP_VAULT_ROOT"] = str(self.vault)
+        if language:
+            env["MACP_LANGUAGE"] = language
+        return subprocess.run(
+            [sys.executable, "-m", "todo_system.cli", "resume", *argv],
+            cwd=_REPO, env=env, capture_output=True, text=True, timeout=120)
+
+    def test_en_default_has_no_hangul(self):
+        for name, (argv, _ko) in self.CASES.items():
+            with self.subTest(name):
+                r = self.run_cli(argv)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertTrue(r.stdout.startswith("resume reservation refused: "), r.stdout)
+                self.assertIsNone(_HANGUL.search(r.stdout + r.stderr), r.stdout + r.stderr)
+
+    def test_ko_matches_the_pre_i18n_text(self):
+        for name, (argv, ko) in self.CASES.items():
+            with self.subTest(name):
+                r = self.run_cli(argv, language="ko")
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertEqual(r.stdout, ko.format(v=self.vault) + "\n")
+
+    def test_no_reservation_written_on_refusal(self):
+        for argv, _ko in self.CASES.values():
+            self.run_cli(argv)
+        rdir = resume.resume_dir(self.vault)
+        self.assertEqual(sorted(rdir.glob("*.json")) if rdir.is_dir() else [], [])
 
 
 if __name__ == "__main__":

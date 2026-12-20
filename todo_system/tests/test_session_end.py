@@ -1,4 +1,4 @@
-"""Tests for ``todo_system.session_end`` — the CLAUDE.md §10 one-shot checklist.
+"""Tests for ``todo_system.session_end`` — the one-shot session-end checklist.
 
 Convention mirrors ``test_session_log.py``: real throwaway git repos in
 ``tmp_path`` rather than mocks (the failure mode worth catching is "session-end
@@ -13,8 +13,13 @@ git repos with an explicit ``root`` argument, so they need no vault redirection.
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from todo_system import paths, session_end, session_log
 
@@ -429,3 +434,138 @@ def test_root_is_redirectable_via_macp_vault_root_env(monkeypatch, tmp_path):
     install = Path(session_end.__file__).resolve().parents[1]
     # Same expression session_end.py:43 evaluates — env wins over the anchor.
     assert paths.vault_root(start=install) == tmp_path
+
+
+# ---------------------------------------------------------------------------
+# UI language: the summary goes through i18n.t (en default, ko unchanged)
+# ---------------------------------------------------------------------------
+
+_HANGUL = re.compile("[가-힣]")
+_REPO = Path(__file__).resolve().parents[2]
+
+# Every summary line as session_end.py printed it before i18n (2faa4f7), byte for byte.
+_KO_BEFORE = {
+    "title": "=== 세션 마무리 (CLAUDE.md §10) ===",
+    "must_head": ("처리할 것 (반드시 커밋 — 안 하면 워커 worktree·원격에 안 보이고, "
+                  "원격이 같은 파일을 바꾸면 pull 보류·push 막힘):"),
+    "must_none": "처리할 것: 없음 (must_commit 잔여 없음).",
+    "sync_none": "동기화: origin/main 원격추적 ref 없음 — 상태 미확인.",
+    "daemons_unavailable": "데몬: launchctl 사용 불가 — 생존 확인 생략.",
+    "daemons_none": "데몬: secondbrain 항목 없음 — 로드되지 않음(주의).",
+    "hint": ("  ↳ '미실행'은 주기 작업(brief/health 등)이면 정상. "
+             "todo-sync·runner가 미실행이면 사람이 확인(재시작 금지 — auto-kickstart)."),
+}
+
+# Inputs that reach every branch of _format_summary between them.
+_BUCKETS = {"ignorable": ["Worker/a"], "ignored": ["Todo/todo.db"], "must_commit": ["Notes/n.md"]}
+_EMPTY = {"ignorable": [], "ignored": [], "must_commit": []}
+_DAEMONS = {"com.x.secondbrain.todo-sync": 123, "com.x.secondbrain.brief": None}
+
+
+def _all_branches() -> list[str]:
+    out = session_end._format_summary(_BUCKETS, ["Memory/sessions/j.md"], (1, 2), _DAEMONS, True)
+    out += session_end._format_summary(_EMPTY, [], None, None, False)
+    out += session_end._format_summary(_EMPTY, [], None, {}, False)
+    return out
+
+
+def test_format_summary_en_has_no_hangul_or_vault_section(monkeypatch):
+    monkeypatch.delenv("MACP_LANGUAGE", raising=False)
+    monkeypatch.setenv("MACP_VAULT_ROOT", str(_REPO / "vault-template"))
+    lines = _all_branches()
+    text = "\n".join(lines)
+    assert _HANGUL.search(text) is None, text
+    assert "§10" not in text and "CLAUDE.md" not in text
+    assert lines[0] == "=== session end === [dry-run]"
+    assert lines[1] == "ignored 2 / committed 1 / to handle 1"
+    assert "  - Notes/n.md" in lines
+    assert "sync: behind 1 / ahead 2" in text
+    assert "com.x.secondbrain.brief=not running" in text
+    assert "com.x.secondbrain.todo-sync=PID 123" in text
+
+
+def test_format_summary_ko_is_the_pre_i18n_text(monkeypatch):
+    monkeypatch.setenv("MACP_LANGUAGE", "ko")
+    assert _all_branches() == [
+        _KO_BEFORE["title"] + " [dry-run]",
+        "무시 2 / 커밋 1 / 처리할 것 1",
+        "커밋됨(저널): Memory/sessions/j.md",
+        _KO_BEFORE["must_head"],
+        "  - Notes/n.md",
+        "동기화: behind 1 / ahead 2 — ahead>0은 정상(todo-sync 데몬이 push). 수동 push 불필요.",
+        "데몬: com.x.secondbrain.brief=미실행 · com.x.secondbrain.todo-sync=PID 123",
+        _KO_BEFORE["hint"],
+        _KO_BEFORE["title"],
+        "무시 0 / 커밋 0 / 처리할 것 0",
+        _KO_BEFORE["must_none"],
+        _KO_BEFORE["sync_none"],
+        _KO_BEFORE["daemons_unavailable"],
+        _KO_BEFORE["title"],
+        "무시 0 / 커밋 0 / 처리할 것 0",
+        _KO_BEFORE["must_none"],
+        _KO_BEFORE["sync_none"],
+        _KO_BEFORE["daemons_none"],
+    ]
+
+
+def _run_session_end_cli(vault: Path, home: Path, language: str | None):
+    """`python -m todo_system.cli session-end … --dry-run` as a user would run it:
+    clean HOME, no MACP_*/USAGE_GUARD_* variables, the vault given by MACP_VAULT_ROOT."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MACP_", "USAGE_GUARD_"))}
+    env["HOME"] = str(home)
+    env["MACP_VAULT_ROOT"] = str(vault)
+    if language:
+        env["MACP_LANGUAGE"] = language
+    return subprocess.run(
+        [sys.executable, "-m", "todo_system.cli", "session-end",
+         "--project", "x", "--note", "y", "--dry-run"],
+        cwd=_REPO, env=env, capture_output=True, text=True, timeout=120,
+    )
+
+
+@pytest.fixture()
+def template_vault(tmp_path):
+    vault = tmp_path / "vault"
+    shutil.copytree(_REPO / "vault-template", vault)
+    home = tmp_path / "home"
+    home.mkdir()
+    return vault, home
+
+
+@pytest.mark.parametrize("git_repo", [False, True], ids=["plain-dir", "git-with-untracked"])
+def test_cli_session_end_dry_run_language(template_vault, git_repo):
+    vault, home = template_vault
+    if git_repo:
+        # A fresh `git init` leaves the template untracked → must_commit → exit 1.
+        subprocess.run(["git", "init", "-q", str(vault)], check=True)
+    expected_rc = 1 if git_repo else 0
+
+    en = _run_session_end_cli(vault, home, None)
+    assert en.returncode == expected_rc, en.stdout + en.stderr
+    assert _HANGUL.search(en.stdout + en.stderr) is None, en.stdout
+    assert "§10" not in en.stdout
+    assert en.stdout.startswith("=== session end === [dry-run]\n")
+    assert ("to handle (commit these" in en.stdout) is git_repo
+
+    ko = _run_session_end_cli(vault, home, "ko")
+    assert ko.returncode == expected_rc, ko.stdout + ko.stderr
+    lines = ko.stdout.splitlines()
+    assert lines[0] == _KO_BEFORE["title"] + " [dry-run]"
+    assert re.fullmatch(r"무시 \d+ / 커밋 0 / 처리할 것 \d+", lines[1])
+    if git_repo:
+        assert lines[2] == _KO_BEFORE["must_head"]
+    else:
+        assert lines[1:3] == ["무시 0 / 커밋 0 / 처리할 것 0", _KO_BEFORE["must_none"]]
+    assert _KO_BEFORE["sync_none"] in lines
+    # The daemon line depends on the host's service manager; it is one of the ko forms.
+    assert lines[-1].startswith(("데몬: ", "  ↳ '미실행'")), lines[-1]
+
+
+def test_cli_help_for_session_end_names_no_vault_section():
+    from todo_system import cli
+
+    top = cli.build_parser().format_help()  # what `cli --help` / `macp --help` print
+    assert "session-end" in top and "journal" in top
+    assert "§10" not in top
+    assert "§10" not in (session_end.__doc__ or "")
+    assert "§10" not in session_end.build_parser().description
