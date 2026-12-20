@@ -1430,8 +1430,15 @@ def cmd_resume(args: argparse.Namespace) -> int:
     return 0
 
 
+NEW_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
 def cmd_new(args: argparse.Namespace) -> int:
     """Scaffold a task file from a template so the worker fields start valid."""
+    if not NEW_SLUG_RE.fullmatch(args.slug) or ".." in args.slug:
+        print(f"invalid slug {args.slug!r}: use letters, digits and '-' only, "
+              "starting with a letter or digit, no '/', '..' or spaces (e.g. my-task)")
+        return 1
     template = TODO_DIR / "templates" / f"{args.template}-task-template.md"
     if not template.exists():
         available = sorted(p.stem.replace("-task-template", "") for p in (TODO_DIR / "templates").glob("*-task-template.md"))
