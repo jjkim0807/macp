@@ -49,8 +49,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
-from todo_system import cli, paths
+from todo_system import cli, paths, task_validate
+from todo_system.orchestrator import repos
+from todo_system.orchestrator import tasks as orch_tasks
 
 PAST = "2000-01-01"
 FUTURE = "2999-12-31"
@@ -337,6 +340,189 @@ def test_set_not_before_time_is_quoted_and_round_trips(
     rc, _ = _run(vault.db, capsys, "set", "write-cmd-set", "--not-before", "2026-10-13")
     assert rc == 0
     assert "\nnot_before: 2026-10-13\n" in path.read_text(encoding="utf-8")
+
+
+def _set_target(vault, slug: str = "write-cmd-set", **fm: str) -> Path:
+    base = {"tags": "[todo]", "status": "open", "worker_mode": "manual",
+            "outcome": "old outcome", "next_action": "old next", "if_then": '"old if"'}
+    _write_md(vault.items, slug, title="Set target", **{**base, **fm})
+    _seed(vault.db, {"slug": slug, "title": "Set target"})
+    return vault.items / f"{slug}.md"
+
+
+def _strict_fm(path: Path) -> dict:
+    """The frontmatter as the engine's strict readers see it: `yaml.safe_load`
+    directly, and `repos.frontmatter_with_error` (the dispatcher's gate) with
+    no error. Both must agree."""
+    text = path.read_text(encoding="utf-8")
+    block = text.split("\n---\n", 1)[0].removeprefix("---\n")
+    loaded = yaml.safe_load(block)
+    fm, err = repos.frontmatter_with_error(path)
+    assert err is None, err
+    assert fm == loaded
+    return loaded
+
+
+FREE_TEXT_VALUES = [
+    "Ship it: README has # section",
+    'When CI says "ok", merge',
+    "- run tests",
+    "README #2 # not a comment",
+    "한글: 콜론과 \"따옴표\" # 해시",
+    "back\\slash and 'single' quotes",
+]
+
+
+@pytest.mark.parametrize("flag,key", [("--outcome", "outcome"),
+                                      ("--next-action", "next_action"),
+                                      ("--if-then", "if_then")])
+@pytest.mark.parametrize("value", FREE_TEXT_VALUES)
+def test_set_free_text_round_trips_through_yaml(
+    vault, capsys: pytest.CaptureFixture[str], flag: str, key: str, value: str
+) -> None:
+    path = _set_target(vault)
+
+    rc, out = _run(vault.db, capsys, "set", "write-cmd-set", flag, value)
+
+    assert rc == 0, out
+    assert _strict_fm(path)[key] == value
+    # The CLI's own reader (todo.db, NOW/FOCUS) gets the same string back.
+    assert getattr(cli.parse_task_file(path), key) == value
+    issues = [i.message for i in task_validate.validate_file(path)]
+    assert not [m for m in issues if "YAML parse error" in m], issues
+
+
+def test_set_estimates_and_review_cycle_stay_yaml(
+    vault, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _set_target(vault)
+
+    rc, _ = _run(vault.db, capsys, "set", "write-cmd-set", "--estimate-p50", "30m",
+                 "--estimate-p90", "1h: maybe", "--review-cycle", "-")
+
+    assert rc == 0
+    content = path.read_text(encoding="utf-8")
+    assert "\nestimate_p50: 30m\n" in content  # a plain token stays bare
+    fm = _strict_fm(path)
+    assert (fm["estimate_p50"], fm["estimate_p90"], fm["review_cycle"]) == ("30m", "1h: maybe", "-")
+
+
+def test_set_already_quoted_value_does_not_double_quote(
+    vault, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _set_target(vault)
+
+    # The existing value is quoted; setting it again replaces, never nests.
+    for _ in range(2):
+        rc, _ = _run(vault.db, capsys, "set", "write-cmd-set", "--if-then", "new if")
+        assert rc == 0
+    # A caller that quotes the value itself gets one layer, not two.
+    rc, _ = _run(vault.db, capsys, "set", "write-cmd-set", "--outcome", '"quoted: outcome"')
+    assert rc == 0
+
+    content = path.read_text(encoding="utf-8")
+    assert '\nif_then: "new if"\n' in content
+    assert '\noutcome: "quoted: outcome"\n' in content
+    assert content.count("\nif_then:") == 1
+    fm = _strict_fm(path)
+    assert (fm["if_then"], fm["outcome"]) == ("new if", "quoted: outcome")
+
+
+def test_set_free_text_task_stays_dispatchable(
+    vault, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The real consumer: load_dispatchable skips a task whose frontmatter
+    # yaml.safe_load rejects (orchestrator/tasks.py strict-YAML gate).
+    path = _set_target(vault, slug="write-cmd-auto", worker_mode="auto")
+    rc, _ = _run(vault.db, capsys, "set", "write-cmd-auto", "--outcome",
+                 "Ship it: README has # section", "--next-action", "- run tests")
+    assert rc == 0
+    con = cli.db_connect(vault.db)
+    cli.refresh_single_task(con, path)
+    con.commit()
+    con.close()
+    # todo.db stores the vault-relative path. Scoped: the fixture's teardown
+    # resolves the (possibly relative) live vault path against the old cwd.
+    with monkeypatch.context() as m:
+        m.chdir(vault.root)
+        got = orch_tasks.load_dispatchable(vault.db)
+
+    assert [t.slug for t in got] == ["write-cmd-auto"]
+    assert "frontmatter YAML error" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag", ["--due", "--not-before"])
+@pytest.mark.parametrize("value", ["tomorrow", "2026/12/31", "12-31"])
+def test_set_refuses_unreadable_date(
+    vault, capsys: pytest.CaptureFixture[str], flag: str, value: str
+) -> None:
+    path = _set_target(vault, due="2026-01-02")
+    before = path.read_text(encoding="utf-8")
+
+    rc, out = _run(vault.db, capsys, "set", "write-cmd-set", flag, value,
+                   "--outcome", "also requested")
+
+    assert rc != 0
+    assert len(out.strip().splitlines()) == 1
+    assert "unreadable date" in out and flag in out
+    assert path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("flag,key", [("--due", "due"), ("--not-before", "not_before")])
+def test_set_readable_dates_and_dash_still_write(
+    vault, capsys: pytest.CaptureFixture[str], flag: str, key: str
+) -> None:
+    path = _set_target(vault)
+
+    rc, _ = _run(vault.db, capsys, "set", "write-cmd-set", flag, "2026-12-31")
+    assert rc == 0
+    assert f"\n{key}: 2026-12-31\n" in path.read_text(encoding="utf-8")
+
+    rc, _ = _run(vault.db, capsys, "set", "write-cmd-set", flag, "2026-12-31 18:00")
+    assert rc == 0
+    assert _strict_fm(path)[key] == "2026-12-31 18:00"
+
+    # `-` = none. Bare `due: -` is a YAML error, so it is written quoted.
+    rc, _ = _run(vault.db, capsys, "set", "write-cmd-set", flag, "-")
+    assert rc == 0
+    assert f'\n{key}: "-"\n' in path.read_text(encoding="utf-8")
+    assert _strict_fm(path)[key] == "-"
+
+    rc, _ = _run(vault.db, capsys, "set", "write-cmd-set", f"--clear-{flag[2:]}")
+    assert rc == 0
+    assert key not in _strict_fm(path)
+
+
+def test_set_status_cancelled(vault, capsys: pytest.CaptureFixture[str]) -> None:
+    path = _set_target(vault)
+
+    rc, out = _run(vault.db, capsys, "set", "write-cmd-set", "--status", "cancelled")
+
+    assert rc == 0, out
+    assert "\nstatus: cancelled\n" in path.read_text(encoding="utf-8")
+    assert _strict_fm(path)["status"] == "cancelled"
+    # The side effects cmd_set runs after a write (todo.db refresh, NOW/FOCUS/
+    # Dashboard notes) take the closed status without error.
+    con = sqlite3.connect(str(vault.db))
+    try:
+        status = con.execute("SELECT status FROM tasks WHERE slug='write-cmd-set'").fetchone()[0]
+    finally:
+        con.close()
+    assert status == "cancelled"
+    assert vault.now.exists() and vault.dashboard.exists()
+    rc, out = _run(vault.db, capsys, "validate", "write-cmd-set")
+    assert rc == 0, out
+
+
+def test_set_status_choices_cover_documented_values() -> None:
+    doc = (Path(cli.__file__).resolve().parents[1] / "docs" / "tasks.md").read_text(encoding="utf-8")
+    row = re.search(r"^\| `status` \| (.+) \|$", doc, re.M)
+    assert row, "docs/tasks.md status row moved"
+    documented = re.findall(r"`([a-z]+)`", row.group(1))
+    assert "cancelled" in documented
+    for status in documented:  # argparse exits (SystemExit) on an unknown choice
+        args = cli.build_parser().parse_args(["set", "some-slug", "--status", status])
+        assert args.status == status
 
 
 # ---------------------------------------------------------------- focus

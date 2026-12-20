@@ -236,11 +236,74 @@ def parse_frontmatter(content: str) -> tuple[dict[str, str | list[str]], str]:
             result[key] = inline
             idx += 1
             continue
-        value = value.strip().strip('"').strip("'")
-        result[key] = value
+        result[key] = _decode_quoted_scalar(value.strip())
         idx += 1
 
     return result, body
+
+
+# Characters a YAML reader refuses or folds inside a double-quoted scalar even
+# though `json.dumps(..., ensure_ascii=False)` leaves them raw: C1 controls and
+# DEL (non-printable to YAML), NEL/LS/PS (YAML line breaks), and the BOM.
+_YAML_RAW_UNSAFE_RE = re.compile("[\x7f-\x9f\u2028\u2029\ufeff]")
+
+# A bare scalar `cli set` may write unquoted: starts with a letter or digit and
+# holds only [A-Za-z0-9._-] — `30m`, `weekly`, `2026-12-31`. Anything else
+# (`-`, a space, a colon, `#`, a quote) is JSON-quoted.
+_PLAIN_SCALAR_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Plain words a YAML 1.1 reader turns into a bool/null instead of a string.
+_YAML_SPECIAL_WORDS = frozenset(
+    {"true", "false", "yes", "no", "on", "off", "y", "n", "null"})
+
+
+def _unwrap_quoted(value: str) -> str:
+    """`value` without one layer of YAML quotes, if it is a whole quoted
+    scalar (`"a \\"b\\""`, `'it''s'`); otherwise `value` unchanged. Lets a
+    caller pass an already-quoted value without the quotes doubling up."""
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        try:
+            decoded = json.loads(value)
+        except ValueError:
+            return value
+        return decoded if isinstance(decoded, str) else value
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        inner = value[1:-1]
+        if "'" not in inner.replace("''", ""):
+            return inner.replace("''", "'")
+    return value
+
+
+def yaml_quote(value: str) -> str:
+    """`value` as a one-line double-quoted scalar that `yaml.safe_load` reads
+    back as exactly `value`. JSON string syntax is valid YAML double-quoted
+    syntax, so `json.dumps` does the escaping (quotes, backslashes, newlines);
+    the few characters YAML rejects raw are escaped as `\\uXXXX` on top."""
+    quoted = json.dumps(_unwrap_quoted(value), ensure_ascii=False)
+    return _YAML_RAW_UNSAFE_RE.sub(lambda m: f"\\u{ord(m.group()):04x}", quoted)
+
+
+def yaml_scalar(value: str) -> str:
+    """`value` bare when a YAML reader keeps it the same string (`30m`,
+    `weekly`, `2026-12-31`), else `yaml_quote(value)`."""
+    value = _unwrap_quoted(value)
+    if _PLAIN_SCALAR_RE.fullmatch(value) and value.lower() not in _YAML_SPECIAL_WORDS:
+        return value
+    return yaml_quote(value)
+
+
+def _decode_quoted_scalar(value: str) -> str:
+    """A frontmatter value with its quotes removed. A double-quoted value is
+    decoded as JSON first, so the escapes `yaml_quote` writes (`\\"`, `\\n`)
+    read back as the characters they stand for; anything JSON cannot decode
+    keeps the old strip-the-quotes reading."""
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        try:
+            decoded = json.loads(value)
+        except ValueError:
+            decoded = None
+        if isinstance(decoded, str):
+            return decoded
+    return value.strip('"').strip("'")
 
 
 def update_frontmatter_value(content: str, key: str, value: str) -> str:
@@ -910,7 +973,23 @@ def cmd_reopen(args: argparse.Namespace) -> int:
     return 0
 
 
+def _unreadable_date(value: str) -> bool:
+    """True when `value` is a date `not_before.parse_not_before` cannot read
+    (`tomorrow`, `2026/12/31`). The "no date" values (`-`, empty) are not."""
+    if _unwrap_quoted(value).strip() in ("", "-"):
+        return False
+    return _not_before.parse_not_before(value) is None
+
+
 def cmd_set(args: argparse.Namespace) -> int:
+    # Refuse an unreadable date before touching anything: written as-is, the
+    # engine reads it as "no gate"/"no due" and `validate` only warns later.
+    for flag, raw in (("--due", args.due), ("--not-before", args.not_before)):
+        if raw is not None and _unreadable_date(raw):
+            print(f"{flag} {raw!r}: unreadable date — use YYYY-MM-DD or "
+                  f"'YYYY-MM-DD HH:MM' (or '-' for none); nothing written")
+            return 2
+
     con = db_connect(Path(args.db))
     init_db(con)
 
@@ -924,29 +1003,31 @@ def cmd_set(args: argparse.Namespace) -> int:
     updates: list[tuple[str, str]] = []
     removals: list[str] = []
 
+    # Every value goes through yaml_scalar / yaml_quote so the line stays
+    # strict YAML: a frontmatter `yaml.safe_load` rejects is skipped by the
+    # dispatcher (orchestrator.tasks.load_dispatchable) without a word.
+    # Dates and short tokens stay bare when that is already safe
+    # (`2026-10-13`, `30m`); a time (`2026-10-12 17:00`) or `-` is quoted.
     if args.status:
         updates.append(("status", args.status))
     if args.due is not None:
-        updates.append(("due", args.due))
+        updates.append(("due", yaml_scalar(args.due)))
     if args.not_before is not None:
-        not_before = args.not_before
-        # Quote a time value (`2026-10-12 17:00`) like if_then so a YAML reader
-        # keeps it a string. Date-only values stay bare (unchanged bytes).
-        if ":" in not_before and not not_before.startswith(('"', "'")):
-            not_before = f'"{not_before}"'
-        updates.append(("not_before", not_before))
+        updates.append(("not_before", yaml_scalar(args.not_before)))
+    # Free-text fields are always quoted: `: `, `#`, a leading `- ` or a `"`
+    # in a sentence would otherwise break the line.
     if args.next_action is not None:
-        updates.append(("next_action", args.next_action))
+        updates.append(("next_action", yaml_quote(args.next_action)))
     if args.outcome is not None:
-        updates.append(("outcome", args.outcome))
+        updates.append(("outcome", yaml_quote(args.outcome)))
     if args.if_then is not None:
-        updates.append(("if_then", f'"{args.if_then}"'))
+        updates.append(("if_then", yaml_quote(args.if_then)))
     if args.estimate_p50 is not None:
-        updates.append(("estimate_p50", args.estimate_p50))
+        updates.append(("estimate_p50", yaml_scalar(args.estimate_p50)))
     if args.estimate_p90 is not None:
-        updates.append(("estimate_p90", args.estimate_p90))
+        updates.append(("estimate_p90", yaml_scalar(args.estimate_p90)))
     if args.review_cycle is not None:
-        updates.append(("review_cycle", args.review_cycle))
+        updates.append(("review_cycle", yaml_scalar(args.review_cycle)))
 
     if args.clear_due:
         removals.append("due")
@@ -2001,8 +2082,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_set = sub.add_parser("set", help="Set task frontmatter fields by slug")
     p_set.add_argument("slug", help="Task slug (filename without .md)")
-    p_set.add_argument("--status", choices=["open", "done", "waiting", "blocked"])
-    p_set.add_argument("--due", help="YYYY-MM-DD")
+    # `cancelled` closes a task without marking it done (docs/tasks.md lists
+    # open · done · cancelled); waiting/blocked park it.
+    p_set.add_argument("--status", choices=["open", "done", "cancelled", "waiting", "blocked"])
+    p_set.add_argument("--due", help="YYYY-MM-DD | 'YYYY-MM-DD HH:MM' | - (no due)")
     p_set.add_argument("--not-before",
                        help="YYYY-MM-DD | 'YYYY-MM-DD HH:MM' | YYYY-MM-DDTHH:MM[:SS] "
                             "(host-local; task is not actionable before this moment)")
