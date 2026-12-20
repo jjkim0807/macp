@@ -193,3 +193,38 @@ def test_cli_validate_reports_status_typo_and_bad_dates(tmp_path):
     assert "[warn] c-bad-dates: not_before — unreadable value '2026/12/20'" in out
     assert "[warn] c-bad-dates: due — unreadable value 'next friday'" in out
     assert "c-closed" not in out
+
+
+# -- not_before whose time tail is dropped (read as 00:00 that day) -----------
+
+@pytest.mark.parametrize("value", [
+    "2026-12-20 24:00",
+    "2026-12-20 9am",
+    "2026-12-20 18:00 KST",
+    "2026-12-20 1800",
+])
+def test_not_before_dropped_time_tail_warns(value):
+    issues = _issues({"not_before": value}, "not_before")
+    assert len(issues) == 1
+    msg = issues[0].message
+    assert "00:00" in msg and "YYYY-MM-DD HH:MM" in msg
+    assert not any("\uac00" <= ch <= "\ud7a3" for ch in msg)
+
+
+@pytest.mark.parametrize("value", [
+    "2026-10-12 (after exam)",
+    "2026-12-20",
+    "2026-12-20 18:00",
+    "2026-12-20T18:00:00+09:00",
+    "2026-12-20T09:00:00Z",
+    dt.date(2026, 12, 20),
+    "-",
+])
+def test_not_before_without_dropped_time_is_quiet(value):
+    assert _issues({"not_before": value}, "not_before") == []
+
+
+def test_unreadable_not_before_still_gets_the_original_warning_only():
+    issues = _issues({"not_before": "tomorrow"}, "not_before")
+    assert len(issues) == 1
+    assert "no deferral" in issues[0].message

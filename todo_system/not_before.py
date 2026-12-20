@@ -18,6 +18,7 @@ engine import it).
 from __future__ import annotations
 
 import datetime as dt
+import re
 
 _ABSENT = ("", "-")
 _FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d")
@@ -64,6 +65,42 @@ def parse_not_before(v: object) -> dt.datetime | None:
         return dt.datetime.combine(dt.date.fromisoformat(s[:10]), dt.time.min)
     except ValueError:
         return None
+
+
+_TIMEISH = re.compile(r"\d|(?<![a-z])(?:am|pm)(?![a-z])", re.IGNORECASE)
+
+
+def dropped_time_tail(v: object) -> str | None:
+    """The tail `parse_not_before` threw away when it fell back to the date
+    prefix and that tail looks like a time (a digit, `am`/`pm`); else None.
+
+    Such a value (`2026-12-20 18:00 KST`) is read as 00:00 that day, so the gate
+    opens up to a day early. A plain memo tail (`(after exam)`) gives None.
+    Diagnostic only: `parse_not_before` is unchanged.
+    """
+    if v is None or isinstance(v, dt.date):
+        return None
+    s = str(v).strip().strip("\"'").strip()
+    if s in _ABSENT:
+        return None
+    try:
+        if dt.datetime.fromisoformat(s).tzinfo is not None:
+            return None
+    except ValueError:
+        pass
+    s = s.replace("T", " ", 1)
+    for fmt in _FORMATS:
+        try:
+            dt.datetime.strptime(s, fmt)
+            return None
+        except ValueError:
+            continue
+    try:
+        dt.date.fromisoformat(s[:10])
+    except ValueError:
+        return None
+    tail = s[10:]
+    return tail if _TIMEISH.search(tail) else None
 
 
 def is_deferred(v: object, now: dt.datetime | dt.date | None = None) -> bool:

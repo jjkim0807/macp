@@ -35,7 +35,7 @@ from . import i18n as _i18n
 from . import paths as _paths
 from . import recur as _recur
 from . import worker as _worker
-from .not_before import parse_not_before
+from .not_before import dropped_time_tail, parse_not_before
 from .orchestrator.statuses import KNOWN_STATUSES
 from .ownership import HUMAN_OVERRIDE_WORKER_MODES
 
@@ -384,6 +384,17 @@ def _check_status_and_dates(fm: dict, contaminated: set[str]) -> list[Issue]:
                 f"unreadable value {not_before!r}; the engine reads it as no deferral, "
                 "so the task can run right away. Use `YYYY-MM-DD`, "
                 "`YYYY-MM-DD HH:MM` or an ISO 8601 timestamp, or `-` for none.",
+            )
+        )
+
+    elif not_before is not None and dropped_time_tail(not_before) is not None:
+        issues.append(
+            Issue(
+                WARN,
+                "not_before",
+                f"time part of {not_before!r} is not readable; the engine reads it as "
+                "00:00 that day, so the task can run up to a day early. "
+                "Use `YYYY-MM-DD HH:MM`.",
             )
         )
 
