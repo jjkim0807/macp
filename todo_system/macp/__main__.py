@@ -31,6 +31,7 @@ import os
 import sys
 from pathlib import Path
 
+from .. import i18n
 from . import accounts as ACC
 from . import config as C
 
@@ -451,7 +452,7 @@ def _cmd_memory(a) -> int:
     from . import memory as MEM
     root = C.find_project_root()
     if not root:
-        print("error: not inside a .macp-managed project (run: macp init)")
+        print(i18n.t("lite.memory.no_project"))
         return 2
     if a.action == "list":
         files = MEM.discover_context(root)["memory_files"]
@@ -527,7 +528,7 @@ def _cmd_impact(a) -> int:
 def _cmd_link(a) -> int:
     root = C.find_project_root()
     if not root:
-        print("error: not inside a .macp-managed project (run: macp init)")
+        print(i18n.t("lite.memory.no_project"))
         return 2
     cfg = C.load_project(root)
     added = [u for u in a.upstream if u not in cfg.depends_on]
