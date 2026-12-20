@@ -1,8 +1,7 @@
-"""One-shot session-end checklist for second-brain (CLAUDE.md §10).
+"""One-shot session-end checklist for a macp vault: classify → journal → sync report.
 
-``session-end`` runs the manual "세션 마무리" ("wrap up the session") / "macp 동기화"
-("sync macp") checklist in a single command, so the steps in CLAUDE.md §10.1–§10.3
-don't have to be re-discovered each time:
+``session-end`` runs the manual "wrap up the session" / "sync the vault" steps in
+a single command, so they don't have to be re-discovered each time:
 
   1. **Classify** ``git status`` into ``ignorable`` / ``must_commit`` / ``ignored``
      — but decide ``Memory/index.md`` by its *actual diff*, not by path: a churn
@@ -12,7 +11,7 @@ don't have to be re-discovered each time:
      (journal only — content files are never auto-committed here; the human commits
      those with a real message).
   3. **Report** sync state (``git rev-list --left-right --count origin/main...HEAD``)
-     and the secondbrain launchd daemons' PIDs. Report only: never ``push`` (ahead>0
+     and the secondbrain daemons' PIDs (launchd or systemd --user). Report only: never ``push`` (ahead>0
      is normal — the todo-sync daemon pushes ``chore: sync vault state``), never
      restart a daemon (they auto-kickstart within ~5 min); a dead daemon is warned.
 
@@ -21,7 +20,9 @@ uncommitted after the journal is recorded — those stay invisible to worker
 worktrees and the remote, and a remote change to the same file holds the pull
 and blocks the push. ``--dry-run`` classifies and reports without recording or committing.
 
-CLAUDE.md §10 is the authoritative spec; if this module and §10 disagree, §10 wins.
+The summary text comes from ``i18n.t`` (``session_end.*`` keys), so it follows the
+UI language. A vault's own session-end guide may quote the ko lines, so keep
+their wording when editing them.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ import argparse
 import subprocess
 from pathlib import Path
 
-from . import paths
+from . import i18n, paths
 from . import session_log
 from todo_system import daemonctl
 
@@ -45,7 +46,7 @@ ROOT = paths.vault_root(start=paths.vault_search_start())
 
 _INDEX_PATH = "Memory/index.md"
 # git status paths under these prefixes are runner/orchestrator runtime churn
-# (§10.1: "?? Worker/** → ignore"). Kept as a tuple for str.startswith().
+# ("?? Worker/** → ignore"). Kept as a tuple for str.startswith().
 _IGNORABLE_PREFIXES = ("Worker/",)
 _DAEMON_MATCH = "secondbrain"
 # daemonctl.UNITS labels all start with the org prefix (e.g. "com.macp.secondbrain.
@@ -124,7 +125,7 @@ def _porcelain_lines(root: Path) -> list[str]:
 
 
 def classify_status(root: Path) -> dict[str, list[str]]:
-    """Bucket ``git status --porcelain --ignored`` per CLAUDE.md §10.1.
+    """Bucket ``git status --porcelain --ignored`` into the session-end buckets.
 
     - ``!!`` (git-ignored, e.g. ``Todo/todo.db``, ``Todo/Todo.md``) → ``ignored``
       (no commit needed). ``Todo/items/**`` is git-tracked, so it falls under
@@ -249,57 +250,53 @@ def _format_summary(
     daemons: dict[str, int | None] | None,
     dry_run: bool,
 ) -> list[str]:
-    """Render the "무시 N / 커밋 N / 처리할 것 N" (ignored N / committed N / to-handle N)
-    summary as a list of lines.
+    """Render the "ignored N / committed N / to handle N" summary as a list of
+    lines, in the UI language (``session_end.*`` i18n keys).
 
-    - 무시 (ignored) = ignorable + ignored (noise the human need not touch).
-    - 커밋 (committed) = files this command committed for you (the journal).
-    - 처리할 것 (to-handle) = must_commit files that remain — the human's
+    - ignored = ignorable + ignored (noise the human need not touch).
+    - committed = files this command committed for you (the journal).
+    - to handle = must_commit files that remain — the human's
       responsibility, and what drives the exit code.
     """
     must = buckets["must_commit"]
     n_ignore = len(buckets["ignorable"]) + len(buckets["ignored"])
     lines = [
-        "=== 세션 마무리 (CLAUDE.md §10) ===" + (" [dry-run]" if dry_run else ""),
-        f"무시 {n_ignore} / 커밋 {len(committed)} / 처리할 것 {len(must)}",
+        i18n.t("session_end.title") + (" [dry-run]" if dry_run else ""),
+        i18n.t("session_end.counts", ignored=n_ignore, committed=len(committed),
+               must=len(must)),
     ]
     if committed:
-        lines.append(f"커밋됨(저널): {', '.join(committed)}")
+        lines.append(i18n.t("session_end.committed", files=", ".join(committed)))
     if must:
-        lines.append("처리할 것 (반드시 커밋 — 안 하면 워커 worktree·원격에 안 보이고, 원격이 같은 파일을 바꾸면 pull 보류·push 막힘):")
+        lines.append(i18n.t("session_end.must_head"))
         lines += [f"  - {p}" for p in must]
     else:
-        lines.append("처리할 것: 없음 (must_commit 잔여 없음).")
+        lines.append(i18n.t("session_end.must_none"))
 
     if sync is None:
-        lines.append("동기화: origin/main 원격추적 ref 없음 — 상태 미확인.")
+        lines.append(i18n.t("session_end.sync_none"))
     else:
         behind, ahead = sync
-        lines.append(
-            f"동기화: behind {behind} / ahead {ahead} "
-            "— ahead>0은 정상(todo-sync 데몬이 push). 수동 push 불필요."
-        )
+        lines.append(i18n.t("session_end.sync", behind=behind, ahead=ahead))
 
     if daemons is None:
-        lines.append("데몬: launchctl 사용 불가 — 생존 확인 생략.")
+        lines.append(i18n.t("session_end.daemons_unavailable"))
     elif not daemons:
-        lines.append("데몬: secondbrain 항목 없음 — 로드되지 않음(주의).")
+        lines.append(i18n.t("session_end.daemons_none"))
     else:
-        # Report-only. A ``-`` PID (미실행, "not running") is normal for the
+        # Report-only. A ``-`` PID ("not running") is normal for the
         # *periodic* jobs (brief/health/…), which are loaded but idle between
         # scheduled runs, so we surface the raw PID column rather than crying
         # "dead" on every idle job — the human judges the persistent daemons
-        # (todo-sync·runner) per §10.3.
+        # (todo-sync·runner).
+        not_running = i18n.t("session_end.not_running")
         rendered = [
-            f"{label}={'PID ' + str(pid) if pid is not None else '미실행'}"
+            f"{label}={'PID ' + str(pid) if pid is not None else not_running}"
             for label, pid in sorted(daemons.items())
         ]
-        lines.append("데몬: " + " · ".join(rendered))
+        lines.append(i18n.t("session_end.daemons", daemons=" · ".join(rendered)))
         if any(pid is None for pid in daemons.values()):
-            lines.append(
-                "  ↳ '미실행'은 주기 작업(brief/health 등)이면 정상. "
-                "todo-sync·runner가 미실행이면 사람이 확인(재시작 금지 — auto-kickstart)."
-            )
+            lines.append(i18n.t("session_end.not_running_hint"))
     return lines
 
 
@@ -338,7 +335,8 @@ def cmd_session_end(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python3 -m todo_system.session_end",
-        description="Run the CLAUDE.md §10 session-end checklist (classify → journal → sync report).",
+        description=("Wrap up a work session: classify git status, record the session "
+                     "journal, and report sync and daemon state."),
     )
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser(

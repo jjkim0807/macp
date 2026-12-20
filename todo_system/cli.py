@@ -2159,7 +2159,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_session_end = sub.add_parser(
         "session-end",
-        help="Run the §10 session-end checklist (classify → journal → sync report)",
+        help=("Wrap up a work session: classify git status, record the session journal, "
+              "report sync and daemon state (exit 1 while uncommitted files remain)"),
     )
     p_session_end.add_argument("--project", required=True, help="Project slug for the session journal")
     p_session_end.add_argument("--note", help="Freeform note recorded on the journal checkpoint")
