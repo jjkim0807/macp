@@ -63,6 +63,7 @@ if str(_INSTALL_DIR) not in _sys.path:
     _sys.path.insert(0, str(_INSTALL_DIR))
 from todo_system import paths  # noqa: E402
 from todo_system import sms  # noqa: E402
+from todo_system.sqlite_ro import ro_uri  # noqa: E402
 from todo_system import applog  # noqa: E402
 from todo_system import i18n  # noqa: E402
 from todo_system import not_before as _nb  # noqa: E402 — alias: is_deferred is taken below
@@ -394,7 +395,7 @@ def _ro_conn(db_path: Path):
     if not db_path.exists():
         yield None
         return
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    con = sqlite3.connect(ro_uri(db_path), uri=True)
     try:
         yield con
     finally:
