@@ -622,9 +622,9 @@ def notify_send(message: str, link: str | None = None, *,
                  level: str | None = None, event_key: str | None = None) -> None:
     """Best-effort Slack notification. Never raises; failure is logged by the script.
 
-    Calls scripts/notify_send.sh (the old-name shim of notify_send.sh), which is
-    itself non-fatal. We
-    intentionally do not block the worker on notification failures. `link`, when
+    Calls scripts/notify_send.sh, which routes the noise tier and hands delivery
+    to scripts/slack_send.py (Slack is the only channel); the script is itself
+    non-fatal. We intentionally do not block the worker on notification failures. `link`, when
     given, is passed as the script's 2nd arg (the "Open" button target), so detail
     can live at a URL instead of being crammed into — and cut from — the text.
 
