@@ -121,3 +121,37 @@ def test_help_with_vault_lists_readme_verbs_and_task_cli(capsys, monkeypatch, tm
     _assert_lists_readme_verbs(out)
     assert "usage: macp" in out          # the todo CLI's own help follows
     assert "complete" in out and "import-md" in out
+
+
+def test_unknown_command_lists_lite_verbs_before_argparse_error(capsys, monkeypatch):
+    monkeypatch.setenv("MACP_VAULT_ROOT", str(VAULT_TEMPLATE))
+    monkeypatch.setattr(sys, "argv", ["macp", "bogus"])
+    with pytest.raises(SystemExit) as exc:
+        _entry.main(["bogus"])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    for verb in _entry.LITE_VERBS:
+        assert f"  {verb} " in err
+    assert err.index("init") < err.index("invalid choice")
+
+
+def test_known_command_bad_option_has_no_lite_summary(capsys, monkeypatch):
+    monkeypatch.setenv("MACP_VAULT_ROOT", str(VAULT_TEMPLATE))
+    monkeypatch.setattr(sys, "argv", ["macp", "list", "--nope"])
+    with pytest.raises(SystemExit) as exc:
+        _entry.main(["list", "--nope"])
+    assert exc.value.code == 2
+    assert "  dashboard " not in capsys.readouterr().err
+
+
+def test_dashboard_help_usage_says_macp_dashboard(capsys, monkeypatch):
+    import importlib.util
+    monkeypatch.setenv("MACP_DASHBOARD_PROG", "macp dashboard")
+    monkeypatch.setattr(sys, "argv", ["macp_dashboard.py", "--help"])
+    spec = importlib.util.spec_from_file_location(
+        "macp_dashboard_t", Path(__file__).resolve().parents[2] / "scripts" / "macp_dashboard.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    with pytest.raises(SystemExit):
+        mod.main()
+    assert capsys.readouterr().out.startswith("usage: macp dashboard")

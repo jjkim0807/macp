@@ -107,6 +107,16 @@ def main(argv: list[str] | None = None) -> int:
         parser.prog = "macp"
         sys.stdout.write(f"\n{t('lite.help.task_cli')}\n\n{parser.format_help()}")
         return 0
+    if args and not args[0].startswith("-"):
+        import argparse
+        known: set[str] = set()
+        for action in cli.build_parser()._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                known.update(action.choices)
+        if args[0] not in known:
+            # Unknown command: argparse lists only the task CLI's commands, so
+            # show the lite verbs the README teaches first, then let it fail (rc 2).
+            sys.stderr.write(verb_summary() + "\n")
     return cli.main()
 
 
