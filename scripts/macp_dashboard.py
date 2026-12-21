@@ -4080,7 +4080,7 @@ def main() -> int:
     # Record auth failures to the service journal (audit trail for exposed fronts).
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(prog=os.environ.get("MACP_DASHBOARD_PROG") or None)
     ap.add_argument("--host", default="127.0.0.1",
                     help="bind address; anything but loopback needs MACP_DASHBOARD_TOKEN")
     ap.add_argument("--port", type=int, default=8787)

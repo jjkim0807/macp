@@ -1939,6 +1939,7 @@ def cmd_status(argv: list[str]) -> int:
 def cmd_dashboard(argv: list[str]) -> int:
     _require_vault()
     from . import engine_script
+    os.environ["MACP_DASHBOARD_PROG"] = "macp dashboard"   # usage line shows `macp dashboard`
     return engine_script.main(["macp_dashboard.py", *argv])
 
 
