@@ -318,7 +318,7 @@ def test_not_before_time_values_are_clean(tmp_path):
     for value in ("2026-10-12", '"2026-10-12 17:00"', "2026-10-12 17:00",
                   "2026-10-12T17:00", "2026-10-12T17:00:30"):
         path = tmp_path / "t.md"
-        path.write_text(f"---\nstatus: open\nnot_before: {value}\n---\n# t\n",
+        path.write_text(f"---\nstatus: open\nnot_before: {value}\n---\n# t\n\n## At a glance\n\n- why\n",
                         encoding="utf-8")
         assert tv.validate_file(path) == [], value
 
