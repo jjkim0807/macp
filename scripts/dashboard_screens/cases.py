@@ -488,6 +488,48 @@ def _case_mobile(v: Vault) -> None:
            next_action="견적 세 곳을 받아 비교한다")
 
 
+def _case_detail(v: Vault) -> None:
+    """The detail screens (DETAIL_REFS): a card asking for reports to be read, a
+    decision, a finished worker task with its run, and a task without a summary."""
+    _case_usual(v)
+    notes = v.root / "Notes" / "weekly"
+    notes.mkdir(parents=True, exist_ok=True)
+    (notes / "cost.md").write_text(
+        "# 비용 점검 — 이번 주\n\n## 한눈에\n\n- **결과**: 이번 주에 24,000원을 썼습니다. "
+        "지난주보다 4분의 1쯤 줄었습니다.\n- **내가 할 일**: 없음\n\n## 출처별\n\n"
+        "| 출처 | 이번 주 | 지난주 | 까닭 |\n|---|---|---|---|\n"
+        "| 서버 | 18,000원 | 18,000원 | 늘 켜 둠 |\n| 그림 만들기 | **800원** | 8,300원 | 한 번에 끝난 일 |\n",
+        encoding="utf-8")
+    (notes / "security.md").write_text(
+        "# 보안 점검 — 이번 주\n\n## TL;DR\n\n- Critical 0 · High 0, `L22` 하나 신규\n",
+        encoding="utf-8")
+    v.task("weekly-read", "이번 주 점검 보고서 읽기", mode="manual", due=v.day(1),
+           next_action="아래 두 보고서의 요약을 읽는다")
+    item = v.root / "Todo" / "items" / "weekly-read.md"
+    head, _, _ = item.read_text(encoding="utf-8").partition("\n# ")
+    item.write_text(head + "\n# 이번 주 점검 보고서 읽기\n\n## 한눈에\n\n"
+                    "- 일요일에 돈 점검 두 건의 결과를 확인하는 할 일입니다.\n"
+                    "- 궁금한 것이 없으면 읽고 닫으면 됩니다.\n\n## 할 일\n\n- [ ] 요약 두 개 읽기\n"
+                    "  - [x] 비용\n\n## Progress Log\n\n"
+                    f"- {v.day(-2)}: 비용 점검 결과 — [[Notes/weekly/cost]]\n"
+                    f"- {v.day(-2)}: 보안 점검 결과 — [[Notes/weekly/security]]\n"
+                    f"- {v.day(-1)}: 지난 블록이 끝나 자동 재배치 (2번째) (calendar sync)\n",
+                    encoding="utf-8")
+    v.task("shop-app-20-search", "상품 검색이 오타도 찾아 주기", mode="auto", status="done", repo=SHOP)
+    v.ledger("shop-app-20-search", "done", minutes_ago=30, repo=SHOP)
+    v.run("shop-app-20-search", minutes_ago=50,
+          files={"verify.md": "---\noverall_status: pass\n---\n# 검사\n\n- [x] 전체 테스트 통과\n",
+                 "report.md": "---\noverall_status: pass\n---\n# 보고\n\n## 한눈에\n\n"
+                              "- **결과**: 상품 이름을 한두 글자 틀리게 써도 검색됩니다.\n"
+                              "- **내가 할 일**: 없음\n\n## 변경 파일\n\n- `search.py` — 비교 방식\n"})
+
+
+# What capture.py opens for a case, as the page's own refs. "run:<slug>" stands
+# for that task's newest run.
+DETAIL_REFS = {"detail": ("task:weekly-read", "doc:weekly-read|Notes/weekly/cost.md",
+                          "task:shop-app-20-search", "run:shop-app-20-search",
+                          "task:shop-app-7-pick-payment")}
+
 CASES = {
     "empty": _case_empty,
     "usual": _case_usual,
@@ -495,6 +537,7 @@ CASES = {
     "blocked-mix": _case_blocked_mix,
     "failed-parked": _case_failed_parked,
     "mobile": _case_mobile,
+    "detail": _case_detail,
 }
 
 

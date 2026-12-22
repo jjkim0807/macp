@@ -60,7 +60,8 @@ VIEWS = {
     "mobile-dark": {"width": 390, "height": 844, "scale": 2, "scheme": "dark", "mobile": True},
 }
 # Every case in light on a desktop width; the mobile case at 390 px, light and dark.
-DEFAULT_VIEWS = {"mobile": ("mobile-light", "mobile-dark")}
+DEFAULT_VIEWS = {"mobile": ("mobile-light", "mobile-dark"),
+                 "detail": ("mobile-light", "mobile-dark")}
 FALLBACK_VIEWS = ("desktop-light",)
 
 # Variables of the caller that would point the server at real host state.
@@ -289,7 +290,34 @@ def _shoot(page, out_dir: Path, name: str, view: dict) -> dict:
     return metrics
 
 
-def capture_views(browser, url: str, out_dir: Path, views: tuple[str, ...]) -> list[dict]:
+# The detail panel is a fixed layer that scrolls by itself: lay it out as the page
+# so a full-page shot holds all of it.
+_DETAIL_FLAT_CSS = "body{overflow:visible!important}body>:not(#dv){display:none!important}" \
+                   "#dv{position:static!important;overflow:visible!important}"
+
+
+def capture_details(page, out_dir: Path, view_name: str, refs: tuple[str, ...],
+                    vault: Path) -> list[str]:
+    """Open each detail screen the way a tap does; one PNG each, folds as loaded."""
+    page.add_style_tag(content=_DETAIL_FLAT_CSS)
+    files = []
+    for i, ref in enumerate(refs, 1):
+        kind, _, ident = ref.partition(":")
+        if kind == "run":
+            ident = max(p.name for p in (vault / "Worker" / "runs").glob(f"*-{ident}"))
+        page.evaluate("ref => openDetail(ref)", f"{kind}:{ident}")
+        page.wait_for_function(
+            "() => document.querySelector('#dv .dtitle')", timeout=20000)
+        page.wait_for_timeout(150)
+        name = f"{view_name}-detail-{i}-{kind}.png"
+        page.screenshot(path=str(out_dir / name), full_page=True)
+        wide = page.evaluate("() => document.documentElement.scrollWidth > innerWidth")
+        files.append(name + ("  SIDEWAYS OVERFLOW" if wide else ""))
+    return files
+
+
+def capture_views(browser, url: str, out_dir: Path, views: tuple[str, ...],
+                  refs: tuple[str, ...] = (), vault: Path | None = None) -> list[dict]:
     shots = []
     for view_name in views:
         view = VIEWS[view_name]
@@ -315,6 +343,8 @@ def capture_views(browser, url: str, out_dir: Path, views: tuple[str, ...]) -> l
                 shot = _shoot(page, out_dir, f"{view_name}-{variant}", view)
                 shot.update(view=view_name, variant=variant)
                 shots.append(shot)
+            if refs and vault is not None:
+                shots[-1]["details"] = capture_details(page, out_dir, view_name, refs, vault)
         finally:
             ctx.close()
     return shots
@@ -336,7 +366,8 @@ def capture_case(browser, name: str, out_root: Path, views: tuple[str, ...], lan
         status = wait_for_status(proc, port, log_path)
         (out_dir / "status.json").write_text(
             json.dumps(status, ensure_ascii=False, indent=1), encoding="utf-8")
-        shots = capture_views(browser, f"http://127.0.0.1:{port}/", out_dir, views)
+        shots = capture_views(browser, f"http://127.0.0.1:{port}/", out_dir, views,
+                              cases.DETAIL_REFS.get(name, ()), vault)
         return {"case": name, "description": info["description"],
                 "status": status_summary(status), "shots": shots}
     finally:
@@ -416,6 +447,8 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  {shot['file']}  {shot['client_width']}x{shot['scroll_height']}"
                           f"  tiles={len(shot['tiles'])}"
                           f"{'  SIDEWAYS OVERFLOW' if shot['overflows_sideways'] else ''}")
+                    for f in shot.get("details", ()):
+                        print(f"  {f}")
                 print(f"  tasks in two lists: {len(twice)}")
         finally:
             browser.close()

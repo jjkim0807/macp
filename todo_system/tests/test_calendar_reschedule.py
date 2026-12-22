@@ -162,3 +162,15 @@ def test_sync_path_moves_an_overdue_block(tmp_path, monkeypatch):
     text = Path(p).read_text(encoding="utf-8")
     assert '"2020-01-06 10:00~10:30"' not in text.split("## Progress Log")[0]
     assert "자동 재배치" in text
+
+
+def test_repeated_moves_keep_one_log_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(CS, "_event_tzinfo", lambda: None)
+    monkeypatch.setattr(CS, "_event_timezone", lambda: None)
+    path = _md(tmp_path, "late", "2026-11-16 10:00~10:30")
+    rows = [{"slug": "late", "path": path}]
+    for hour in (13, 15, 17):
+        assert CS.reschedule_overdue_blocks(_Svc(), rows, ["cal"], now=D(2026, 11, 16, hour, 20))
+    lines = [ln for ln in Path(path).read_text(encoding="utf-8").splitlines() if "자동 재배치" in ln]
+    assert len(lines) == 1
+    assert lines[0].endswith("자동 재배치 (3번째) (calendar sync)")

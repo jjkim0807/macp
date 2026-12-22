@@ -23,11 +23,13 @@ cards" restates it for the Android app):
   `advice`, every `label` and every `hint` are sentences in the UI language. `actions` may
   be empty, and `evidence` has at most six lines.
 * Action ids are a CLOSED set, ACTIONS = merge | resume | cancel | instruct |
-  answer. No id exists for deploying, submitting, publishing or deleting, and
+  answer | done. No id exists for deploying, submitting, publishing or deleting, and
   the server refuses any id outside the set, so an irreversible step never
   gets a button. A task md with `human_gate: true` keeps only `cancel`.
   `answer` is never one of a triage card's buttons: no rule offers it. It is
-  the reply to a decision card (below) and it only records.
+  the reply to a decision card (below) and it only records. `done` is not a
+  card's button either: the detail screen of a person's own task offers it
+  (detail_view.closable) and it only sets that md's status.
 * The server decides; the web card and the app only render what they are given
   (labels included) and post `{task, action[, text]}` to `POST /api/action`.
   The server diagnoses again at click time and runs an action only if that
@@ -209,7 +211,7 @@ from .statuses import is_closed
 # The one-click actions, a closed set (see the contract above). The dashboard
 # refuses any other id with a 400 before it diagnoses anything. The first four
 # are a triage card's buttons; `answer` is the reply to a decision card.
-ACTIONS = ("merge", "resume", "cancel", "instruct", "answer")
+ACTIONS = ("merge", "resume", "cancel", "instruct", "answer", "done")
 
 # Ledger states that may carry a card: the attention list's own states.
 TARGET_STATES = ("awaiting_human", "failed")

@@ -52,12 +52,23 @@ description into one well-formed task file. Follow `CLAUDE.md` exactly.
 
    # Title
 
+   ## 한눈에
+
+   - what this is and why it matters, in plain words
+   - what the person does, and what happens after (a `manual` task)
+
+   ## Steps
+
    - [ ] step 1 (20–60 minutes, verb + object)
    - [ ] step 2
 
    ## Progress Log
    - <today>: created via /todo — <one-line origin>
    ```
+
+   `## 한눈에` (`## At a glance` in an English vault) is the first thing the dashboard shows. Write
+   it, and the `next_action` of a `manual` task, for someone reading on a phone who does not
+   remember the context: no slugs, file names or unexplained abbreviations.
 
    For a `manual` (human) task with a date, give it a **timed block** instead of
    a bare due date: `scheduled: "YYYY-MM-DD HH:MM~HH:MM"`, as long as

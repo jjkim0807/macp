@@ -57,6 +57,12 @@ Keep them when you re-Write the file for `pr_url` / `merged`. -->
 
 # Worker Run Report — <task title>
 
+## 한눈에
+
+- **결과**: <what the reader can now do or see, or what was found out>
+- **달라진 것**: <before → now, only if there was a before>
+- **내가 할 일**: <the one thing the person has to do, or "없음">
+
 ## TL;DR (한 줄)
 
 <one-line summary>
@@ -88,6 +94,22 @@ Keep them when you re-Write the file for `pr_url` / `merged`. -->
 > parses `사람이 검토해야 할 부분` (needs human review) and `다음 단계` (next steps) to route
 > alerts and carry follow-ups. Copy the headings exactly; write the prose under them in
 > the vault's language.
+
+#### `## 한눈에` (at a glance): the plain summary
+
+The dashboard shows this section as the result of the task (copy the heading; `## At a glance` in
+an English vault). A person reads this section on a phone, without having followed the work. It is the
+only part most readers see, so it has to stand alone:
+
+- at most five bullets, one or two short sentences each, in the vault's language;
+- say what is different now for the person, then what (if anything) they have to do.
+  When there is nothing to do, say exactly that;
+- no slugs, file, class or command names, PR or commit numbers, stage names, internal
+  rule or finding ids, and no abbreviation or project word you have not explained in the
+  same sentence;
+- a number only with what it means ("about $88 this month, close to last month's").
+
+The technical account goes in the sections below it, not here.
 
 #### Choices: make the reversible ones, ask only the irreversible ones
 

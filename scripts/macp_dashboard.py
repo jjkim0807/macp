@@ -474,12 +474,14 @@ def collect_run_detail(run_id: str) -> dict | None:
                           "truncated": len(body) > ARTIFACT_MAX})
 
     ledger = _ledger_row(slug)
+    titles = _title_map()
 
     date = run_id[:8]
     return {
+        "view": _run_view(p, slug, artifacts, stages, titles),
         "run": run_id, "slug": slug, "when": run_id[9:15],
         "date": f"{date[:4]}-{date[4:6]}-{date[6:8]}",
-        "title": _title_map().get(slug, ""),
+        "title": titles.get(slug, ""),
         "project": _project_map().get(slug) or _project_of(slug, "", []),
         "stages": stages,
         "task": _task_row(slug),
@@ -496,6 +498,70 @@ TASK_BODY_MAX = 30_000  # chars of the task file body (after frontmatter)
 TASK_RUNS_MAX = 20      # newest runs listed for one task
 
 
+def _run_view(run_dir: Path, slug: str, artifacts: list[dict], stages: list[dict],
+              titles: dict) -> dict | None:
+    """The readable `view` of a run (todo_system/detail_view.py), None if it fails:
+    the raw fields still draw the screen."""
+    try:
+        from todo_system import detail_view, readable
+        links = readable.Links(VAULT, titles, slug=slug)
+        links.allowed = set(readable.linked_docs(readable.strip_frontmatter(
+            readable.read_text(ITEMS / f"{slug}.md")), links))
+        return detail_view.run_view(run_dir, artifacts, stages, links)
+    except Exception as e:
+        logger.warning("run view failed run=%s err=%s", run_dir.name, type(e).__name__)
+        return None
+
+
+def _detail_cards(slug: str) -> tuple[dict | None, dict | None]:
+    """(decision, triage): the cards this task's list row carries, for its detail
+    screen. Same functions as _attach_decisions / _attach_triage, one task."""
+    from todo_system.orchestrator import triage as _tri
+    if slug in _umbrellas_in_progress():
+        return None, None
+    decision = _tri.decision_card(slug, items_dir=ITEMS)
+    facts = _tri.gather(slug, assign_dir=ASSIGN, items_dir=ITEMS, runs_dir=RUNS,
+                        vault_root=VAULT, registry=_registry_or_none())
+    if decision is None and facts is not None and facts.get("state") == "awaiting_human":
+        decision = _tri.run_decision_card(facts)
+    return decision, _tri.diagnose(facts) if facts is not None else None
+
+
+def _dep_status(slug: str) -> dict[str, str]:
+    """{depends_on slug: its todo status}, in file order."""
+    statuses = _todo_status_map()
+    return {d: statuses.get(d) or "" for d in _task_depends_on(slug)}
+
+
+def _task_view(slug: str, text: str, task: dict, ledger: dict, titles: dict,
+               run_dirs: list[Path]) -> dict | None:
+    """The readable `view` of a task (todo_system/detail_view.py), None if it fails."""
+    try:
+        from todo_system import detail_view
+        from todo_system.session_log import parse_frontmatter
+        md = parse_frontmatter(text)[0] if text else {}
+        nb = md.get("not_before")
+        decision, triage = _detail_cards(slug)
+        return detail_view.task_view(
+            slug, text, md=md, task=task, ledger=ledger, vault=VAULT, titles=titles,
+            dep_status=_dep_status(slug),
+            later=_nb.display_not_before(nb) if _nb.is_deferred(nb) else "",
+            run_dirs=run_dirs, umbrella=slug in _umbrellas_in_progress(),
+            decision=decision, triage=triage)
+    except Exception as e:
+        logger.warning("task view failed task=%s err=%s", slug, type(e).__name__)
+        return None
+
+
+def collect_doc(slug: str, path: str) -> dict | None:
+    """One note a task links to, for /api/doc; None for anything else."""
+    if not SLUG_RE.match(slug or "") or not (ITEMS / f"{slug}.md").is_file():
+        return None
+    from todo_system import detail_view, readable
+    return detail_view.doc_view(slug, path, md_text=readable.read_text(ITEMS / f"{slug}.md"),
+                                vault=VAULT, titles=_title_map())
+
+
 def collect_task_detail(slug: str) -> dict | None:
     """One task for the tap-through view from the human/attention/active lists:
     todo fields, ledger entry, the task file body (frontmatter stripped), and the
@@ -504,11 +570,11 @@ def collect_task_detail(slug: str) -> dict | None:
     if not SLUG_RE.match(slug or ""):
         return None
     task, ledger = _task_row(slug), _ledger_row(slug)
-    body = ""
+    body = text = ""
     f = ITEMS / f"{slug}.md"
     if f.is_file():
         try:
-            body = f.read_text(encoding="utf-8", errors="replace")
+            text = body = f.read_text(encoding="utf-8", errors="replace")
         except Exception:
             body = ""
         m = re.match(r"^---\n.*?\n---\n?", body, re.S)
@@ -522,9 +588,11 @@ def collect_task_detail(slug: str) -> dict | None:
     if not (task or ledger or body or dirs):
         return None
     runs = [_run_summary(Path(d)) for d in dirs]
+    titles = _title_map()
     return {
         "slug": slug,
-        "title": task.get("title") or _title_map().get(slug, ""),
+        "view": _task_view(slug, text, task, ledger, titles, [Path(d) for d in dirs]),
+        "title": task.get("title") or titles.get(slug, ""),
         "project": _project_map().get(slug) or _project_of(slug, "", []),
         "task": task,
         "ledger": ledger,
@@ -1154,6 +1222,7 @@ def collect_human(assignments: list[dict], today: dt.date | None = None,
     except Exception:
         reg = None
     human_ids = {a.id for a in reg.agents if a.kind == "human"} if reg else set()
+    titles = _title_map()
 
     # 1) pipeline-parked for a human (PR review / decision / poison quarantine)
     for r in assignments:
@@ -1239,7 +1308,7 @@ def collect_human(assignments: list[dict], today: dt.date | None = None,
                     # only human-listed rows hit the (mtime-cached) file resolver.
                     repo_present = _repo_in_chain(slug, parent_map)
                     items.append({"slug": slug, "title": r["title"] or slug,
-                                  "action": (r["next_action"] or "")[:110], "why": why,
+                                  "action": _plain_line(r["next_action"], titles)[:110], "why": why,
                                   "due": r["due"] if _parse_date(r["due"]) else "",
                                   "not_before": _nb.display_not_before(r["nb"]),
                                   "urgent": (_is_urgent(why, r["due"], today,
@@ -1261,6 +1330,15 @@ def collect_human(assignments: list[dict], today: dt.date | None = None,
 def _human_sort_key(r: dict) -> tuple:
     """Human-list order: urgent first, then WHY_ORDER, due, slug."""
     return (not r["urgent"], WHY_ORDER.get(r["why"], 9), r["due"] or "9999", r["slug"])
+
+
+def _plain_line(text, titles: dict) -> str:
+    """A row's sentence with markdown taken off and task slugs replaced by titles."""
+    from todo_system import readable
+    try:
+        return readable.plain(text, readable.Links(VAULT, titles))
+    except Exception:
+        return str(text or "")
 
 
 def _title_map() -> dict:
@@ -2357,7 +2435,32 @@ border-radius:8px;padding:10px;font-size:13px;margin-top:6px}
 .pre.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 .kv{margin-top:9px}.kv .k{color:var(--mut);font-size:12px;font-weight:600}
 .kv .v{overflow-wrap:anywhere}
-#dv details{margin-top:6px}
+#dv details{margin-top:6px}#dv .card>details{margin-top:0}
+/* Detail screens draw the server's `view` (docs/dashboard-parity.md "Detail screens"):
+   .md is prose, so it reads at 15px and keeps list depth; a wide table scrolls alone. */
+.dtitle{font-size:18px;font-weight:700;line-height:1.4;overflow-wrap:anywhere;margin:6px 0 8px}
+.md{font-size:15px;line-height:1.65;overflow-wrap:anywhere}
+.md>:first-child{margin-top:0}.md>:last-child{margin-bottom:0}
+.md p,.md .li,.md .q{margin:6px 0}
+.md .mh{font-weight:700;margin:14px 0 4px}
+.md .li{display:flex;gap:8px;padding-left:calc(var(--d,0)*16px)}
+.md .li>i{flex:none;font-style:normal;color:var(--mut);min-width:12px}
+.md .li>div{min-width:0;flex:1}
+.md .q{border-left:3px solid var(--bd);padding-left:10px;color:var(--mut)}
+.md code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em;
+background:color-mix(in srgb,var(--card),var(--bd));border-radius:4px;padding:1px 4px}
+.md hr{border:0;border-top:1px solid var(--bd2);margin:12px 0}
+.tw{overflow-x:auto;margin:8px 0}
+.tw table{border-collapse:collapse;font-size:13px;line-height:1.5}
+.tw th,.tw td{border:1px solid var(--bd2);padding:5px 8px;text-align:left;vertical-align:top;min-width:64px;max-width:280px}
+.ilink{color:color-mix(in srgb,var(--blu) 75%,var(--fg));cursor:pointer;text-decoration:underline;
+text-underline-offset:2px;text-decoration-thickness:1px}
+.rep{border-top:1px solid var(--bd2);padding:12px 0}.rep:first-of-type{border-top:0;padding-top:0}
+.rep:last-child{padding-bottom:0}
+.rep .rt{font-size:15px;font-weight:700;margin-bottom:4px;overflow-wrap:anywhere}
+.rep .lnk{margin-top:8px}
+.logd{color:var(--mut);font-size:12px;margin-top:10px}
+#dv .tbtn{font-size:14px;padding:8px 14px}
 </style></head><body>
 <header>
   <span id="hdot" class="dot"></span>
@@ -2516,7 +2619,6 @@ function copyBtn(id){return `<button class="cp" data-cp="${esca(id)}" title="@@d
 function pchip(p){if(!p)return '';return `<span class="pchip" style="--h:${pcolor(p)}" title="@@dash.js.project@@ ${esca(p)}">${esc(p)}</span>`}
 function tlabel(slug,title,project){return `${pchip(project)}<span class="ttl">${esc(title||slug)}</span>`}
 // List rows carry no ⧉ id button (info diet); only the task/run detail views do.
-function tlabelCp(slug,title,project){return tlabel(slug,title,project)+' '+copyBtn(slug)}
 function stages(st){return (st||[]).map(s=>`<span class="stg ${s.rc===0?'s-ok':'s-bad'}" title="${esc(s.name)} rc=${s.rc}">${esc((s.name[0]||'?').toUpperCase())}</span>`).join('')}
 const empty=t=>`<div class="empty">${t}</div>`;
 const dur=s=>{if(s==null)return '—';if(s<=0)return '@@dash.js.now@@';const h=Math.floor(s/3600),m=Math.floor((s%3600)/60);return h?`${h}@@dash.js.hours@@ ${m}@@dash.js.minutes@@`:`${m}@@dash.js.minutes@@`};
@@ -2604,6 +2706,7 @@ async function triAct(slug,action,text,option){
   else{st.msg=msg;st.ok=ok;if(ok){st.open=false;st.draft=''}}
   triToast(msg,ok);
   await tick();
+  if(ok&&dcur&&dcur.slug===slug&&dstack.length)showDetail(dstack[dstack.length-1],true);
 }
 function triSend(slug){const st=ts(slug),v=(st.draft||'').trim();
   if(!v){st.msg='@@dash.js.tri_need_text@@';st.ok=false;if(last)update(last);return}
@@ -2611,7 +2714,7 @@ function triSend(slug){const st=ts(slug),v=(st.draft||'').trim();
 function triClick(btn){
   const slug=btn.dataset.slug||'',act=btn.dataset.act||'',st=ts(slug);
   if(act==='instruct'){st.open=!st.open;st.msg='';if(last)update(last);
-    if(st.open){const el=[...document.querySelectorAll('.tri-in')].find(x=>x.dataset.slug===slug&&x.dataset.kind!=='answer');if(el)el.focus()}
+    if(st.open){const el=[...document.querySelectorAll($('dv').hidden?'.tri-in':'#dv .tri-in')].find(x=>x.dataset.slug===slug&&x.dataset.kind!=='answer');if(el)el.focus()}
     return}
   if(act==='instruct-send'){triSend(slug);return}
   triAct(slug,act,null);
@@ -2898,6 +3001,7 @@ function update(d){
 
   // Last on purpose: the card is optional, so nothing above waits on it.
   setUsageValue(d.usage_value);
+  dvCards();
 }
 
 // ---- tap-through detail (run / task) ----
@@ -2906,49 +3010,107 @@ function update(d){
 const dstack=[];
 const kv=(k,v)=>v?`<div class="kv"><div class="k">${esc(k)}</div><div class="v">${esc(String(v))}</div></div>`:'';
 const pre=(t,mono)=>`<div class="pre${mono?' mono':''}">${esc(t)||'—'}</div>`;
-const sz=n=>n<1000?`${n}@@dash.js.chars@@`:`${(n/1000).toFixed(1)}k@@dash.js.chars@@`;
 const hm=w=>(w||'').length>=4?`${w.slice(0,2)}:${w.slice(2,4)}`:'';
 const card=(inner)=>`<section class="card">${inner}</section>`;
-function ctxCard(t,l){
-  if(!Object.keys(t).length&&!l.state)return '';
-  const meta=[l.state?badge(l.state):'',t.status?`<span class="age">todo: ${esc(t.status)}</span>`:'',
-    t.worker_mode?`<span class="age">· ${esc(t.worker_mode)}</span>`:'',l.refail?`<span class="age">↻${l.refail}</span>`:'',
-    t.due&&t.due!=='-'?`<span class="age">due ${esc(t.due)}</span>`:'',l.age?`<span class="age mono">${esc(l.age)}</span>`:''].filter(Boolean).join(' ');
-  return card(`<h2>@@dash.js.task@@</h2><div class="rmeta" style="justify-content:flex-start">${meta}</div>${kv('@@dash.js.outcome@@',t.outcome)}${kv('@@dash.js.next_action@@',t.next_action)}${kv('If-Then',t.if_then)}${kv('@@dash.js.worker_note@@',l.note)}${kv('agent',l.agent)}`);
+// ---- the server's `view` (todo_system/detail_view.py): spans and blocks, drawn as they come ----
+const sp=x=>(x||[]).map(s=>{
+  let h=s.c?`<code>${esc(s.s)}</code>`:esc(s.s);if(s.b)h=`<b>${h}</b>`;
+  if(s.open)return `<span class="ilink" role="link" tabindex="0" data-open="${esca(s.open)}">${h}</span>`;
+  return s.url?`<a class="ilink" href="${esca(s.url)}" target="_blank" rel="noopener noreferrer">${h}</a>`:h}).join('');
+const block=b=>{switch(b.t){
+  case 'h':return `<div class="mh">${sp(b.x)}</div>`;
+  case 'li':return `<div class="li" style="--d:${Number(b.depth)||0}"><i>${b.check===true?'☑':b.check===false?'☐':esc(b.n||'•')}</i><div>${sp(b.x)}</div></div>`;
+  case 'quote':return `<div class="q">${sp(b.x)}</div>`;
+  case 'code':return pre(b.text,1);
+  case 'hr':return '<hr>';
+  case 'table':return `<div class="tw"><table><tr>${(b.head||[]).map(c=>`<th>${sp(c)}</th>`).join('')}</tr>${(b.rows||[]).map(r=>`<tr>${r.map(c=>`<td>${sp(c)}</td>`).join('')}</tr>`).join('')}</table></div>`;
+  default:return `<p>${sp(b.x)}</p>`}};
+const blocks=l=>`<div class="md">${(l||[]).map(block).join('')}</div>`;
+const fold=(title,inner,open)=>card(`<details${open?' open':''}><summary>${title}</summary>${inner}</details>`);
+const sect=x=>fold(esc(x.title),blocks(x.blocks),x.open);
+const cut=t=>t?'<div class="note">— @@dash.js.truncated@@ —</div>':'';
+const TONE={wait:'b-wait',run:'b-run',done:'b-done',fail:'b-fail',gray:'b-gray'};
+const idLine=slug=>`<div class="note mono">${esc(slug)} ${copyBtn(slug)}</div>`;
+// What a person does on this screen: the sentence, the same cards the list row has, and
+// "done" when the server offers it. Redrawn on every poll (dvCards), so a card's state shows.
+function todoCard(d){
+  const v=d.view,st=ts(d.slug);
+  const closeB=v.close?`<div class="tacts"><button class="tbtn" data-act="done" data-slug="${esca(d.slug)}"${st.busy?' disabled':''}>${esc(v.close.label)}</button></div><div class="note thint">${esc(v.close.hint)}</div>${!v.triage&&st.msg?`<div class="tmsg ${st.ok?'ok':'err'}">${esc(st.msg)}</div>`:''}`:'';
+  if(!(v.todo||[]).length&&!v.decision&&!v.triage&&!closeB)return '';
+  return card(`<h2>@@dash.js.my_todo@@</h2>${(v.todo||[]).length?`<div class="md"><p>${sp(v.todo)}</p></div>`:''}${decBlock(d.slug,v.decision)}${triBlock(d.slug,v.triage)}${closeB}`);
+}
+let dcur=null;
+function dvCards(){const el=$('dv-cards');if(!el||!dcur||!dcur.view)return;
+  if(el.contains(document.activeElement)&&document.activeElement.classList.contains('tri-in'))return;
+  el.innerHTML=todoCard(dcur)}
+function repCard(d){
+  const v=d.view,mine=v.state.who==='you',reps=v.reports||[];if(!reps.length)return '';
+  const one=r=>`<div class="rep"><div class="rt">${esc(r.title)}</div>${mine&&(r.blocks||[]).length?`${r.plain?'':'<div class="note">@@dash.js.rep_not_plain@@</div>'}${blocks(r.blocks)}`:''}<button class="lnk" data-open="${esca(r.open)}">@@dash.js.rep_open@@</button></div>`;
+  return mine?card(`<h2>@@dash.js.rep_mine@@ <span class="cnt">${reps.length}</span></h2>${reps.map(one).join('')}`)
+    :fold(`@@dash.js.rep_other@@ <span class="cnt">${reps.length}</span>`,reps.map(one).join(''),false);
+}
+function logCard(v){
+  const rows=l=>l.map(e=>`${e.date?`<div class="logd">${esc(e.date)}</div>`:''}<div class="md">${sp(e.x)}</div>`).join('');
+  const all=v.log||[],own=all.filter(e=>!e.auto),auto=all.filter(e=>e.auto);if(!all.length)return '';
+  return fold(`@@dash.js.record@@ <span class="cnt">${own.length}</span>`,`${rows(own)}${auto.length?`<details><summary>@@dash.js.record_auto@@ <span class="cnt">${auto.length}</span></summary>${rows(auto)}</details>`:''}`,false);
+}
+function resCard(r){return r?card(`<h2>@@dash.js.result@@</h2>${blocks(r.blocks)}${r.open?`<div style="margin-top:8px"><button class="lnk" data-open="${esca(r.open)}">@@dash.js.result_open@@</button></div>`:''}`):''}
+const taskRunRow=r=>{const n=r.run||'';return `<div class="row clk" data-open="run:${esca(n)}"><div class="main"><div class="mono">${esc(n.slice(0,4))}-${esc(n.slice(4,6))}-${esc(n.slice(6,8))} ${hm(r.when)}</div><div class="note">${stages(r.stages)||'—'}</div></div><span class="age">›</span></div>`};
+// Everything a person rarely needs, in one fold: ids, routing, the runs and their stages.
+function techCard(d){
+  const t=d.task||{},l=d.ledger||{},runs=d.runs||[];
+  return fold('@@dash.js.tech@@',`${idLine(d.slug)}${kv('@@dash.js.next_action@@',t.next_action)}${kv('If-Then',t.if_then)}${kv('worker_mode',t.worker_mode)}${kv('@@dash.js.worker_note@@',l.note)}${kv('agent',l.agent)}${l.state?`<div class="kv">${badge(l.state)}${l.refail?` <span class="age">↻${l.refail}</span>`:''} <span class="age mono">${esc(l.age||'')}</span></div>`:''}${runs.length?`<div class="kv"><div class="k">@@dash.js.runs@@ ${runs.length}</div></div><div class="list">${runs.map(taskRunRow).join('')}</div>`:''}`,false);
+}
+function taskDetail(d){
+  const v=d.view;
+  if(!v)return card(`<div class="dtitle">${esc(d.title||d.slug)}</div>`)+(d.body?card(pre(d.body)+cut(d.body_truncated)):'')+techCard(d);
+  const facts=(v.facts||[]).map(f=>`<span class="age">${esc(f.k)} ${esc(f.v)}</span>`).join(' ');
+  const deps=v.deps||[],glance=(v.summary||[]).length>0;
+  return card(`${pchip(d.project)}<div class="dtitle">${esc(d.title||d.slug)}</div><div class="rmeta" style="justify-content:flex-start"><span class="badge ${TONE[v.state.tone]||'b-gray'}">${esc(v.state.label)}</span> ${facts}</div>`)
+    +(glance?card(`<h2>@@dash.js.glance@@</h2>${blocks(v.summary)}`):'')
+    +`<div id="dv-cards" style="display:contents">${todoCard(d)}</div>`
+    +resCard(v.result)+repCard(d)
+    +(deps.length?card(`<h2>@@dash.js.waits_for@@</h2><div class="md">${deps.map(x=>`<div class="li"><i>${x.done?'☑':'☐'}</i><div><span class="ilink" role="link" tabindex="0" data-open="task:${esca(x.slug)}">${esc(x.title)}</span></div></div>`).join('')}</div>`):'')
+    +((v.goal||[]).length?fold('@@dash.js.outcome@@',`<div class="md"><p>${sp(v.goal)}</p></div>`,!glance&&!v.result):'')
+    +(v.sections||[]).map(sect).join('')+cut(d.body_truncated)+logCard(v)+techCard(d);
 }
 function runDetail(d){
-  const arts=d.artifacts||[];
-  const st=(d.stages||[]).map(s=>`<span style="white-space:nowrap">${stages([s])}${esc(s.name)} rc=${s.rc}</span>`).join(' &nbsp;');
-  return card(`<h2>${esc(d.date)} ${hm(d.when)}</h2><div>${tlabelCp(d.slug,d.title,d.project)}</div><div class="note mono">${esc(d.slug)}</div>${st?`<div class="note" style="margin-top:8px">${st}</div>`:''}<div style="margin-top:10px"><button class="lnk" data-open="task:${esca(d.slug)}">@@dash.js.task_detail_link@@</button></div>`)
-    +ctxCard(d.task||{},d.ledger||{})
-    +card(`<h2>@@dash.js.artifacts@@ <span class="cnt">${arts.length}</span></h2>${arts.length?arts.map((a,i)=>`<details${i===arts.length-1?' open':''}><summary>${esc(a.name)} <span class="age">${sz(a.size||0)}</span></summary>${pre(a.content)}${a.truncated?'<div class="note">— @@dash.js.truncated@@ —</div>':''}</details>`).join(''):empty('@@dash.js.no_artifacts@@')}`)
-    +card(d.log_tail?`<details><summary>run.log ${d.log_truncated?'<span class="age">@@dash.js.tail_only@@</span>':''}</summary>${pre(d.log_tail,1)}</details>`:empty('@@dash.js.no_runlog@@'));
+  const v=d.view||{},arts=v.artifacts||(d.artifacts||[]).map(a=>({name:a.name,label:a.name,raw:a.content,truncated:a.truncated}));
+  const st=(v.stages||[]).map(s=>`<span class="badge ${s.ok?'b-done':'b-fail'}">${s.ok?'✓':'✗'} ${esc(s.label)}</span>`).join(' ');
+  return card(`${pchip(d.project)}<div class="dtitle">${esc(d.title||d.slug)}</div><div class="note">${esc(d.date)} ${hm(d.when)}</div>${st?`<div class="rmeta" style="justify-content:flex-start;margin-top:8px">${st}</div>`:''}<div style="margin-top:10px"><button class="lnk" data-open="task:${esca(d.slug)}">@@dash.js.task_detail_link@@</button></div>`)
+    +resCard(v.result)
+    +(arts.length?arts.slice().reverse().map(a=>fold(esc(a.label),(a.raw!=null?pre(a.raw):blocks(a.blocks))+cut(a.truncated),false)).join(''):card(empty('@@dash.js.no_artifacts@@')))
+    +fold('@@dash.js.tech@@',`${idLine(d.run)}${d.log_tail?`<div class="kv"><div class="k">run.log ${d.log_truncated?'(@@dash.js.tail_only@@)':''}</div></div>${pre(d.log_tail,1)}`:empty('@@dash.js.no_runlog@@')}`,false);
 }
-const taskRunRow=r=>{const n=r.run||'';return `<div class="row clk" data-open="run:${esca(n)}"><div class="main"><div class="mono">${esc(n.slice(0,4))}-${esc(n.slice(4,6))}-${esc(n.slice(6,8))} ${hm(r.when)}</div><div class="note">${stages(r.stages)||'—'}${(r.artifacts||[]).length?' · '+esc(r.artifacts.join(', ')):''}</div></div><span class="age">›</span></div>`};
-function taskDetail(d){
-  const runs=d.runs||[];
-  return card(`<div>${tlabelCp(d.slug,d.title,d.project)}</div><div class="note mono">${esc(d.slug)}</div>`)
-    +ctxCard(d.task||{},d.ledger||{})
-    +card(`<h2>@@dash.js.runs@@ <span class="cnt">${runs.length}</span></h2><div class="list">${runs.length?runs.map(taskRunRow).join(''):empty('@@dash.js.no_runs@@')}</div>`)
-    +(d.body?card(`<details open><summary>@@dash.js.task_body@@</summary>${pre(d.body)}${d.body_truncated?'<div class="note">— @@dash.js.truncated@@ —</div>':''}</details>`):'');
+function docDetail(d){
+  return card(`<div class="dtitle">${esc(d.title)}</div><div class="note">@@dash.js.updated@@ ${esc(d.updated)}</div>`)
+    +((d.summary||[]).length?card(`<h2>@@dash.js.glance@@</h2>${blocks(d.summary)}`):'')
+    +(d.sections||[]).map(sect).join('')+cut(d.truncated);
 }
-async function showDetail(ref){
-  const i=ref.indexOf(':'),kind=ref.slice(0,i),id=ref.slice(i+1),body=$('dv-body');
+const DV={run:['@@dash.js.run_detail@@','@@dash.js.run_not_found@@',id=>`/api/run?id=${encodeURIComponent(id)}`,runDetail],
+  task:['@@dash.js.task_detail@@','@@dash.js.task_not_found@@',id=>`/api/task?slug=${encodeURIComponent(id)}`,taskDetail],
+  // id = "<task slug>|<note path>": the server opens only what that task links to
+  doc:['@@dash.js.doc_detail@@','@@dash.js.doc_not_found@@',id=>`/api/doc?slug=${encodeURIComponent(id.split('|')[0])}&path=${encodeURIComponent(id.slice(id.indexOf('|')+1))}`,docDetail]};
+// `quiet` redraws in place after an action: no loading text, the scroll position stays.
+async function showDetail(ref,quiet){
+  const i=ref.indexOf(':'),kind=ref.slice(0,i),id=ref.slice(i+1),body=$('dv-body'),k=DV[kind];
+  if(!k)return;
   $('dv').hidden=false;document.body.style.overflow='hidden';
-  $('dv-title').textContent=kind==='run'?'@@dash.js.run_detail@@':'@@dash.js.task_detail@@';
-  body.innerHTML=card(empty('@@dash.js.loading@@'));$('dv').scrollTop=0;
+  $('dv-title').textContent=k[0];
+  if(!quiet){dcur=null;body.innerHTML=card(empty('@@dash.js.loading@@'));$('dv').scrollTop=0}
   try{
-    const r=await fetch(kind==='run'?`/api/run?id=${encodeURIComponent(id)}`:`/api/task?slug=${encodeURIComponent(id)}`);
+    const r=await fetch(k[2](id));
     if(dstack[dstack.length-1]!==ref)return;          // user already moved on
-    if(r.status===404){body.innerHTML=card(empty(kind==='run'?'@@dash.js.run_not_found@@':'@@dash.js.task_not_found@@'));return}
+    if(r.status===404){body.innerHTML=card(empty(k[1]));return}
     if(!r.ok)throw new Error(r.status);
     const d=await r.json();
     if(dstack[dstack.length-1]!==ref)return;
-    body.innerHTML=kind==='run'?runDetail(d):taskDetail(d);
-  }catch(e){if(dstack[dstack.length-1]===ref)body.innerHTML=card(empty('@@dash.js.load_failed@@'))}
+    dcur=kind==='task'?d:null;
+    body.innerHTML=k[3](d);
+  }catch(e){if(!quiet&&dstack[dstack.length-1]===ref)body.innerHTML=card(empty('@@dash.js.load_failed@@'))}
 }
 function openDetail(ref){dstack.push(ref);history.pushState({dv:dstack.length},'');showDetail(ref)}
-function closeDetail(){$('dv').hidden=true;$('dv-body').innerHTML='';document.body.style.overflow=''}
+function closeDetail(){dcur=null;$('dv').hidden=true;$('dv-body').innerHTML='';document.body.style.overflow=''}
 window.addEventListener('popstate',()=>{dstack.pop();if(dstack.length)showDetail(dstack[dstack.length-1]);else closeDetail()});
 
 async function cp(el){try{await navigator.clipboard.writeText(el.dataset.cp);const o=el.innerHTML;el.innerHTML='✓ @@dash.js.copied@@';el.classList.add('ok');setTimeout(()=>{el.innerHTML=o;el.classList.remove('ok')},1000)}catch(_){el.innerHTML='✗'}}
@@ -2964,7 +3126,8 @@ function mount(){
     // decision and triage buttons first: they sit inside a row whose data-open would open the detail
     const da=e.target.closest('[data-dec]');if(da){e.stopPropagation();decClick(da);return}
     const ta=e.target.closest('[data-act]');if(ta){e.stopPropagation();triClick(ta);return}
-    if(e.target.closest('.tri'))return;
+    if(e.target.closest('.tri')&&!e.target.closest('.ilink'))return;
+    if(e.target.closest('a.ilink'))return;
     if(e.target.closest('#dv-back')){history.back();return}
     if(e.target.closest('#dv-reload')){if(dstack.length)showDetail(dstack[dstack.length-1]);return}
     const gh=e.target.closest('[data-grp]');   // group header (no data-open) → toggle fold
@@ -2980,6 +3143,7 @@ function mount(){
     if(ti&&e.key==='Enter'&&!e.isComposing){e.preventDefault();const s=ti.dataset.slug||'';
       if(ti.dataset.kind==='answer'){ts(s).adraft=ti.value;ti.blur();decSend(s)}else{ts(s).draft=ti.value;ti.blur();triSend(s)}
       return}
+    const il=e.target.closest&&e.target.closest('.ilink[data-open]');if(il&&e.key==='Enter'){openDetail(il.dataset.open);return}
     if(e.key==='Escape'&&dstack.length)history.back()});
   document.addEventListener('input',e=>{const ti=e.target.closest&&e.target.closest('.tri-in');if(ti)ts(ti.dataset.slug||'')[ti.dataset.kind==='answer'?'adraft':'draft']=ti.value});
   mounted=true;
@@ -3669,6 +3833,13 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._reply(200, json.dumps(detail).encode("utf-8"),
                             "application/json", extra)
+        elif urlparse(self.path).path == "/api/doc":
+            q = parse_qs(urlparse(self.path).query)
+            doc = collect_doc((q.get("slug") or [""])[0], (q.get("path") or [""])[0])
+            if doc is None:
+                self._reply(404, b'{"error": "document not found"}', "application/json", extra)
+            else:
+                self._reply_json(200, doc, extra)
         elif urlparse(self.path).path == "/api/graph":
             as_of = _graph_as_of((parse_qs(urlparse(self.path).query).get("as_of") or [""])[0])
             self._reply(200, json.dumps(collect_graph(as_of)).encode("utf-8"),
@@ -3830,6 +4001,9 @@ class Handler(BaseHTTPRequestHandler):
             # a decision card's reply: judged by the decision card, not a triage card
             self._post_answer(slug, data.get("option"), text, extra)
             return
+        if action == "done":
+            self._post_done(slug, extra)
+            return
         if action == "instruct":
             if (not isinstance(text, str) or _ACTION_CTRL_RE.search(text)
                     or not 1 <= len(text.strip()) <= self.ACTION_TEXT_MAX):
@@ -3868,6 +4042,35 @@ class Handler(BaseHTTPRequestHandler):
                     slug, action, card["rule"], ok, len(text or ""))
         self._status_cache.invalidate()
         self._reply_json(200, {"ok": ok, "message": message}, extra)
+
+    def _post_done(self, slug: str, extra: dict) -> None:
+        """`action: "done"` — a person marks their own task done from its detail
+        screen. Judged again here (detail_view.closable), like every other action."""
+        from todo_system import detail_view
+        from todo_system.orchestrator import triage_actions as _acts
+        from todo_system.session_log import parse_frontmatter
+
+        path = ITEMS / f"{slug}.md"
+        try:
+            if not path.is_file():
+                code, ok, key = 404, False, "unknown_task"
+            else:
+                md = parse_frontmatter(path.read_text(encoding="utf-8"))[0]
+                open_deps = any(not is_closed(s) for s in _dep_status(slug).values())
+                offered = detail_view.closable(md, _ledger_row(slug), open_deps=open_deps,
+                                               umbrella=slug in _umbrellas_in_progress())
+                code, ok, key = (200, True, "") if offered else (409, False, "not_offered")
+            message = i18n.t(f"triage.result.{key}") if key else ""
+            if ok:
+                ok, message = _acts.run_action("done", slug, None, vault_root=VAULT,
+                                               items_dir=ITEMS, run=_ACTION_RUN)
+        except Exception as e:
+            logger.warning("dashboard action crashed task=%s action=done err=%s", slug,
+                           type(e).__name__)
+            code, ok, message = 200, False, i18n.t("triage.result.internal")
+        logger.info("dashboard action task=%s action=done ok=%s", slug, ok)
+        self._status_cache.invalidate()
+        self._reply_json(code, {"ok": ok, "message": message}, extra)
 
     def _post_answer(self, slug: str, option, text, extra: dict) -> None:
         """`action: "answer"` — record what the person chose on a decision card.

@@ -582,10 +582,12 @@ class InfoDietShell(unittest.TestCase):
     HTML = M.HTML
 
     def test_copy_button_left_the_list_rows(self):
-        # tlabel (list rows) no longer appends the ⧉ id button; tlabelCp (detail only) does.
+        # tlabel (list rows) has no ⧉ id button; it sits in the detail view's 기술 정보 (idLine).
         self.assertNotIn("</span> ${copyBtn(slug)}", self.HTML)
-        self.assertIn("function tlabelCp(", self.HTML)
-        self.assertIn("tlabelCp(d.slug,d.title,d.project)", self.HTML)  # run/task detail
+        self.assertEqual(self.HTML.count("${copyBtn("), 1)
+        self.assertIn("${copyBtn(slug)}</div>`;", self.HTML)
+        self.assertIn("${idLine(d.slug)}", self.HTML)
+        self.assertIn("${idLine(d.run)}", self.HTML)
 
     def test_active_agent_line_is_gated(self):
         # the 'agent …' line renders only for a named non-default agent.
@@ -3007,8 +3009,12 @@ class StatusBackgroundRefreshTests(unittest.TestCase):
 # theme-aware project chip (--h); a project's ⚠ in the attention colour and its comment;
 # the 390px header and project-row rules; the filled buttons' text colour; the 시스템 상세
 # count gone (6 new i18n keys, 5 removed); the rest of the page is byte-identical.
-_KO_HTML_SHA256 = "42475b73a1531d04dce958409b3396a4bb8ad5094f46ece30c81471ff3104011"
-_KO_HTML_LEN = 59973
+# 2026-12-22: +7041 bytes = the detail screens draw the server's `view`
+# (docs/dashboard-parity.md "Detail screens"): 한눈에 → 내가 할 일 → 나온 결과 → 읽을 보고서 →
+# background → folded record and 기술 정보, a report screen (/api/doc), the row's cards and a
+# "done" button on the task screen; ctxCard and tlabelCp gone; lists, status and queue unchanged.
+_KO_HTML_SHA256 = "9059fe5ce7fb4460c04a3a4596850b5bdb3a05284dc8e3b7a7af6d51ae96c00d"
+_KO_HTML_LEN = 67014
 _HANGUL = re.compile("[가-힣]")
 
 

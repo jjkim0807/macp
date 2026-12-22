@@ -17,6 +17,10 @@ already uses:
 * instruct -> a 「사용자 지시」 Progress Log line (and `updated`), committed the
               same way, then resume.schedule(after_commit=<that commit>).
 
+* done     -> the task md gets `status: done`, `updated` and a Progress Log line,
+              committed the same way. Offered by the detail screen of a person's
+              own task (detail_view.closable), never by a triage card.
+
 And the one action of a decision card (triage.py, "Decision cards"), which the
 route offers by its own click-time check (triage.decision_card), not by a
 triage card:
@@ -117,6 +121,8 @@ def run_action(action: str, slug: str, facts: dict | None, *, vault_root, items_
         return _resume(slug, vault_root, schedule)
     if action == "cancel":
         return _cancel(slug, vault_root, items_dir, run, today)
+    if action == "done":
+        return _done(slug, vault_root, items_dir, run, today)
     if action == "instruct":
         return _instruct(slug, vault_root, items_dir, text, run, schedule, today)
     if action == "answer" and run_card is not None:
@@ -294,6 +300,21 @@ def _cancel(slug: str, vault_root, items_dir, run, today: str) -> tuple[bool, st
     ok, msg, _sha = _md_commit(slug, vault_root, items_dir, run, patch,
                                f"chore: cancel {slug} (dashboard)")
     return (True, _msg("cancelled")) if ok else (False, msg)
+
+
+def _done(slug: str, vault_root, items_dir, run, today: str) -> tuple[bool, str]:
+    from todo_system import cli
+
+    def patch(text: str) -> str:
+        if not _has_frontmatter(text):
+            return text
+        out = cli.update_frontmatter_value(text, "status", "done")
+        out = cli.update_frontmatter_value(out, "updated", today)
+        return _with_log_line(out, i18n.t("triage.md.done", today=today))
+
+    ok, msg, _sha = _md_commit(slug, vault_root, items_dir, run, patch,
+                               f"chore: close {slug} (dashboard)")
+    return (True, _msg("done")) if ok else (False, msg)
 
 
 def _instruct(slug: str, vault_root, items_dir, text, run, schedule, today: str

@@ -349,7 +349,7 @@ POST /api/action
 Content-Type: application/json
 Authorization: Bearer <dashboard token>        (the web page sends its cookie instead)
 
-{"task": "<slug>", "action": "merge" | "resume" | "cancel" | "instruct", "text": "<one line>"}
+{"task": "<slug>", "action": "merge" | "resume" | "cancel" | "instruct" | "done", "text": "<one line>"}
 ```
 
 - The request needs the same auth as `GET /api/status`. Only
@@ -363,6 +363,9 @@ Authorization: Bearer <dashboard token>        (the web page sends its cookie in
   It is the reply to a decision card, with its own body (`option` or `text`)
   and its own click-time check. See [Decision cards](#decision-cards).
 
+- `done` is not a triage card button either. The detail screen of a person's own
+  task offers it (`view.close`, see [Detail screens](#detail-screens)).
+
 What each action runs (no new mechanism):
 
 | action | path |
@@ -370,6 +373,7 @@ What each action runs (no new mechanism):
 | `merge` | `gh pr view` on the card's PR. Only an OPEN PR whose head branch is `worker/<slug>` (or a `worker/<slug>-rN` retry branch) passes. Then `gh pr merge <n> --repo <owner/repo> --squash`, with no `--admin`, `--auto` or `--delete-branch`. The next orchestrator tick closes the task. |
 | `resume` | `resume.schedule`, the body of `cli resume`. The next tick re-dispatches the task. |
 | `cancel` | The task md gets `status: cancelled` and a Progress Log line, and that one file is committed in the vault on `main`. |
+| `done` | The task md gets `status: done` and a Progress Log line, committed the same way. Nothing else runs. |
 | `instruct` | A Progress Log line `- <date>: 사용자 지시(대시보드): <text>` is committed the same way, then a resume is scheduled after that commit. |
 
 The response is always JSON `{"ok": bool, "message": string}`. The one
@@ -390,8 +394,8 @@ gh/git stderr or a path; those go to the server log only. Show it as it is.
 
 ### 3. Irreversible steps never get a button
 
-The action ids form a closed set: `merge`, `resume`, `cancel`, `instruct` and
-`answer`. There is no id for deploying, submitting, publishing, deleting or
+The action ids form a closed set: `merge`, `resume`, `cancel`, `instruct`,
+`answer` and `done`. There is no id for deploying, submitting, publishing, deleting or
 acting in the user's name, and the server answers any other id with `400`
 before it looks at the task. A task md with `human_gate: true` (an irreversible
 step is still pending) keeps only `cancel`, and its advice tells the person to
@@ -696,6 +700,88 @@ stage's own English `blocked_on`, file and class names included, above
 - Android app: `macp-dashboard-android` renders the same field, tracked as a
   follow-up task (the run card's extra keys: a follow-up of
   macp-decision-card-plain-question).
+
+## Detail screens
+
+Tapping a row opens a screen about one task, one run or one report. It used to
+print the task file as raw text, so a card that said "read these reports" could
+not be understood from its own screen (2026-12-22). Now the server reads the
+markdown, puts what a person needs first and sends it as `view`; the clients
+carry no markdown parser and make no judgment of their own.
+
+### 1. What the server sends
+
+`/api/task` and `/api/run` keep every field they had and add `view`. `view` is
+`null` when it could not be built: draw the raw fields then. `/api/doc` is new.
+
+`GET /api/task?slug=…` → `view`:
+
+| key | type | meaning |
+|---|---|---|
+| `state` | `{who, label, tone}` | Whose turn it is. `who` is `you`, `worker`, `waiting` or `closed`; `label` is the sentence; `tone` is `wait`, `run`, `done`, `fail` or `gray` (the badge colours of the lists) |
+| `facts` | `[{k, v}]` | Due date and planned time of an open task |
+| `summary` | blocks | The task's `## 한눈에` / `## At a glance` section, `[]` without one |
+| `todo` | spans | The person's next step. `[]` when it is not their turn or a decision card asks instead |
+| `decision`, `triage` | card or null | The same cards the list row carries |
+| `close` | `{label, hint}` or null | The "done" button. A tap posts `{task, action: "done"}` to `/api/action` |
+| `result` | `{open, plain, blocks}` or null | What the newest run says it delivered |
+| `reports` | `[{open, title, plain, blocks}]` | Notes the task links to, with the summary each opens with. `plain: false` means the note has no plain summary and its TL;DR is shown |
+| `deps` | `[{slug, title, done}]` | The tasks it waits for |
+| `goal` | spans | The `outcome` line |
+| `sections` | `[{title, blocks, open}]` | The rest of the body. `open` = unfolded at first |
+| `log` | `[{date, x, auto}]` | Progress Log, newest first. `auto` = a line the engine wrote about its own bookkeeping |
+
+`GET /api/run?id=…` → `view`: `result` (as above, without `open`), `stages`
+`[{label, ok}]` and `artifacts` `[{name, label, blocks, truncated}]`.
+
+`GET /api/doc?slug=…&path=…` → `{slug, path, title, updated, summary, sections,
+truncated}`. It has the auth of `/api/status`, and answers `404` for any path the
+task's own file does not link to. Only `.md` files under `Notes/` and
+`Decisions/` count, symlinks resolved.
+
+**Blocks** are a flat list: `{"t": "h", "level", "x"}`, `{"t": "p", "x"}`,
+`{"t": "quote", "x"}`, `{"t": "li", "depth", "x"[, "check"][, "n"]}`,
+`{"t": "code", "text"}`, `{"t": "hr"}`, `{"t": "table", "head", "rows"}`. An
+unknown `t` is drawn as a paragraph. **Spans** (`x`) are
+`{"s"[, "b"][, "c"][, "open"][, "url"]}`: text, bold, code, a ref to open inside
+the dashboard, an outside link. A **ref** is `task:<slug>`, `run:<id>` or
+`doc:<slug>|<path>`. All text is plain: a client escapes it.
+
+Task slugs in text come as the task's title. The list rows' `action` does too.
+
+### 2. Client rules (web and app alike)
+
+1. Order on a task screen: title with state and facts → 한눈에 → 내가 할 일
+   (`todo`, cards, `close`) → 나온 결과 → 읽을 보고서 → 먼저 끝나야 하는 일 →
+   완료 조건 → `sections` → 지난 기록 → 기술 정보. Leave out what is empty.
+2. `reports` are unfolded with their summary when `state.who` is `you`, and a
+   folded list of titles otherwise. A `plain: false` summary gets the note that
+   the report has no plain one.
+3. 완료 조건 is unfolded only when there is neither a summary nor a result.
+4. 지난 기록 is folded; its `auto` lines sit in a second fold inside it.
+5. 기술 정보 is folded and holds the slug, `next_action`, If-Then, `worker_mode`,
+   the worker's note, the agent, the ledger state and the runs. None of these
+   appear above it.
+6. A run screen shows the result, then each artifact folded by its `label`,
+   the newest kind first, then 기술 정보 with the run id and `run.log`.
+7. A cards' button on the detail screen behaves as on the row. After an action
+   that worked, the screen reloads in place.
+
+### 3. Writing for these screens
+
+A report, and a task a person does or decides, opens with `## 한눈에`
+(`## At a glance`): at most five plain bullets with no slugs, file names, PR
+numbers or unexplained abbreviations. The stage prompts and the task templates
+ask for it, and `cli validate` warns when an open human task has none.
+
+### 4. Where each side lives
+
+- Markdown: `todo_system/readable.py`. Assembly: `todo_system/detail_view.py`.
+- Server: `collect_task_detail`, `collect_run_detail`, `collect_doc` and
+  `_post_done` in `scripts/macp_dashboard.py`; `_done` in
+  `todo_system/orchestrator/triage_actions.py`.
+- Web client: `taskDetail`, `runDetail`, `docDetail`, `todoCard`, `blocks`, `sp`.
+- Tests: `todo_system/tests/test_readable.py`, `test_detail_view.py`.
 
 ## Usage vs results
 

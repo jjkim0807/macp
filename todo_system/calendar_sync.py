@@ -459,10 +459,19 @@ def _event_newer_than_md(ev: dict, source_path: str) -> bool:
         return False
 
 
-def _write_scheduled(source_path: str, value: str, note: str | None = None) -> None:
+_MOVE_LINE_RE = re.compile(
+    r"^- \d{4}-\d{2}-\d{2}: 지난 블록 .*자동 재배치(?: \((\d+)번째\))? \(calendar sync\)$")
+
+
+def _write_scheduled(source_path: str, value: str, note: str | None = None,
+                     *, moved: bool = False) -> None:
     """Set `scheduled:` in the task md (the source of truth) and log it. The
     todo-sync daemon then re-imports; the next sync finds md == calendar ==
-    baseline and writes nothing, so there is no ping-pong."""
+    baseline and writes nothing, so there is no ping-pong.
+
+    `moved` marks an automatic move of an overdue block: when the log already
+    ends with such a line it is replaced and counted, so a card left open for a
+    week keeps one bookkeeping line instead of a screenful."""
     from .cli import update_frontmatter_value
     path = _md_path(source_path)
     text = path.read_text(encoding="utf-8")
@@ -471,15 +480,19 @@ def _write_scheduled(source_path: str, value: str, note: str | None = None) -> N
     text = update_frontmatter_value(text, "updated", today)
     if "## Progress Log" in text:
         line = f"- {today}: " + (
-            note or f"캘린더에서 일정을 옮겨 scheduled를 {value}로 맞춤") + " (calendar sync)"
+            note or f"캘린더에서 일정을 옮겨 scheduled를 {value}로 맞춤")
         # Inside the section: after its last entry, before the next `## `
         # heading (`### ` sub-headings stay inside); EOF when it is the last.
         head = re.search(r"^## Progress Log[ \t]*$", text, re.M)
         nxt = re.compile(r"^## ", re.M).search(text, head.end()) if head else None
-        if nxt:
-            text = text[:nxt.start()].rstrip("\n") + f"\n{line}\n\n" + text[nxt.start():]
-        else:
-            text = text.rstrip("\n") + f"\n{line}\n"
+        log, rest = (text[:nxt.start()], "\n" + text[nxt.start():]) if nxt else (text, "")
+        log = log.rstrip("\n")
+        before, _, last = log.rpartition("\n")
+        prev = _MOVE_LINE_RE.match(last) if moved else None
+        if prev:
+            log = before
+            line += f" ({int(prev.group(1) or 1) + 1}번째)"
+        text = f"{log}\n{line} (calendar sync)\n{rest}"
     path.write_text(text, encoding="utf-8")
 
 
@@ -676,7 +689,8 @@ def reschedule_overdue_blocks(service, rows, calendars: Sequence[str],
         moves = plan_overdue_moves(blocks, busy, now)
         for slug, old, new in moves:
             _write_scheduled(paths_by_slug[slug], new,
-                             note=f"지난 블록 {old}이 끝났는데 열려 있어 {new}로 자동 재배치")
+                             note=f"지난 블록 {old}이 끝났는데 열려 있어 {new}로 자동 재배치",
+                             moved=True)
             print(f"calendar: rescheduled overdue block {slug}: {old} -> {new}")
         return moves
     except Exception as exc:  # noqa: BLE001 - never break the sync
