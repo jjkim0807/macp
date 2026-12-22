@@ -32,6 +32,7 @@ Typical patterns:
 - **Compare**: gather options, build a comparison table, end with a single concrete recommendation.
 - **Draft**: write the requested document into the task body or into a new note under `Notes/`.
 - **A choice only a person can make is left over**: do not bury the options in the Progress Log. On the task that carries the choice — the human-owned task, or a new `worker_mode: manual` task when there is none — set `needs_decision: true`, list the options under `decision_options:` (one per line, at most 6), put the question in `next_action` and delete `scheduled:`; the dashboard then asks with buttons and the answer comes back as a Progress Log line.
+- **A step only a person can do is left over**: the `worker_mode: manual` task you write or edit for it holds that step alone. What an agent can do first (a deploy, a beta release, a draft) goes into a worker task of its own, and the person's task waits for it (`worker_mode: blocked`, `on_unblock: manual`, `depends_on:`). Its `## 한눈에` says what they do in one bullet, `**내가 할 일**: …` (`**What I have to do**: …`), written for the moment their turn comes; never progress such as 「지금은 없습니다」, which the dashboard shows from the prerequisites.
 
 After edits:
 1. Update the task body's open checkboxes that are now satisfied (`- [ ]` → `- [x]`).

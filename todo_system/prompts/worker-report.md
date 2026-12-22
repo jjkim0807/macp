@@ -127,6 +127,7 @@ already merged, a UX default) is the worker's: it is made, not asked.
   and record it. A hold for an irreversible step adds the block with that `gate`, so the
   dashboard asks it as a question with one button per option instead of showing your prose.
 - If a next step is only an irreversible choice a person has to make, do not leave it as prose under `## 다음 단계`: raise it as a decision task — on the human-owned task that carries the choice, or a new `worker_mode: manual` task under `<vault_root>/Todo/items/` — with `needs_decision: true`, `decision_options:` (one option per line, at most 6), the question in `next_action` and no `scheduled:`, and name that task in the bullet. Write the question and options in the vault's language, in plain words (no file or class names).
+- If a next step is something only a person can do (try the beta, sign in, pay), the `worker_mode: manual` task you write or edit for it holds that step alone. What an agent can do first (a deploy, a beta release, a draft) goes into a worker task of its own, and the person's task waits for it (`worker_mode: blocked`, `on_unblock: manual`, `depends_on:`). Its `## 한눈에` says what they do in one bullet, `**내가 할 일**: …` (`**What I have to do**: …`), written for the moment their turn comes; never progress such as 「지금은 없습니다」, which the dashboard shows from the prerequisites.
 
 #### `merged: no` requires a reason, and there are two kinds
 

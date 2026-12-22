@@ -96,6 +96,13 @@ no_op: true | false
 it for someone who did not follow the work: no slugs, file or command names, PR numbers or
 unexplained abbreviations.
 
+If the task has you write or edit a person's task (`worker_mode: manual`), put only what a person
+alone can do in it. What an agent can do first (a deploy, a beta release, a draft) is a worker task
+of its own, and the person's task waits for it (`worker_mode: blocked`, `on_unblock: manual`,
+`depends_on:`). Its summary says what they do in one bullet, `**내가 할 일**: …`
+(`**What I have to do**: …`), written for the moment their turn comes; never progress such as
+「지금은 없습니다」, which the dashboard shows from the prerequisites.
+
 Set `overall_status: pass` when the change is made + PR opened (merged or left for
 review as policy dictates), `fail` if you could not complete it, `skip` if the
 task was a no-op. Then print one line: `quick complete: <PR url or branch> status=<...>`.
