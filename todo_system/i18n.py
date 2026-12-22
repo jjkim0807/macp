@@ -85,6 +85,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "dash.view.cancelled": "취소한 일",
         "dash.view.background": "배경",
         "dash.view.steps": "할 일 목록",
+        "dash.view.todo_after": "준비가 끝나면 할 일",
+        "dash.view.todo_later": "때가 되면 할 일",
         "dash.view.due": "마감",
         "dash.view.scheduled": "예정 시간",
         "dash.view.close": "다 했어요 — 닫기",
@@ -694,6 +696,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "validate.plain_summary": (
             "사람이 보는 태스크에 쉬운 요약이 없어요. 본문을 `## 한눈에`(무엇인지·왜·무엇을 하면 되는지 "
             "2~4줄)로 시작하세요 — 대시보드가 이것을 먼저 보여 줍니다"),
+        "validate.agent_step": (
+            "사람 태스크에 에이전트가 할 일이 섞여 있어요: 「{step}」. 별도 워커 태스크로 떼어 내세요 — "
+            "준비라면 이 태스크가 `depends_on`으로 기다리고, 뒷일이라면 그 태스크가 이 태스크를 기다립니다"),
+        "validate.not_yet": (
+            "요약이 지금은 할 일이 없다고 말해요. 차례가 왔을 때 읽을 글로 쓰세요 — 무엇을 기다리는지는 "
+            "대시보드가 `depends_on`·`not_before`를 보고 보여 줍니다"),
         "validate.keystore_no_keytool": (
             "spec 본문이 키스토어/서명을 언급하지만 allowed_tools에 keytool이 없다. "
             "릴리즈 서명 단계에서 워커가 debug 키로 폴백하고 Verify가 blocked_on으로 "
@@ -794,6 +802,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "dash.view.cancelled": "Cancelled",
         "dash.view.background": "Background",
         "dash.view.steps": "Steps",
+        "dash.view.todo_after": "Yours once that is done",
+        "dash.view.todo_later": "Yours when the day comes",
         "dash.view.due": "Due",
         "dash.view.scheduled": "Planned",
         "dash.view.close": "Done — close it",
@@ -1427,6 +1437,13 @@ MESSAGES: dict[str, dict[str, str]] = {
         "validate.plain_summary": (
             "a task for a person has no plain summary; start the body with `## At a glance` "
             "(2-4 bullets: what this is, why, what to do) — the dashboard shows it first"),
+        "validate.agent_step": (
+            "a person's task holds work an agent does: \"{step}\". Move it to a worker task of its "
+            "own — preparation is something this task waits for with `depends_on`; work that "
+            "comes after waits for this task"),
+        "validate.not_yet": (
+            "the summary says there is nothing to do for now. Write it for the moment their turn "
+            "comes — the dashboard shows what it waits for from `depends_on` / `not_before`"),
         "validate.keystore_no_keytool": (
             "the spec body mentions a keystore/signing but allowed_tools has no keytool. "
             "At the release-signing step the worker falls back to a debug key and Verify "

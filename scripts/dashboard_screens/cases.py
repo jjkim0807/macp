@@ -490,7 +490,8 @@ def _case_mobile(v: Vault) -> None:
 
 def _case_detail(v: Vault) -> None:
     """The detail screens (DETAIL_REFS): a card asking for reports to be read, a
-    decision, a finished worker task with its run, and a task without a summary."""
+    decision, a finished worker task with its run, a task without a summary, and a
+    person's task that still waits for a worker's."""
     _case_usual(v)
     notes = v.root / "Notes" / "weekly"
     notes.mkdir(parents=True, exist_ok=True)
@@ -515,6 +516,15 @@ def _case_detail(v: Vault) -> None:
                     f"- {v.day(-2)}: 보안 점검 결과 — [[Notes/weekly/security]]\n"
                     f"- {v.day(-1)}: 지난 블록이 끝나 자동 재배치 (2번째) (calendar sync)\n",
                     encoding="utf-8")
+    v.task("quiz-game-2-beta", "퀴즈 게임 새 베타 내기", mode="auto", repo=SHOP)
+    v.task("quiz-game-3-play", "퀴즈 게임 새 베타 해 보기", mode="blocked", on_unblock="manual",
+           depends_on=("quiz-game-2-beta",), next_action="베타를 내고 답을 받는다")
+    item = v.root / "Todo" / "items" / "quiz-game-3-play.md"
+    head, _, _ = item.read_text(encoding="utf-8").partition("\n# ")
+    item.write_text(head + "\n# 퀴즈 게임 새 베타 해 보기\n\n## 한눈에\n\n"
+                    "- **무엇**: 새 문제 묶음이 재미있는지 직접 해 보고 정합니다.\n"
+                    "- **내가 할 일**: 폰에서 한 판 하고 두 가지에 답합니다.\n"
+                    "  - 문제가 너무 쉬웠나\n  - 또 하고 싶나\n", encoding="utf-8")
     v.task("shop-app-20-search", "상품 검색이 오타도 찾아 주기", mode="auto", status="done", repo=SHOP)
     v.ledger("shop-app-20-search", "done", minutes_ago=30, repo=SHOP)
     v.run("shop-app-20-search", minutes_ago=50,
@@ -528,7 +538,7 @@ def _case_detail(v: Vault) -> None:
 # for that task's newest run.
 DETAIL_REFS = {"detail": ("task:weekly-read", "doc:weekly-read|Notes/weekly/cost.md",
                           "task:shop-app-20-search", "run:shop-app-20-search",
-                          "task:shop-app-7-pick-payment")}
+                          "task:shop-app-7-pick-payment", "task:quiz-game-3-play")}
 
 CASES = {
     "empty": _case_empty,

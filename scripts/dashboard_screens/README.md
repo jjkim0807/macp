@@ -32,7 +32,7 @@ For every case, `capture.py`:
 | `blocked-mix` | prerequisite chains of both owners, a hand-blocked task, start dates ahead, a parked chain |
 | `failed-parked` | failed runs (retrying, usage limit, taken over by hand) and tasks waiting for a person |
 | `mobile` | the ordinary day plus long titles and options, at 390 px, light and dark |
-| `detail` | the detail screens of `cases.DETAIL_REFS`: a card with reports to read, a report, a finished task, its run and a task without a summary |
+| `detail` | the detail screens of `cases.DETAIL_REFS`: a card with reports to read, a report, a finished task, its run, a task without a summary and a person's task that waits for a worker's |
 
 Every name, title and URL in `cases.py` is made up (`example.*` repositories).
 

@@ -17,7 +17,8 @@ same thing and neither carries a markdown parser (docs/dashboard-parity.md
 * Links name things: `[[some-task]]`, or a bare slug the vault knows, becomes
   that task's title with `open: "task:<slug>"`; a note becomes its heading.
 * split_sections() / summary_of() find the plain summary (SUMMARY_HEADINGS) a
-  report or a task starts with, and the Progress Log.
+  report or a task starts with, and the Progress Log. split_todo() takes the
+  "what I have to do" line out of a summary.
 
 Standard library only; reads files, writes nothing.
 """
@@ -31,6 +32,12 @@ from pathlib import Path
 # `## 한눈에` is the plain-language summary the prompts and templates ask for.
 SUMMARY_HEADINGS = ("한눈에", "at a glance")
 TLDR_HEADINGS = ("tl;dr", "tldr", "요약", "summary")
+# The summary's line that says what the person does: `- **내가 할 일**: …`.
+_TODO_RE = re.compile(r"\s*(?:(?:내가|제가) 할 일|what (?:i|you) have to do)\s*(?:[:：—–-]\s*|$)", re.I)
+# "없음", "없습니다. 자동으로 …", "지금은 없습니다." — but not "지금은 없습니다. 1월에 …".
+_NOTHING_RE = re.compile(r"(?:없음|없습니다|없어요|없다)(?![\w가-힣])|(?:none|nothing)\s*(?:[.!,;:—–-]|$)"
+                         r"|[^.!?]{0,30}\s없(?:음|습니다|어요|다)[.!]?$"
+                         r"|nothing\b[^.!?]*[.!]?$", re.I)
 LOG_HEADING = "progress log"
 DOC_ROOTS = ("Notes", "Decisions")       # what a task may open inside the dashboard
 TEXT_MAX = 60_000                        # chars parsed of one file
@@ -330,6 +337,55 @@ def summary_of(body: str, links: Links | None = None) -> dict | None:
                 return {"plain": is_plain,
                         "blocks": blocks if is_plain else blocks[:TLDR_BLOCKS_MAX]}
     return None
+
+
+def _text(spans: list[dict]) -> str:
+    return "".join(s["s"] for s in spans)
+
+
+def _drop_chars(spans: list[dict], n: int) -> list[dict]:
+    out = []
+    for s in spans:
+        if n < len(s["s"]):
+            out.append({**s, "s": s["s"][n:]} if n else s)
+        n = max(0, n - len(s["s"]))
+    return out
+
+
+def split_todo(blocks: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(todo, rest): the spans of a summary's to-do line (TODO_LABELS, label taken
+    off) and the blocks without it. What hangs under the line (deeper bullets, a
+    list under a bare label, the text under a heading) comes with it, on one line.
+    `todo` is [] when the summary has no such line."""
+    todo: list[dict] = []
+    rest: list[dict] = []
+    i = 0
+    while i < len(blocks):
+        b = blocks[i]
+        i += 1
+        m = _TODO_RE.match(_text(b["x"])) if b["t"] in ("h", "p", "li") else None
+        if m is None:
+            rest.append(b)
+            continue
+        own = _drop_chars(b["x"], m.end())
+        if todo and own:
+            todo.append({"s": " "})
+        todo += own
+        while i < len(blocks) and "x" in blocks[i]:
+            c = blocks[i]
+            under = (c["t"] != "h" if b["t"] == "h" else
+                     c["t"] == "li" and (c["depth"] > b["depth"] if b["t"] == "li" else not own))
+            if not under:
+                break
+            mark = (c.get("n") or "·") + " " if c["t"] == "li" else ""
+            todo += [{"s": (" " if todo else "") + mark}, *c["x"]]
+            i += 1
+    return todo, rest
+
+
+def says_nothing(spans: list[dict]) -> bool:
+    """A to-do line that only says there is nothing to do."""
+    return bool(_NOTHING_RE.match(_text(spans).strip()))
 
 
 def parse_log(text: str, links: Links | None = None) -> list[dict]:

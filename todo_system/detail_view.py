@@ -60,18 +60,46 @@ def state_of(status: str, mode: str, ledger: dict, *, open_deps: bool, later: st
     return {"who": "worker", "label": _t("queued"), "tone": "run"}
 
 
-def closable(md: dict, ledger: dict, *, open_deps: bool, umbrella: bool) -> bool:
+def closable(md: dict, ledger: dict, *, open_deps: bool, umbrella: bool,
+             later: bool = False) -> bool:
     """A person may mark this task done from the screen: an open `manual` task
-    that raises no question, waits for nothing and has no run in flight. A task
-    behind a `human_gate` is left out, since closing it releases what the gate
-    holds back."""
+    that raises no question, waits for nothing (no unfinished prerequisite, no
+    start date ahead) and has no run in flight. A task behind a `human_gate` is
+    left out, since closing it releases what the gate holds back."""
     from .orchestrator.triage import _flag, _md_str, md_decision
 
     return (bool(md) and not is_closed(_md_str(md, "status"))
             and _md_str(md, "worker_mode").lower() == "manual"
             and not md_decision(md) and _flag(md.get("human_gate")) is not True
-            and not open_deps and not umbrella
+            and not open_deps and not later and not umbrella
             and ledger.get("state") not in _IN_FLIGHT)
+
+
+def lands_on(md: dict) -> str:
+    """The `worker_mode` a task has or, while it is `blocked`, the one its finished
+    prerequisites give it (`on_unblock`, default `auto`, as task_deps reads it)."""
+    def value(key: str) -> str:
+        return str(md.get(key) or "").split("#")[0].strip().strip("'\"").lower()
+
+    mode = value("worker_mode")
+    return (value("on_unblock") or "auto") if mode == "blocked" else mode
+
+
+def _persons(md: dict) -> bool:
+    """The task is a person's, now or once what it waits for is over."""
+    from .orchestrator.triage import md_decision
+    from .task_deps import AUTO_WORKER_MODES
+
+    return md_decision(md) or lands_on(md) not in AUTO_WORKER_MODES
+
+
+def _one_todo(found: dict | None, *, drop: bool) -> dict | None:
+    """A quoted summary (a run's, a report's) next to the person's own to-do: its
+    "nothing for you to do" line goes, and with `drop` any to-do line does."""
+    if not found:
+        return found
+    line, rest = rd.split_todo(found["blocks"])
+    return {**found, "blocks": rest} if line and (drop or rd.says_nothing(line)) else found
 
 
 def run_result(run_dir: Path, links: rd.Links) -> dict | None:
@@ -118,7 +146,9 @@ def task_view(slug: str, md_text: str, *, md: dict, task: dict, ledger: dict, va
     deps = [{"slug": d, "title": rd.plain(titles.get(d) or d), "done": is_closed(s)}
             for d, s in dep_status.items()]
     open_deps = any(not d["done"] for d in deps)
-    can_close = closable(md, ledger, open_deps=open_deps, umbrella=umbrella)
+    can_close = closable(md, ledger, open_deps=open_deps, umbrella=umbrella, later=bool(later))
+    if open_deps and ledger.get("state") != "awaiting_human":
+        decision = None                      # nothing to decide yet, as in the lists
     state = state_of(status, mode, ledger, open_deps=open_deps, later=later,
                      asks=bool(decision or triage))
     yours = state["who"] == "you"
@@ -132,10 +162,28 @@ def task_view(slug: str, md_text: str, *, md: dict, task: dict, ledger: dict, va
         else:
             rest.append((title, text))
 
+    # One source for what the person does: the summary's own line, else next_action.
+    # On their turn it is `todo`, unless a card asks instead (a decision, or the
+    # card of a worker's parked run, whose next_action was written for the worker).
+    # Before their turn it waits in a folded section.
+    line, summary = rd.split_todo(summary)
+    persons = _persons(md)
+    step = rd.parse_inline(task.get("next_action") or "", links)
+    todo, sections = [], _sections(rest, links, opened=yours)
+    if yours and not decision and (persons or not triage):
+        todo = line or step
+    elif not is_closed(status) and not decision:
+        then = line if line and not rd.says_nothing(line) else step if persons else []
+        if then:
+            name = _t("todo_later" if persons and later and not open_deps else "todo_after")
+            sections.insert(0, {"title": name, "blocks": [{"t": "p", "x": then}], "open": False})
+
     reports = []
     for path in rd.linked_docs(body, links)[:REPORTS_MAX]:
         text = rd.strip_frontmatter(rd.read_text(Path(vault) / path))
         found = rd.summary_of(text, links) or {"plain": False, "blocks": []}
+        if yours:
+            found = _one_todo(found, drop=False)
         reports.append({"open": f"doc:{slug}|{path}", "title": rd.doc_title(Path(vault) / path),
                         "plain": found["plain"], "blocks": found["blocks"]})
 
@@ -143,6 +191,8 @@ def task_view(slug: str, md_text: str, *, md: dict, task: dict, ledger: dict, va
     for d in run_dirs:                       # the newest run that left something to read
         found = run_result(d, links)
         if found:
+            if yours:
+                found = _one_todo(found, drop=bool(todo))
             result = {"open": f"run:{d.name}", **found}
             break
 
@@ -156,15 +206,14 @@ def task_view(slug: str, md_text: str, *, md: dict, task: dict, ledger: dict, va
         "state": state,
         "facts": facts,
         "summary": summary,
-        "todo": (rd.parse_inline(task.get("next_action") or "", links)
-                 if yours and not decision else []),
+        "todo": todo,
         "goal": rd.parse_inline(task.get("outcome") or "", links),
         "result": result,
         "reports": reports,
         "deps": deps,
         # A person's own task is short and is the thing to read; a worker's is a
         # specification, folded until someone wants it.
-        "sections": _sections(rest, links, opened=yours),
+        "sections": sections,
         "log": log,
         "decision": decision,
         "triage": triage,

@@ -487,6 +487,55 @@ def _check_plain_summary(fm: dict, body: str) -> list[Issue]:
     return [Issue(WARN, "body", _i18n.t("validate.plain_summary"))]
 
 
+# Work an agent does, as task files word it: the session (or worker) as the one
+# who acts, or a step tagged with its doer, "(대화형 세션, 30분)" / "(agent)".
+# Telling the session something ("대화형 세션에 말한다") is the person's own step,
+# and so is answering what it asks or using what it already made.
+_AGENT_STEP_RE = re.compile(
+    r"대화(?:형)?\s*세션이\s+(?!물|묻|여쭤|만든\s|만들어\s*[둔준]|보낸\s|보내\s*준|알려\s*준|올린\s|올려\s*[둔준]|준비한\s)"
+    r"|\(\s*(?:본부\s*)?(?:대화(?:형)?\s*세션|에이전트|워커|agent|worker|(?:interactive|chat)\s+session)\s*[),:·/—–-]"
+    r"|\b(?:interactive|chat)\s+session\s+(?:will\s+)?(?:prepare|build|deploy|publish|make|write|run|release|ship)s?\b",
+    re.IGNORECASE,
+)
+_OPEN_STEP_RE = re.compile(r"^\s*[-*+]\s+\[ \]\s+(.*)$", re.M)
+# Progress written into a summary: "지금은 없습니다", "아직 할 일이 없습니다", "nothing for now".
+_NOT_YET_RE = re.compile(
+    r"(?:지금|현재|아직|당장)(?:은|는)?\s*(?:(?:내가\s*)?할\s*(?:일|것)(?:이|은)?\s*)?없(?:음|습니다|어요|다)"
+    r"|\bnothing(?:\s+to\s+do)?\s+(?:for\s+now|right\s+now|yet|at\s+the\s+moment)\b",
+    re.IGNORECASE,
+)
+
+
+def _check_person_steps(fm: dict, body: str) -> list[Issue]:
+    """A person's open task holds only what a person can do, worded for their turn.
+
+    With an agent's preparation inside, the task turns up as "your turn" while the
+    preparation nobody started is still to do, and its summary then says "nothing
+    for now" (2026-12-22). The preparation belongs in a worker task this one waits
+    for; the screens show the progress from there. A `blocked` task that goes to a
+    person when its prerequisites finish is read the same way."""
+    from . import readable as rd
+    from .detail_view import lands_on
+    from .task_deps import HUMAN_WORK_MODES
+
+    if _scalar_text(fm.get("status", "open")).lower() != "open" or lands_on(fm) not in HUMAN_WORK_MODES:
+        return []
+    issues: list[Issue] = []
+    spots = [("next_action", str(fm.get("next_action") or ""))]
+    spots += [("body", m.group(1)) for m in _OPEN_STEP_RE.finditer(body)]
+    for field, text in spots:
+        if _AGENT_STEP_RE.search(text):
+            quote = text if len(text) <= 60 else text[:59] + "…"
+            issues.append(Issue(WARN, field, _i18n.t("validate.agent_step", step=quote)))
+    summary = [b for title, text in rd.split_sections(body) if rd.is_summary(title)
+               for b in rd.parse_blocks(text)]
+    line, _ = rd.split_todo(summary)
+    said = "\n".join("".join(s["s"] for s in b["x"]) for b in summary if "x" in b)
+    if _NOT_YET_RE.search(said) or rd.says_nothing(line):
+        issues.append(Issue(WARN, "body", _i18n.t("validate.not_yet")))
+    return issues
+
+
 def validate_frontmatter(fm: dict, body: str = "") -> list[Issue]:
     """Check the fields worker.py reads. Order: errors first, then warnings."""
     issues: list[Issue] = []
@@ -676,6 +725,7 @@ def validate_frontmatter(fm: dict, body: str = "") -> list[Issue]:
     issues.extend(_check_template_placeholders(fm))
     issues.extend(_check_actions_dependency(fm))
     issues.extend(_check_human_time_block(fm))
+    issues.extend(_check_person_steps(fm, body))
     issues.extend(_check_location(fm))
 
     for numeric in ("max_turns", "priority"):
