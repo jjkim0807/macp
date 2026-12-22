@@ -56,27 +56,37 @@ BUCKET_LIMITS = {"1m": 1440, "1h": 168, "1d": 31}
 
 # List prices in USD per million tokens (MTok), by model-name prefix.
 #
-# Published at https://platform.claude.com/docs/en/about-claude/pricing. Two
-# models' input/output are pinned by tests that reprice a real sample to its
-# billed total:
+# Published at https://platform.claude.com/docs/en/about-claude/pricing (every
+# entry below matched the page on 2026-12-22). Tests reprice real samples to
+# their billed totals:
 # - ``claude-sonnet-5``: 2026-10-16, uncached in 8,713 / out 5,949 = $0.0769.
+# - ``claude-sonnet-5-5``: 2026-12-13..19, uncached in 93,209 / 5m write 84,718 /
+#   read 78,971 / out 29,424 = $0.7004. Cache reads cost half the Sonnet 5 rate,
+#   so 5.5 and 5.6 need their own entries (the longest matching prefix wins).
+# - ``claude-opus-5-5``: 2026-09-01..12-21, uncached in 89,778 / out 4,098 =
+#   $0.4411.
 # - ``claude-haiku-5-5``: 2026-12-13..19, uncached in 208,078 / out 24,404 =
-#   $0.0330. These are the rates for prompts up to 100,000 tokens (page read
-#   2026-12-22). Longer prompts cost 5x, which summed token counts cannot show,
-#   so usage with such prompts is under-priced here; ``cost`` has the billed sum.
-# Not pinned: the cache tiers, which use the multipliers 5m write = 1.25x input,
-# 1h write = 2x input, read = 0.1x input (Sonnet 5.5, priced here by the
-# ``claude-sonnet-5`` prefix, is published at 0.05x for reads), and
-# ``claude-opus-5-5``, whose entry is above the published $4 / $20 as of
-# 2026-12-22. Models with no entry render ``(no price)``.
+#   $0.0330. These are the rates for prompts up to 100,000 tokens. Longer
+#   prompts cost 5x, which summed token counts cannot show, so usage with such
+#   prompts is under-priced here; ``cost`` has the billed sum.
+# The cache-read multiplier differs by model, so copy the published cache prices
+# rather than deriving them from input. Models with no entry render ``(no price)``.
 PRICES: dict[str, dict[str, float]] = {
     "claude-sonnet-5": {
         "input": 2.00, "output": 10.00,
         "cache_write_5m": 2.50, "cache_write_1h": 4.00, "cache_read": 0.20,
     },
+    "claude-sonnet-5-5": {
+        "input": 2.00, "output": 10.00,
+        "cache_write_5m": 2.50, "cache_write_1h": 4.00, "cache_read": 0.10,
+    },
+    "claude-sonnet-5-6": {
+        "input": 2.00, "output": 10.00,
+        "cache_write_5m": 2.50, "cache_write_1h": 4.00, "cache_read": 0.10,
+    },
     "claude-opus-5-5": {
-        "input": 15.00, "output": 75.00,
-        "cache_write_5m": 18.75, "cache_write_1h": 30.00, "cache_read": 1.50,
+        "input": 4.00, "output": 20.00,
+        "cache_write_5m": 5.00, "cache_write_1h": 8.00, "cache_read": 0.20,
     },
     "claude-haiku-5-5": {
         "input": 0.10, "output": 0.50,
