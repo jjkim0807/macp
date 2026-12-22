@@ -14,7 +14,7 @@ import sqlite3
 from pathlib import Path
 
 from .. import not_before as nb_gate
-from ..sqlite_ro import ro_uri
+from ..sqlite_ro import connect_ro
 from . import repos
 from .orchestrator import Task
 from .statuses import CLOSED_STATUSES as CLOSED_STATUSES
@@ -57,8 +57,7 @@ def _fm_bool(v) -> bool | None:
 def _open_leaf_rows(db_path: str | Path) -> tuple[list, bool, bool]:
     """(rows, has_auto_merge, has_not_before) — every open, non-parent task row,
     read-only. Shared by load_dispatchable and the queue-view loaders."""
-    uri = ro_uri(db_path)
-    con = sqlite3.connect(uri, uri=True)
+    con = connect_ro(db_path)
     con.row_factory = sqlite3.Row
     try:
         # auto_merge / not_before are added by import-md's migration; tolerate a
@@ -309,7 +308,7 @@ def load_blocked(db_path: str | Path = DEFAULT_DB) -> list[dict]:
     markdown says `status: done` (a missing predecessor is not done).
     `{"slug", "title", "path", "waiting_on"}` in DB order."""
     rows, _, _ = _open_leaf_rows(db_path)
-    con = sqlite3.connect(ro_uri(db_path), uri=True)
+    con = connect_ro(db_path)
     try:
         status = {s: ((st or "").lower(), p or "")
                   for s, st, p in con.execute("SELECT slug, status, path FROM tasks")}
@@ -346,7 +345,7 @@ def load_blocked(db_path: str | Path = DEFAULT_DB) -> list[dict]:
 def task_meta(db_path: str | Path = DEFAULT_DB) -> dict[str, dict]:
     """slug -> {"priority": float|None, "updated": str} for the queue rows.
     Columns a DB predates read as None / ""."""
-    con = sqlite3.connect(ro_uri(db_path), uri=True)
+    con = connect_ro(db_path)
     con.row_factory = sqlite3.Row
     try:
         present = {row[1] for row in con.execute("PRAGMA table_info(tasks)")}
@@ -390,8 +389,7 @@ def parents_needing_review(db_path: str | Path = DEFAULT_DB) -> list[dict]:
     Read-only; returns `{"slug", "title", "n_children"}`. Surfacing only —
     nothing here closes anything.
     """
-    uri = ro_uri(db_path)
-    con = sqlite3.connect(uri, uri=True)
+    con = connect_ro(db_path)
     con.row_factory = sqlite3.Row
     try:
         rows = con.execute(
@@ -435,8 +433,7 @@ def child_status_rollup(parent_slug: str, db_path: str | Path = DEFAULT_DB) -> d
     leaf). Read-only; never the authority on closing by itself — the caller still
     gates on the ledger park signal.
     """
-    uri = ro_uri(db_path)
-    con = sqlite3.connect(uri, uri=True)
+    con = connect_ro(db_path)
     con.row_factory = sqlite3.Row
     try:
         row = con.execute(
@@ -468,7 +465,7 @@ def parents_with_open_children(db_path: str | Path = DEFAULT_DB) -> set[str]:
     Read-only; a missing or unreadable DB is an empty set (fail open to the old
     behavior — the parent shows as parked, which is noisy but never hides work)."""
     try:
-        con = sqlite3.connect(ro_uri(db_path), uri=True)
+        con = connect_ro(db_path)
     except sqlite3.Error:
         return set()
     try:

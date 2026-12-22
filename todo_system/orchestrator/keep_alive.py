@@ -32,11 +32,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import sqlite3
 import sys
 from pathlib import Path
 
 from .. import paths
+from ..sqlite_ro import connect_ro
 
 # Vault-data root, as planner_mode / followups resolve it.
 _ROOT = paths.vault_root(start=paths.vault_search_start())
@@ -101,7 +101,7 @@ def actionable_slugs(db_path: Path | None = None,
     """Open actionable task slugs minus failed ones. The DB is opened read-only
     so a missing one is never created; errors propagate to the caller."""
     db = Path(db_path) if db_path else DB_PATH
-    con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+    con = connect_ro(db)
     try:
         open_auto = {r[0] for r in con.execute(ACTIONABLE_SQL)}
     finally:
@@ -115,7 +115,7 @@ def scheduled_slugs(db_path: Path | None = None,
     """Open actionable slugs held by a not_before within `horizon_days` from
     now, minus failed ones. Read-only like `actionable_slugs`; errors propagate."""
     db = Path(db_path) if db_path else DB_PATH
-    con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+    con = connect_ro(db)
     try:
         rows = {r[0] for r in con.execute(SCHEDULED_SQL, (f"+{int(horizon_days)} days",))}
     finally:
