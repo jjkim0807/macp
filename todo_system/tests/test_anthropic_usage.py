@@ -109,6 +109,40 @@ def test_usage_prices_haiku_5_5_at_the_billed_rate(monkeypatch, capsys):
     assert rows[0]["cost_usd"] == pytest.approx(0.033011, abs=5e-6)
 
 
+def test_usage_prices_opus_5_5_at_the_billed_rate(monkeypatch, capsys):
+    # 2026-09-01..12-21 sample: in 89,778 / out 4,098, no cache, billed $0.44107.
+    _install(monkeypatch, [{
+        "data": [_usage_bucket(89778, 4098, model="claude-opus-5-5")],
+        "has_more": False,
+    }])
+    rc = anthropic_usage.main([
+        "usage", "--since", "2026-09-01T00:00Z", "--until", "2026-12-22T00:00Z", "--json",
+    ])
+    assert rc == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert len(rows) == 1
+    assert rows[0]["cost_usd"] == pytest.approx(0.44107, abs=5e-6)
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-sonnet-5-6"])
+def test_usage_prices_sonnet_5_5_and_5_6_cache_reads_at_the_billed_rate(
+    monkeypatch, capsys, model,
+):
+    # 2026-12-13..19 Sonnet 5.5 sample, billed $0.700352. Sonnet 5.6 has the same
+    # list prices. The claude-sonnet-5 read rate would give $0.708247.
+    bucket = _usage_bucket(93209, 29424, model=model)
+    bucket["results"][0]["cache_creation"] = {"ephemeral_5m_input_tokens": 84718}
+    bucket["results"][0]["cache_read_input_tokens"] = 78971
+    _install(monkeypatch, [{"data": [bucket], "has_more": False}])
+    rc = anthropic_usage.main([
+        "usage", "--since", "2026-12-13T00:00Z", "--until", "2026-12-20T00:00Z", "--json",
+    ])
+    assert rc == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert len(rows) == 1
+    assert rows[0]["cost_usd"] == pytest.approx(0.700352, abs=5e-6)
+
+
 def test_unknown_model_renders_no_price(monkeypatch, capsys):
     _install(monkeypatch, [{
         "data": [_usage_bucket(100, 100, model="claude-future-9")],
