@@ -124,6 +124,30 @@ def test_usage_prices_opus_5_5_at_the_billed_rate(monkeypatch, capsys):
     assert rows[0]["cost_usd"] == pytest.approx(0.44107, abs=5e-6)
 
 
+def test_usage_prices_opus_5_6_at_the_list_rate(monkeypatch, capsys):
+    # Not a billed sample: 100k uncached ($0.40) + 100k 5m write ($0.50) + 100k 1h
+    # write ($0.80) + 1M read ($0.20) + 10k out ($0.20) at the list prices.
+    bucket = _usage_bucket(100_000, 10_000, model="claude-opus-5-6")
+    bucket["results"][0]["cache_creation"] = {
+        "ephemeral_5m_input_tokens": 100_000,
+        "ephemeral_1h_input_tokens": 100_000,
+    }
+    bucket["results"][0]["cache_read_input_tokens"] = 1_000_000
+    response = {"data": [bucket], "has_more": False}
+    _install(monkeypatch, [response, response])
+    argv = ["usage", "--since", "2026-12-15T00:00Z", "--until", "2026-12-22T00:00Z"]
+
+    assert anthropic_usage.main([*argv, "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert len(rows) == 1
+    assert rows[0]["cost_usd"] == pytest.approx(2.10)
+
+    assert anthropic_usage.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "$2.1000" in out
+    assert "(no price)" not in out
+
+
 @pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-sonnet-5-6"])
 def test_usage_prices_sonnet_5_5_and_5_6_cache_reads_at_the_billed_rate(
     monkeypatch, capsys, model,
