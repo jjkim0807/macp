@@ -56,12 +56,19 @@ BUCKET_LIMITS = {"1m": 1440, "1h": 168, "1d": 31}
 
 # List prices in USD per million tokens (MTok), by model-name prefix.
 #
-# Only ``claude-sonnet-5``'s input/output are pinned by a test: the 2026-10-16
-# sample (uncached in 8,713 / out 5,949) must reprice to the billed total
-# $0.0769, which back-solves to input $2.00 / output $10.00 per MTok. The other
-# models and the cache tiers are the published list prices and the standard
-# prompt-caching multipliers (5m write = 1.25x input, 1h write = 2x input, read
-# = 0.1x input). Models with no entry render ``(no price)``.
+# Published at https://platform.claude.com/docs/en/about-claude/pricing. Two
+# models' input/output are pinned by tests that reprice a real sample to its
+# billed total:
+# - ``claude-sonnet-5``: 2026-10-16, uncached in 8,713 / out 5,949 = $0.0769.
+# - ``claude-haiku-5-5``: 2026-12-13..19, uncached in 208,078 / out 24,404 =
+#   $0.0330. These are the rates for prompts up to 100,000 tokens (page read
+#   2026-12-22). Longer prompts cost 5x, which summed token counts cannot show,
+#   so usage with such prompts is under-priced here; ``cost`` has the billed sum.
+# Not pinned: the cache tiers, which use the multipliers 5m write = 1.25x input,
+# 1h write = 2x input, read = 0.1x input (Sonnet 5.5, priced here by the
+# ``claude-sonnet-5`` prefix, is published at 0.05x for reads), and
+# ``claude-opus-5-5``, whose entry is above the published $4 / $20 as of
+# 2026-12-22. Models with no entry render ``(no price)``.
 PRICES: dict[str, dict[str, float]] = {
     "claude-sonnet-5": {
         "input": 2.00, "output": 10.00,
@@ -72,8 +79,8 @@ PRICES: dict[str, dict[str, float]] = {
         "cache_write_5m": 18.75, "cache_write_1h": 30.00, "cache_read": 1.50,
     },
     "claude-haiku-5-5": {
-        "input": 1.00, "output": 5.00,
-        "cache_write_5m": 1.25, "cache_write_1h": 2.00, "cache_read": 0.10,
+        "input": 0.10, "output": 0.50,
+        "cache_write_5m": 0.125, "cache_write_1h": 0.20, "cache_read": 0.01,
     },
 }
 

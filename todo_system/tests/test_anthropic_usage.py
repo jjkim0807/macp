@@ -94,6 +94,21 @@ def test_usage_sums_buckets_and_prices_at_list_rate(monkeypatch, capsys):
     assert transport.query(0)["group_by[]"] == ["model", "api_key_id"]
 
 
+def test_usage_prices_haiku_5_5_at_the_billed_rate(monkeypatch, capsys):
+    # 2026-12-13..19 sample: in 208,078 / out 24,404, no cache, billed $0.033011.
+    _install(monkeypatch, [{
+        "data": [_usage_bucket(208078, 24404, model="claude-haiku-5-5")],
+        "has_more": False,
+    }])
+    rc = anthropic_usage.main([
+        "usage", "--since", "2026-12-13T00:00Z", "--until", "2026-12-20T00:00Z", "--json",
+    ])
+    assert rc == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert len(rows) == 1
+    assert rows[0]["cost_usd"] == pytest.approx(0.033011, abs=5e-6)
+
+
 def test_unknown_model_renders_no_price(monkeypatch, capsys):
     _install(monkeypatch, [{
         "data": [_usage_bucket(100, 100, model="claude-future-9")],
