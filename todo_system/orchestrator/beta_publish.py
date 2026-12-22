@@ -902,7 +902,26 @@ def _load_sweep_state(path: Path | str) -> dict:
 def _save_sweep_state(path: Path | str, data: dict) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # Replace, never rewrite in place: a kill mid-write would leave a truncated
+    # file, which loads as {} and drops every backoff record.
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def _record_repo_state(path: Path | str, repo_name: str, entry: dict | None) -> None:
+    """Set (or, with ``None``, clear) one repo's sweep record on disk.
+
+    Re-reads the file first: the tick writes its pid/timer fields to the same
+    file while the sweep runs, and a copy loaded earlier would undo them.
+    """
+    state = _load_sweep_state(path)
+    repos: dict = state.setdefault("repos", {})
+    if entry is None:
+        repos.pop(repo_name, None)
+    else:
+        repos[repo_name] = entry
+    _save_sweep_state(path, state)
 
 
 def in_backoff(state_entry: dict | None, sha: str, now: float,
@@ -1106,8 +1125,7 @@ def sweep_unpublished(
         return []
 
     candidates = find_unpublished(config, watermarks, ls_remote=resolve_sha, progress=progress)
-    state = _load_sweep_state(state_path)
-    repo_state: dict = state.setdefault("repos", {})
+    repo_state: dict = _load_sweep_state(state_path).get("repos") or {}
     published: list[str] = []
     attempts = 0
 
@@ -1128,6 +1146,15 @@ def sweep_unpublished(
             continue
 
         attempts += 1
+        # Record the attempt as failed BEFORE it starts; only success clears it. A
+        # sweep that dies mid-build (SIGTERM's SystemExit, which the except below
+        # does not catch, or a SIGKILL, which runs no code at all) then still
+        # leaves its backoff. On 2026-12-22 an OOM-killed build left none and
+        # restarted every ~16 min. A runner restart does not get here: the sweep
+        # runs in its own scope (see _spawn_detached).
+        alerted = (prev or {}).get("alerted_sha")
+        record = {"sha": sha, "failed_ts": now, "alerted_sha": alerted}
+        _record_repo_state(state_path, name, record)
         try:
             note = _publish_in_worktree(
                 cand, checkout, worktree_root=worktree_root, run=run, publish=publish,
@@ -1135,8 +1162,6 @@ def sweep_unpublished(
                             "watermark_path": watermark_path, "lock_dir": lock_dir,
                             "run": run, "notify": notify, "cumulative_notes": True})
         except Exception as e:                   # noqa: BLE001 — contained to this repo
-            alerted = (prev or {}).get("alerted_sha")
-            repo_state[name] = {"sha": sha, "failed_ts": now, "alerted_sha": alerted}
             msg = compose_alert(
                 f"❌ [베타 catch-up 실패] {name} main {sha[:9]} — {SWEEP_FAIL_BACKOFF_S // 3600}시간 후 재시도",
                 tail=f"{type(e).__name__}: {e}")
@@ -1144,12 +1169,13 @@ def sweep_unpublished(
             if alerted != sha:                   # one alert per sha, not per sweep
                 with contextlib.suppress(Exception):
                     notify(msg)
-                repo_state[name]["alerted_sha"] = sha
+                _record_repo_state(state_path, name, {**record, "alerted_sha": sha})
             continue
-        repo_state.pop(name, None)               # success clears the failure record
+        _record_repo_state(state_path, name, None)   # success clears the failure record
         if note:
             published.append(note)
 
+    state = _load_sweep_state(state_path)
     state["last_sweep_ts"] = now                 # informational; the gate's timer
                                                  # is last_tick_ts, set at spawn
     if state.get("pid") == os.getpid():          # this process is done; free the gate
@@ -1330,6 +1356,9 @@ def spawn_sweep_if_due(
             return False
 
     new_pid = spawn()
+    # spawn() can wait up to _SCOPE_PROBE_S, long enough for the child to record
+    # its attempt — re-read so this write does not drop it.
+    state = _load_sweep_state(state_path)
     state["pid"] = new_pid
     state["pid_ts"] = now
     state["last_tick_ts"] = now
