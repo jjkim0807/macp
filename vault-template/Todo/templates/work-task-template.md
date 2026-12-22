@@ -18,7 +18,9 @@ review_cycle: weekly
 ## At a glance
 
 <!-- 2–4 plain bullets: what this is, why it matters, what you do. No ids, file names or
-unexplained abbreviations. The dashboard shows this first. -->
+unexplained abbreviations. The dashboard shows this first, and a `- **What I have to do**: …`
+bullet as your to-do once it is your turn. Keep only steps you alone can do here: what an agent
+can prepare is a worker task this one waits for (`depends_on`). -->
 
 ## Steps
 

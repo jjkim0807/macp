@@ -3058,19 +3058,19 @@ function resCard(r){return r?card(`<h2>@@dash.js.result@@</h2>${blocks(r.blocks)
 const taskRunRow=r=>{const n=r.run||'';return `<div class="row clk" data-open="run:${esca(n)}"><div class="main"><div class="mono">${esc(n.slice(0,4))}-${esc(n.slice(4,6))}-${esc(n.slice(6,8))} ${hm(r.when)}</div><div class="note">${stages(r.stages)||'—'}</div></div><span class="age">›</span></div>`};
 // Everything a person rarely needs, in one fold: ids, routing, the runs and their stages.
 function techCard(d){
-  const t=d.task||{},l=d.ledger||{},runs=d.runs||[];
-  return fold('@@dash.js.tech@@',`${idLine(d.slug)}${kv('@@dash.js.next_action@@',t.next_action)}${kv('If-Then',t.if_then)}${kv('worker_mode',t.worker_mode)}${kv('@@dash.js.worker_note@@',l.note)}${kv('agent',l.agent)}${l.state?`<div class="kv">${badge(l.state)}${l.refail?` <span class="age">↻${l.refail}</span>`:''} <span class="age mono">${esc(l.age||'')}</span></div>`:''}${runs.length?`<div class="kv"><div class="k">@@dash.js.runs@@ ${runs.length}</div></div><div class="list">${runs.map(taskRunRow).join('')}</div>`:''}`,false);
+  const t=d.task||{},l=d.ledger||{},runs=d.runs||[],said=d.view&&/^(you|waiting)$/.test(d.view.state.who);
+  return fold('@@dash.js.tech@@',`${idLine(d.slug)}${said?'':kv('@@dash.js.next_action@@',t.next_action)}${kv('If-Then',t.if_then)}${kv('worker_mode',t.worker_mode)}${kv('@@dash.js.worker_note@@',l.note)}${kv('agent',l.agent)}${l.state?`<div class="kv">${badge(l.state)}${l.refail?` <span class="age">↻${l.refail}</span>`:''} <span class="age mono">${esc(l.age||'')}</span></div>`:''}${runs.length?`<div class="kv"><div class="k">@@dash.js.runs@@ ${runs.length}</div></div><div class="list">${runs.map(taskRunRow).join('')}</div>`:''}`,false);
 }
 function taskDetail(d){
   const v=d.view;
   if(!v)return card(`<div class="dtitle">${esc(d.title||d.slug)}</div>`)+(d.body?card(pre(d.body)+cut(d.body_truncated)):'')+techCard(d);
   const facts=(v.facts||[]).map(f=>`<span class="age">${esc(f.k)} ${esc(f.v)}</span>`).join(' ');
-  const deps=v.deps||[],glance=(v.summary||[]).length>0;
+  const deps=v.deps||[],glance=(v.summary||[]).length>0,held=v.state.who==='waiting';
+  const depCard=deps.length?card(`<h2>@@dash.js.waits_for@@</h2><div class="md">${deps.map(x=>`<div class="li"><i>${x.done?'☑':'☐'}</i><div><span class="ilink" role="link" tabindex="0" data-open="task:${esca(x.slug)}">${esc(x.title)}</span></div></div>`).join('')}</div>`):'';
   return card(`${pchip(d.project)}<div class="dtitle">${esc(d.title||d.slug)}</div><div class="rmeta" style="justify-content:flex-start"><span class="badge ${TONE[v.state.tone]||'b-gray'}">${esc(v.state.label)}</span> ${facts}</div>`)
     +(glance?card(`<h2>@@dash.js.glance@@</h2>${blocks(v.summary)}`):'')
-    +`<div id="dv-cards" style="display:contents">${todoCard(d)}</div>`
-    +resCard(v.result)+repCard(d)
-    +(deps.length?card(`<h2>@@dash.js.waits_for@@</h2><div class="md">${deps.map(x=>`<div class="li"><i>${x.done?'☑':'☐'}</i><div><span class="ilink" role="link" tabindex="0" data-open="task:${esca(x.slug)}">${esc(x.title)}</span></div></div>`).join('')}</div>`):'')
+    +(held?depCard:'')+`<div id="dv-cards" style="display:contents">${todoCard(d)}</div>`
+    +resCard(v.result)+repCard(d)+(held?'':depCard)
     +((v.goal||[]).length?fold('@@dash.js.outcome@@',`<div class="md"><p>${sp(v.goal)}</p></div>`,!glance&&!v.result):'')
     +(v.sections||[]).map(sect).join('')+cut(d.body_truncated)+logCard(v)+techCard(d);
 }
@@ -4058,6 +4058,7 @@ class Handler(BaseHTTPRequestHandler):
                 md = parse_frontmatter(path.read_text(encoding="utf-8"))[0]
                 open_deps = any(not is_closed(s) for s in _dep_status(slug).values())
                 offered = detail_view.closable(md, _ledger_row(slug), open_deps=open_deps,
+                                               later=_nb.is_deferred(md.get("not_before")),
                                                umbrella=slug in _umbrellas_in_progress())
                 code, ok, key = (200, True, "") if offered else (409, False, "not_offered")
             message = i18n.t(f"triage.result.{key}") if key else ""

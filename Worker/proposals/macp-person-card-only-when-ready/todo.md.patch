@@ -1,0 +1,24 @@
+--- a/.claude/commands/todo.md
++++ b/.claude/commands/todo.md
+@@ -28,3 +28,7 @@
+    - **`manual`** — needs the human: a decision (e.g. leave school, accept an offer, apply), an external
+-     action (email/apply/purchase/publish), or anything the user should own.
++     action (email/apply/purchase/publish), or anything the user should own. It holds **only
++     the steps a person alone can do**. What an agent can do first (a deploy, a beta release,
++     a draft) is a separate worker task, and the person's task waits for it:
++     `worker_mode: blocked`, `on_unblock: manual`, `depends_on: [<that slug>]`. Work that
++     follows the person's answer is a worker task that `depends_on` this one.
+
+@@ -57,3 +61,3 @@
+    - what this is and why it matters, in plain words
+-   - what the person does, and what happens after (a `manual` task)
++   - **내가 할 일**: what the person does, and what happens after (a `manual` task)
+
+@@ -70,3 +74,6 @@
+    it, and the `next_action` of a `manual` task, for someone reading on a phone who does not
+-   remember the context: no slugs, file names or unexplained abbreviations.
++   remember the context: no slugs, file names or unexplained abbreviations. The dashboard shows
++   the `**내가 할 일**:` bullet (`**What I have to do**:`) as the person's to-do, only once it is
++   their turn. Write it for that moment and leave progress out (「지금은 없습니다」, "nothing for
++   now"): the screen shows what the task waits for. `validate` warns about both.
+

@@ -720,8 +720,8 @@ carry no markdown parser and make no judgment of their own.
 |---|---|---|
 | `state` | `{who, label, tone}` | Whose turn it is. `who` is `you`, `worker`, `waiting` or `closed`; `label` is the sentence; `tone` is `wait`, `run`, `done`, `fail` or `gray` (the badge colours of the lists) |
 | `facts` | `[{k, v}]` | Due date and planned time of an open task |
-| `summary` | blocks | The task's `## 한눈에` / `## At a glance` section, `[]` without one |
-| `todo` | spans | The person's next step. `[]` when it is not their turn or a decision card asks instead |
+| `summary` | blocks | The task's `## 한눈에` / `## At a glance` section without its to-do line (below), `[]` without one |
+| `todo` | spans | What the person does now. `[]` when it is not their turn or a card asks instead (below) |
 | `decision`, `triage` | card or null | The same cards the list row carries |
 | `close` | `{label, hint}` or null | The "done" button. A tap posts `{task, action: "done"}` to `/api/action` |
 | `result` | `{open, plain, blocks}` or null | What the newest run says it delivered |
@@ -730,6 +730,27 @@ carry no markdown parser and make no judgment of their own.
 | `goal` | spans | The `outcome` line |
 | `sections` | `[{title, blocks, open}]` | The rest of the body. `open` = unfolded at first |
 | `log` | `[{date, x, auto}]` | Progress Log, newest first. `auto` = a line the engine wrote about its own bookkeeping |
+
+**One to-do, said once, on the person's turn.** The server settles this; a client
+draws `todo` and `sections` as they come.
+
+- The summary's line `**내가 할 일**: …` (`**What I have to do**: …`, "you" works
+  too), with the bullets under it, is taken out of `summary`. It is the to-do.
+  `next_action` is used only when the summary has no such line.
+- On the person's turn (`state.who` is `you`) the to-do is `todo`. It is `[]` when
+  `decision` asks, and when `triage` asks about a worker's task, whose
+  `next_action` was written for the worker.
+- A task that waits (`state.who` is `waiting`: an unfinished prerequisite, or a
+  start date ahead) has `todo: []`, `close: null` and `decision: null`. `deps`
+  says what it waits for. What the person will do then is the first entry of
+  `sections`, folded: 「준비가 끝나면 할 일」, or 「때가 되면 할 일」 for a date.
+  Posting `done` for such a task answers `409`.
+- A worker's task keeps the same fold when its line asks something of the person.
+  A line that only says "nothing" (「없습니다」) is dropped, and so is the line of a
+  closed task or of one whose decision card asks.
+- On the person's turn, a "nothing to do" line quoted from `reports` or `result`
+  is left out, and next to a `todo` any to-do line of `result` is. Both are whole
+  on their own screens.
 
 `GET /api/run?id=…` → `view`: `result` (as above, without `open`), `stages`
 `[{label, ok}]` and `artifacts` `[{name, label, blocks, truncated}]`.
@@ -753,7 +774,9 @@ Task slugs in text come as the task's title. The list rows' `action` does too.
 
 1. Order on a task screen: title with state and facts → 한눈에 → 내가 할 일
    (`todo`, cards, `close`) → 나온 결과 → 읽을 보고서 → 먼저 끝나야 하는 일 →
-   완료 조건 → `sections` → 지난 기록 → 기술 정보. Leave out what is empty.
+   완료 조건 → `sections` → 지난 기록 → 기술 정보. Leave out what is empty. When
+   `state.who` is `waiting`, 먼저 끝나야 하는 일 moves up into the place of 내가 할
+   일. (A client that keeps the old order still draws a correct screen.)
 2. `reports` are unfolded with their summary when `state.who` is `you`, and a
    folded list of titles otherwise. A `plain: false` summary gets the note that
    the report has no plain one.
@@ -761,7 +784,8 @@ Task slugs in text come as the task's title. The list rows' `action` does too.
 4. 지난 기록 is folded; its `auto` lines sit in a second fold inside it.
 5. 기술 정보 is folded and holds the slug, `next_action`, If-Then, `worker_mode`,
    the worker's note, the agent, the ledger state and the runs. None of these
-   appear above it.
+   appear above it. Leave `next_action` out when `state.who` is `you` or
+   `waiting`: the screen already says what the person does, maybe in other words.
 6. A run screen shows the result, then each artifact folded by its `label`,
    the newest kind first, then 기술 정보 with the run id and `run.log`.
 7. A cards' button on the detail screen behaves as on the row. After an action
@@ -773,6 +797,12 @@ A report, and a task a person does or decides, opens with `## 한눈에`
 (`## At a glance`): at most five plain bullets with no slugs, file names, PR
 numbers or unexplained abbreviations. The stage prompts and the task templates
 ask for it, and `cli validate` warns when an open human task has none.
+
+A person's task holds only what a person alone can do. What an agent can prepare
+(a deploy, a beta, a draft) is a worker task of its own, and the person's task
+waits for it with `depends_on`. Its summary is written for the moment their turn
+comes; "nothing for now" is never written, since the screen shows progress from
+the prerequisites. `cli validate` warns about both.
 
 ### 4. Where each side lives
 

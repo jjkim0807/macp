@@ -380,6 +380,18 @@ what happens after. It is the first thing the dashboard shows. No slugs, file or
 and no abbreviation or project word left unexplained. `next_action` of a person's task is read
 the same way: a plain sentence that can be followed without opening another file.
 
+**A person's task holds only what a person alone can do** (play it, sign in, pay, sign, decide):
+- Work an agent can do first — a deploy, a beta release, a draft, collecting the numbers — is a
+  worker task of its own (`auto` / `quick` / `delegate`). The person's task waits for it:
+  `worker_mode: blocked`, `on_unblock: manual`, `depends_on: [<that task>]`. Never write such a
+  step into the person's task ("the interactive session deploys, then the user answers"): the
+  chain opens, it shows as their turn, and nobody starts the preparation.
+- Work that comes after the person's answer is a worker task that `depends_on` the person's task.
+- Say what they do in one summary bullet, `**내가 할 일**: …` (`**What I have to do**: …`): the
+  dashboard shows that line, and nothing else, as their to-do. Write it for the moment their turn
+  comes. Never write progress there ("nothing for now", 「지금은 없습니다」): the screen shows
+  what the task waits for from its prerequisites.
+
 **Language:** write task prose (title, outcome, next_action, if_then, body) in the
 vault's language — `language:` in `Worker/planner_policy.yaml` if set, otherwise the
 language of the existing `Todo/items/*.md` files. Field names and enum values stay

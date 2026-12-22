@@ -3013,8 +3013,10 @@ class StatusBackgroundRefreshTests(unittest.TestCase):
 # (docs/dashboard-parity.md "Detail screens"): 한눈에 → 내가 할 일 → 나온 결과 → 읽을 보고서 →
 # background → folded record and 기술 정보, a report screen (/api/doc), the row's cards and a
 # "done" button on the task screen; ctxCard and tlabelCp gone; lists, status and queue unchanged.
-_KO_HTML_SHA256 = "9059fe5ce7fb4460c04a3a4596850b5bdb3a05284dc8e3b7a7af6d51ae96c00d"
-_KO_HTML_LEN = 67014
+# 2026-12-22 (later): +137 bytes = a waiting task's prerequisites take the place of 내가 할 일,
+# and 기술 정보 leaves next_action out when the screen already says what the person does.
+_KO_HTML_SHA256 = "5e70b0ebc0862e2780e9ed83cdd2c7a35f8741bf08398fe2eee112655ea82e9b"
+_KO_HTML_LEN = 67151
 _HANGUL = re.compile("[가-힣]")
 
 

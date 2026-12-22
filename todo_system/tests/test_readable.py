@@ -105,3 +105,24 @@ def test_linked_docs_once_and_never_tasks(links):
 
 def test_plain_line(links):
     assert rd.plain("do `x` for [[fix-the-door]]\n now", links) == "do x for Fix the door now"
+
+
+def _todo(md):
+    line, rest = rd.split_todo(rd.parse_blocks(md))
+    return text(line), [b["t"] for b in rest]
+
+
+def test_split_todo_takes_the_line_and_what_hangs_under_it():
+    assert _todo("- a\n- **내가 할 일**: `x` 하기\n  - 하나\n- b") == ("x 하기 · 하나", ["li", "li"])
+    assert _todo("**What I have to do:**\n\n1. read\n2. answer") == ("1. read 2. answer", [])
+    assert _todo("### 내가 할 일\n\n읽기\n\n### 배경\n\n- 왜") == ("읽기", ["h", "li"])
+    assert _todo("- 내가 할 일 목록을 줄였다\n- 끝") == ("", ["li", "li"])
+
+
+@pytest.mark.parametrize("line,want", [
+    ("없음", True), ("없습니다. 자동으로 반영합니다.", True), ("지금은 없습니다.", True),
+    ("Nothing for now.", True), ("none", True), ("", False),
+    ("지금은 없습니다. 1월 4일에 인원을 확인합니다.", False),
+    ("궁금한 것이 없으면 닫습니다.", False), ("Nothing now. Call them on Monday.", False)])
+def test_says_nothing_reads_the_whole_line(line, want):
+    assert rd.says_nothing([{"s": line}]) is want
