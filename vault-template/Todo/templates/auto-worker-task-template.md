@@ -61,6 +61,13 @@ worker_branch: "worker/<slug>"
 
 # Task title
 
+## At a glance
+
+<!-- 2–4 plain bullets: what will be different when this is done, and why. No ids, file names
+or unexplained abbreviations. The dashboard shows this first. -->
+
+## About this file
+
 > A single task for the worker. The `## Spec` section below is the first input the
 > research and plan stages read.
 

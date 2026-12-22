@@ -373,6 +373,13 @@ From `Worker/planner_policy.yaml` → `required_fields`:
 - **next_action**: the single concrete next step
 - **if_then**: a concrete when/where/what if-then sentence (implementation intent)
 
+**Plain summary:** right after the `# ` title, start the body with a `## 한눈에` section
+(`## At a glance` in an English vault): 2–4 bullets saying what this is about, why it matters
+and, for a task a person does (`worker_mode: manual` or a decision), what exactly they do and
+what happens after. It is the first thing the dashboard shows. No slugs, file or class names,
+and no abbreviation or project word left unexplained. `next_action` of a person's task is read
+the same way: a plain sentence that can be followed without opening another file.
+
 **Language:** write task prose (title, outcome, next_action, if_then, body) in the
 vault's language — `language:` in `Worker/planner_policy.yaml` if set, otherwise the
 language of the existing `Todo/items/*.md` files. Field names and enum values stay

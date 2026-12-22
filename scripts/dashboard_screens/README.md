@@ -32,6 +32,7 @@ For every case, `capture.py`:
 | `blocked-mix` | prerequisite chains of both owners, a hand-blocked task, start dates ahead, a parked chain |
 | `failed-parked` | failed runs (retrying, usage limit, taken over by hand) and tasks waiting for a person |
 | `mobile` | the ordinary day plus long titles and options, at 390 px, light and dark |
+| `detail` | the detail screens of `cases.DETAIL_REFS`: a card with reports to read, a report, a finished task, its run and a task without a summary |
 
 Every name, title and URL in `cases.py` is made up (`example.*` repositories).
 
@@ -44,6 +45,7 @@ Under `<out>/<label>/`:
   order and heights, rows drawn twice (`drawn_twice`), anything wider than the
   screen and the lowest text contrast ratios (WCAG).
 - `<case>/status.json`: the `/api/status` response of the case.
+- `<case>/<view>-detail-<n>-<kind>.png`: the detail screens (the `detail` case).
 - `<case>/<view>-closed.png`, `<case>/<view>-open.png` and `-tN.png` tiles.
 
 Views: `desktop-light` (1000 px) for every case, `mobile-light` and `mobile-dark`

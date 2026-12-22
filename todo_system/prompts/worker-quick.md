@@ -77,6 +77,13 @@ no_op: true | false
 
 # Quick — <task title>
 
+## 한눈에
+
+- **결과**: <what is different now for the person, in plain words>
+- **내가 할 일**: <the one thing they have to do, or "없음">
+
+## Record
+
 - change: <what you changed, 1-2 lines>
 - commit: <short sha + subject>
 - PR: <url>
@@ -84,6 +91,10 @@ no_op: true | false
 - merged: <yes/no + why (local checks green / red check / unverified / auto_merge=false)>
 - notes: <anything the reviewer should know>
 ```
+
+`## 한눈에` (`## At a glance` in an English vault) is what the dashboard shows as the result. Write
+it for someone who did not follow the work: no slugs, file or command names, PR numbers or
+unexplained abbreviations.
 
 Set `overall_status: pass` when the change is made + PR opened (merged or left for
 review as policy dictates), `fail` if you could not complete it, `skip` if the

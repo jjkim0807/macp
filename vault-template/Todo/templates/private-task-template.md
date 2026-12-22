@@ -15,6 +15,13 @@ review_cycle: weekly
 
 # Task title
 
+## At a glance
+
+<!-- 2–4 plain bullets: what this is, why it matters, what you do. No ids, file names or
+unexplained abbreviations. The dashboard shows this first. -->
+
+## Steps
+
 - [ ] First step (20–60 minutes)
 - [ ] Second step
 - [ ] Third step

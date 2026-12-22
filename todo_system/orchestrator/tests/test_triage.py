@@ -345,7 +345,8 @@ class NotATargetKo(_Lang):
 
 class FixedValues(unittest.TestCase):
     def test_action_ids_are_a_closed_set(self):
-        self.assertEqual(triage.ACTIONS, ("merge", "resume", "cancel", "instruct", "answer"))
+        self.assertEqual(triage.ACTIONS,
+                         ("merge", "resume", "cancel", "instruct", "answer", "done"))
         self.assertEqual(triage.TARGET_STATES, ("awaiting_human", "failed"))
 
     def test_answer_is_never_a_triage_card_button(self):
@@ -377,6 +378,9 @@ class FixedValues(unittest.TestCase):
                 self.assertIn(f"triage.{rule}.reason", table, (lang, rule))
                 self.assertIn(f"triage.{rule}.advice", table, (lang, rule))
             for a in triage.ACTIONS:
+                if a == "done":          # the detail screen's button, labelled by detail_view
+                    self.assertIn("dash.view.close", table, lang)
+                    continue
                 self.assertIn(f"triage.action.{a}", table, (lang, a))
 
 

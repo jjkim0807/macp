@@ -470,6 +470,23 @@ def _check_template_placeholders(fm: dict) -> list[Issue]:
     return issues
 
 
+def _check_plain_summary(fm: dict, body: str) -> list[Issue]:
+    """An open task a person does or decides should open with a plain summary.
+
+    The dashboard shows that section first; without it the reader gets the
+    `outcome` line and has to work the rest out (2026-12-22: a card asking for a
+    report to be read could not be understood from its own screen)."""
+    from .orchestrator.triage import md_decision
+    from .readable import has_summary
+
+    if str(fm.get("status", "open")).strip().lower() != "open":
+        return []
+    mode = str(fm.get("worker_mode") or "").split("#")[0].strip().lower()
+    if not (mode in HUMAN_OVERRIDE_WORKER_MODES or md_decision(fm)) or has_summary(body):
+        return []
+    return [Issue(WARN, "body", _i18n.t("validate.plain_summary"))]
+
+
 def validate_frontmatter(fm: dict, body: str = "") -> list[Issue]:
     """Check the fields worker.py reads. Order: errors first, then warnings."""
     issues: list[Issue] = []
@@ -720,7 +737,7 @@ def validate_file(path: Path) -> list[Issue]:
     if err is not None:
         return [Issue(ERROR, "frontmatter", f"YAML parse error — {err}"), *case_issues]
     fm, body = _worker.parse_frontmatter(text)
-    return case_issues + validate_frontmatter(fm, body)
+    return case_issues + validate_frontmatter(fm, body) + _check_plain_summary(fm, body)
 
 
 def validate_dir(items_dir: Path, *, only_open: bool = True) -> dict[str, list[Issue]]:

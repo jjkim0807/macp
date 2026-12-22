@@ -657,7 +657,8 @@ def test_cli_validate_exits_nonzero_on_a_bad_recur(tmp_path, monkeypatch, capsys
     from todo_system import cli
 
     _write(tmp_path, "weekly-audit-20261127", recur_value="every friday")
-    _write(tmp_path, "weekly-review", recur_value="weekly fri 09:00")
+    _write(tmp_path, "weekly-review", recur_value="weekly fri 09:00",
+           body="## At a glance\n\n- why\n")
     monkeypatch.setattr(cli, "ITEMS_DIR", tmp_path)
 
     assert cli.cmd_validate(cli.build_parser().parse_args(["validate", "weekly-audit-20261127"])) == 1
