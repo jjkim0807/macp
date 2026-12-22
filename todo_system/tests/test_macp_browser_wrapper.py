@@ -244,6 +244,49 @@ class MacpBrowserWrapperTest(_WrapperHarness, unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertNotIn("scratch-down", self.marked())
 
+    # --- another computer / allow ----------------------------------------
+    def test_scratch_acquire_on_passes_the_host(self):
+        out = self.run_wrapper("scratch", "acquire", "--owner", "x", "--on", "mac")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        name = json.loads(out.stdout)["instance"]
+        self.assertIn(f"browser.sh scratch-up {name} --on mac\n", self.marked())
+        for bad in ("a b", "-oProxyCommand=x;", "MAC", ""):
+            out = self.run_wrapper("scratch", "acquire", "--owner", "x", "--on", bad)
+            self.assertEqual(out.returncode, 64, bad)
+            self.assertEqual(self.marked(), "")
+        out = self.run_wrapper("scratch", "release", "--owner", "x", "--on", "mac")
+        self.assertEqual(out.returncode, 64)
+
+    def test_failed_or_late_release_can_be_repeated(self):
+        name = json.loads(self.run_wrapper("scratch", "acquire", "--owner", "x").stdout)["instance"]
+        sh = self.dir / "browser.sh"
+        sh.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        self.assertEqual(self.run_wrapper("scratch", "release", "--owner", "x").returncode, 1)
+        self.assertEqual(self.run_wrapper("scratch", "gc").returncode, 0)
+        self.assertTrue(self.lease_path(name).exists())
+        sh.write_text(self.STUB, encoding="utf-8")
+        self.expire(self.lease_path(name))
+        self.assertEqual(self.run_wrapper("scratch", "release", "--owner", "x").returncode, 0)
+        self.assertIn(f"browser.sh scratch-down {name}", self.marked())
+        self.assertFalse(self.lease_path(name).exists())
+
+    def test_allow_needs_own_non_default_instance_and_origins(self):
+        site = "https://www.example.com"
+        self.assertEqual(self.run_wrapper("allow", site).returncode, 64)
+        self.assertEqual(self.marked(), "")
+        name = json.loads(self.run_wrapper("scratch", "acquire", "--owner", "x").stdout)["instance"]
+        out = self.run_wrapper("--instance", name, "allow", site, owner="other")
+        self.assertEqual((out.returncode, self.marked()), (75, ""))
+        for bad in ("*", "file:///etc", site + "/path", "--instance"):
+            out = self.run_wrapper("--instance", name, "allow", bad, owner="x")
+            self.assertEqual((out.returncode, self.marked()), (64, ""), bad)
+        out = self.run_wrapper("--instance", name, "allow", site, owner="x")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn(f"browser.sh allow --scratch {name} {site}\n", self.marked())
+        self.make_instance("second", 9280)
+        self.run_wrapper("--instance", "second", "allow", owner="x")
+        self.assertIn("browser.sh allow --instance second\n", self.marked())
+
     # --- scratch gc ------------------------------------------------------
     def test_scratch_gc_tears_down_expired_only(self):
         dead = json.loads(self.run_wrapper("scratch", "acquire", "--owner", "x").stdout)["instance"]

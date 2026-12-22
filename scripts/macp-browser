@@ -19,6 +19,12 @@
 # manage it; probe/steps/text exit 75 (EX_TEMPFAIL, nothing ran) while someone
 # else holds a live lease. The caller's owner is `--owner <id>` (before the
 # command) or MACP_BROWSER_OWNER. An expired lease counts as none.
+# `scratch acquire --on mac|win` starts the throwaway Chrome on another computer
+# (browser.sh decides which hosts exist and tunnels its CDP port here), so
+# probe/steps/text/allow drive it like a local one. The folder's run.mjs (free
+# Node snippets) is NOT exposed either: stages without a node rule must not get
+# one through this wrapper.
+#
 # status/up/login-check never look at the lease (login-check is the
 # browser_watch alert path). Exit 69 also covers a missing folder / flock.
 #
@@ -55,11 +61,14 @@ usage: macp-browser [--owner <id>] [--instance <name>] <command>
   lease status [--all]      one JSON line (or one per instance with --all)
   lease acquire --owner <id> [--purpose <text>] [--ttl <min,30>] [--wait <sec,0>]
   lease release --owner <id>
-  scratch acquire --owner <id> [--purpose <text>] [--ttl <min,30>]
-                            spin up a throwaway login-less instance, lease it, print {instance,cdp,expires_at}
+  scratch acquire --owner <id> [--on mac|win] [--purpose <text>] [--ttl <min,30>]
+                            spin up a throwaway login-less instance, lease it, print {instance,cdp,expires_at};
+                            --on starts it on that computer instead of this host
   scratch release --owner <id> | --instance <name>
                             release the lease and tear the throwaway instance down
   scratch gc                tear down every expired throwaway instance
+  allow [<origin>...]       let these sites reach programs on the computer that instance runs on
+                            (security-program checks); replaces the list, none = end (never default)
 probe/steps/text exit 75 when someone else holds that instance's lease; the owner
 is --owner or MACP_BROWSER_OWNER (characters A-Za-z0-9._:@-). `--instance <name>`
 (or MACP_BROWSER_INSTANCE) drives a named/scratch instance; default keeps the one
@@ -353,7 +362,7 @@ browser_sh_detached() {
 # browser.sh scratch-up/scratch-down run detached from the caller's
 # stdin/stdout/stderr (browser_sh_detached).
 scratch() {
-  local sub="${1:-}" seen='' purpose='' purpose_set='' name='' acquired
+  local sub="${1:-}" seen='' purpose='' purpose_set='' name='' on='' acquired
   TTL=30
   [ $# -gt 0 ] && shift
   while [ $# -gt 0 ]; do
@@ -363,6 +372,7 @@ scratch() {
       --purpose) purpose=$2; purpose_set=1 ;;
       --ttl) TTL=$2 ;;
       --instance) name=$2 ;;
+      --on) on=$2; [[ $on =~ ^[a-z0-9-]{1,32}$ ]] || usage ;;
       *) usage ;;
     esac
     seen="$seen $1"
@@ -380,7 +390,7 @@ scratch() {
       [[ $TTL =~ ^[0-9]{1,5}$ ]] && [ $((10#$TTL)) -ge 1 ] && [ $((10#$TTL)) -le 1440 ] || usage
       scratch_acquire ;;
     release)
-      case "$seen" in *--purpose*|*--ttl*) usage ;; esac
+      case "$seen" in *--purpose*|*--ttl*|*--on*) usage ;; esac
       scratch_release ;;
     gc)
       [ -z "$seen" ] || usage
@@ -397,7 +407,7 @@ scratch_acquire() {
     echo "macp-browser: flock not found (needed for lease acquire/release)" >&2
     exit 69
   }
-  browser_sh_detached scratch-up "$INSTANCE" || {
+  browser_sh_detached scratch-up "$INSTANCE" ${on:+--on "$on"} || {
     echo "macp-browser: browser.sh scratch-up $INSTANCE failed" >&2
     exit 1
   }
@@ -425,19 +435,21 @@ scratch_release() {
       nm=${base#lease.}
       nm=${nm%.json}
       [ -d "$DIR/scratch/$nm" ] || continue
-      LEASE="$f"
-      if read_lease && [ "$L_OWNER" = "$OWNER" ]; then n="$nm"; break; fi
+      # Also when it has run out: the Chrome is still there until someone ends it.
+      if grep -qF "\"owner\":\"$OWNER\"" "$f"; then n="$nm"; break; fi
     done
   fi
   # Releasing nothing is fine; never touch the default profile.
   { [ -z "$n" ] || [ "$n" = "default" ]; } && exit 0
   INSTANCE="$n"
   resolve_instance
-  rm -f "$LEASE"
+  # Lease last: when the tear-down fails (the other computer is asleep) the same
+  # release, or gc, can be run again.
   browser_sh_detached scratch-down "$n" || {
     echo "macp-browser: browser.sh scratch-down $n failed" >&2
     exit 1
   }
+  rm -f "$LEASE"
 }
 
 scratch_gc() {
@@ -449,9 +461,9 @@ scratch_gc() {
     INSTANCE="$nm"
     resolve_instance
     read_lease && continue   # live lease: leave it
-    rm -f "$LEASE"
-    browser_sh_detached scratch-down "$nm" || true
+    browser_sh_detached scratch-down "$nm" && rm -f "$LEASE"
   done
+  return 0
 }
 
 # Leading flags (any order, both optional): --owner <id> / --instance <name>.
@@ -482,6 +494,17 @@ case "$cmd" in
     need console.mjs
     leased_by_other && refuse
     node_exec "$DIR/console.mjs" steps "$1" "$2" ;;
+  allow)
+    need browser.sh
+    if [ "$INSTANCE" = "default" ]; then
+      echo "macp-browser: allow needs --instance <name>; never the logged-in default" >&2
+      exit 64
+    fi
+    for o in "$@"; do [[ $o =~ ^https?://[A-Za-z0-9.:-]+$ ]] || usage; done
+    leased_by_other && refuse
+    kind=--instance
+    [ -d "$DIR/scratch/$INSTANCE" ] && kind=--scratch
+    browser_sh_detached allow "$kind" "$INSTANCE" "$@" ;;
   text)
     { [ $# -eq 1 ] || { [ $# -eq 2 ] && [[ $2 =~ ^[0-9]+$ ]]; }; } || usage
     need text.mjs
