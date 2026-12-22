@@ -65,6 +65,7 @@ BUCKET_LIMITS = {"1m": 1440, "1h": 168, "1d": 31}
 #   so 5.5 and 5.6 need their own entries (the longest matching prefix wins).
 # - ``claude-opus-5-5``: 2026-09-01..12-21, uncached in 89,778 / out 4,098 =
 #   $0.4411.
+# - ``claude-opus-5-6``: list prices only, no billed sample repriced yet.
 # - ``claude-haiku-5-5``: 2026-12-13..19, uncached in 208,078 / out 24,404 =
 #   $0.0330. These are the rates for prompts up to 100,000 tokens. Longer
 #   prompts cost 5x, which summed token counts cannot show, so usage with such
@@ -85,6 +86,10 @@ PRICES: dict[str, dict[str, float]] = {
         "cache_write_5m": 2.50, "cache_write_1h": 4.00, "cache_read": 0.10,
     },
     "claude-opus-5-5": {
+        "input": 4.00, "output": 20.00,
+        "cache_write_5m": 5.00, "cache_write_1h": 8.00, "cache_read": 0.20,
+    },
+    "claude-opus-5-6": {
         "input": 4.00, "output": 20.00,
         "cache_write_5m": 5.00, "cache_write_1h": 8.00, "cache_read": 0.20,
     },
