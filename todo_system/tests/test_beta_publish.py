@@ -1009,6 +1009,113 @@ def test_sigterm_handler_logs_and_exits(capsys):
     assert "received signal" in capsys.readouterr().out
 
 
+# --- a sweep killed mid-build leaves a backoff record (OOM loop, 2026-12-22) ---
+
+class _SweepRig:
+    """The real CLI path — ``main(["sweep"])`` → the real ``sweep_unpublished`` →
+    the real ``maybe_publish`` — with every path under tmp_path. ``on_build`` runs
+    where gradle would."""
+
+    def __init__(self, env, tmp_path, monkeypatch):
+        self.state_path = tmp_path / "state" / "beta_sweep.json"
+        (tmp_path / "Worker" / REPO / ".git").mkdir(parents=True)
+        self.sha, self.now, self.builds = SHA1, 1_700_000_000.0, 0
+        self.on_build = lambda: None
+        self.publish = bp.maybe_publish
+        fake, real_sweep = FakeRun(build_rc=1), bp.sweep_unpublished
+
+        def run(argv, *, cwd=None, env=None, timeout=None):
+            if argv[0] == "./gradlew":
+                self.builds += 1
+                self.on_build()
+                return fake(argv, cwd=cwd, env=env)
+            if argv[0] == "git":
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return fake(argv, cwd=cwd, env=env)
+
+        def sweep(*, progress):
+            return real_sweep(
+                config_path=env.config_path, watermark_path=env.watermark_path,
+                lock_dir=env.lock_dir, state_path=self.state_path,
+                worktree_root=tmp_path / "wt", worker_root=tmp_path / "Worker",
+                ls_remote=lambda _n: self.sha, publish=self.publish, run=run,
+                notify=lambda _m: None, progress=progress, now=self.now)
+
+        monkeypatch.setattr(bp, "sweep_unpublished", sweep)
+
+    def record(self) -> dict | None:
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        return state.get("repos", {}).get(REPO)
+
+
+@pytest.fixture
+def sweep_rig(env, tmp_path, monkeypatch):
+    previous = signal.getsignal(signal.SIGTERM)
+    yield _SweepRig(env, tmp_path, monkeypatch)
+    signal.signal(signal.SIGTERM, previous)
+
+
+def test_sigterm_during_the_build_puts_the_sha_in_backoff(sweep_rig, capsys):
+    sweep_rig.on_build = lambda: signal.raise_signal(signal.SIGTERM)
+    with pytest.raises(SystemExit) as ei:
+        bp.main(["sweep"], handle_signals=True)
+    assert ei.value.code == 128 + signal.SIGTERM
+    out = capsys.readouterr().out
+    assert "received signal 15" in out and "interrupted (SystemExit)" in out
+    assert sweep_rig.record()["sha"] == SHA1
+    assert sweep_rig.record()["failed_ts"] == sweep_rig.now
+
+    # The next sweep must not start the same build again.
+    sweep_rig.now += bp.SWEEP_MIN_INTERVAL_S + 60
+    assert bp.main(["sweep"]) == 0
+    assert sweep_rig.builds == 1
+    assert "in backoff, skip" in capsys.readouterr().out
+
+    # A new main is tried at once.
+    sweep_rig.on_build = lambda: None
+    sweep_rig.sha = SHA2
+    assert bp.main(["sweep"]) == 0
+    assert sweep_rig.builds == 2
+
+
+def test_the_attempt_is_on_disk_before_the_build_starts(sweep_rig):
+    """SIGKILL runs no handler, so what survives it is exactly what was on disk
+    while the build ran. Restore that snapshot and sweep again."""
+    seen: list[str] = []
+    sweep_rig.on_build = lambda: seen.append(
+        sweep_rig.state_path.read_text(encoding="utf-8"))
+    bp.main(["sweep"])
+    sweep_rig.state_path.write_text(seen[0], encoding="utf-8")
+    assert sweep_rig.record()["sha"] == SHA1
+
+    sweep_rig.now += bp.SWEEP_MIN_INTERVAL_S + 60
+    bp.main(["sweep"])
+    assert sweep_rig.builds == 1
+
+    # The cooldown ends: the build is retried, and a success clears the record.
+    sweep_rig.now += bp.SWEEP_FAIL_BACKOFF_S
+    sweep_rig.publish = lambda *_a, **_kw: "published"
+    bp.main(["sweep"])
+    assert sweep_rig.record() is None
+
+
+def test_spawn_keeps_a_record_the_child_wrote_during_the_launch_probe(env, tmp_path):
+    """The tick waits up to a second for the scope launch; it must not then write
+    its older copy of the state over the child's attempt record."""
+    state_path = tmp_path / "beta_sweep.json"
+    attempt = {"sha": SHA1, "failed_ts": 1.0, "alerted_sha": None}
+
+    def spawn():
+        state_path.write_text(json.dumps({"repos": {REPO: attempt}}), encoding="utf-8")
+        return 4242
+
+    assert bp.spawn_sweep_if_due(state_path=state_path, config_path=env.config_path,
+                                 now=1_700_000_000.0, head_branch="main", spawn=spawn)
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state["repos"][REPO] == attempt
+    assert state["pid"] == 4242
+
+
 def test_main_usage_unchanged(capsys):
     assert bp.main([]) == 2
     assert bp.main(["sweep", "x"]) == 2
