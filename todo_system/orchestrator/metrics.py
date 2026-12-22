@@ -12,7 +12,6 @@ import argparse
 import glob
 import json
 import re
-import sqlite3
 import statistics
 import subprocess
 import sys
@@ -20,6 +19,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from .. import paths
+from ..sqlite_ro import connect_ro
 from . import message as m
 from . import stages
 from .assignment import is_deferred
@@ -47,7 +47,7 @@ def _load_ledger() -> list[dict]:
 
 def _db_counts() -> dict:
     try:
-        con = sqlite3.connect(str(DB))
+        con = connect_ro(DB)
         done = con.execute("SELECT COUNT(*) FROM tasks WHERE status='done'").fetchone()[0]
         auto_done = con.execute(
             "SELECT COUNT(*) FROM tasks WHERE status='done' AND worker_mode IN ('auto','delegate')"

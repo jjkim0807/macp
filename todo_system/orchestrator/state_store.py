@@ -20,13 +20,12 @@ only): importing it at module top would pin its vault ROOT as a side effect.
 from __future__ import annotations
 
 import json
-import sqlite3
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
 from .. import paths
-from ..sqlite_ro import ro_uri
+from ..sqlite_ro import connect_ro
 from .assignment import Ledger
 from .atomic_io import atomic_write_text
 from .mailbox import DEFAULT_ROOT, Mailbox, open_mailbox
@@ -159,7 +158,7 @@ class GitTodoCacheReader(TodoCacheReader):
     def counts(self) -> dict:
         con = None
         try:
-            con = sqlite3.connect(ro_uri(self.db_path), uri=True)
+            con = connect_ro(self.db_path)
             done = con.execute("SELECT COUNT(*) FROM tasks WHERE status='done'").fetchone()[0]
             auto_done = con.execute(
                 "SELECT COUNT(*) FROM tasks WHERE status='done' AND worker_mode IN ('auto','delegate')"
