@@ -253,6 +253,17 @@ claude mcp add --scope user macp-browser \
 
 That registration does not reach worker stages, which run with `--strict-mcp-config`.
 
+### A throwaway Chrome on another computer
+
+Some sites refuse the address of a cloud host, or look for a program on a real desktop.
+`macp-browser scratch acquire --owner <id> --on mac|win` starts the throwaway Chrome on
+that computer instead (which computers exist is decided in the macp-browser folder) and
+prints the same `{instance, cdp, expires_at}` line. `probe`, `steps` and `text` then drive
+it with `--instance <name>`, the MCP tools after `browser_instance {action:"use", name,
+owner}`, and `macp-browser --instance <name> allow <origin>...` lets a site reach programs
+on that computer. End it with `scratch release --owner <id>`; if the computer is asleep
+then, the release fails and the same command (or `scratch gc`) can be run again.
+
 ## App screen check and launch extras
 
 After the verify stage of a task on an **app repo**, the runner can build the debug
