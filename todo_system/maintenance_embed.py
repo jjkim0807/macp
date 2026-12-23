@@ -259,19 +259,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"sqlite-vec: UNAVAILABLE ({exc}) — a tick would apply the plan "
                   f"below to the pure-Python fallback ({gm.PY_VEC_TABLE}) — "
                   f"pure-Python 폴백({gm.PY_VEC_TABLE})에 반영할 계획")
-        to_embed, unchanged, to_remove = gm.plan_embedding(
-            con, gm.iter_embed_corpus(root), table=table)
         # Same resolution the tick's embed_vault does, so the dim shown is the
         # configured embedder's, not the hash constant. An unusable backend is
         # reported in one line (the tick's skip reason) instead of a wrong dim.
         try:
-            _fn, dim, _name = gm.resolve_embedder()
+            _fn, dim, name = gm.resolve_embedder()
         except gm.EmbedderUnavailable as exc:
             print(f"embedder backend unavailable — a tick would skip embedding ({exc})")
             return 0
         except ValueError as exc:
             print(f"embedder config invalid — a tick would skip embedding ({exc})")
             return 0
+        # Same corpus too: the personal memories only for an on-host embedder.
+        to_embed, unchanged, to_remove = gm.plan_embedding(
+            con, gm.iter_embed_corpus(root, personal=name in gm.ON_HOST_EMBEDDERS), table=table)
         gm._print_embed_plan(to_embed, unchanged, to_remove, dim=dim)
     finally:
         con.close()

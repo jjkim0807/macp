@@ -82,8 +82,9 @@ SCAN_ROOTS = (
 # The interactive sessions' auto-memory: one lesson per file. It is searched (the
 # embed corpus) but is NOT a scan root: its links to one another would flood the
 # edge table and the index.md rankings. Some of these files are about the person,
-# not the work, so the vault names the ones to keep out in RECALL_EXCLUDE_FILE —
-# one file name per line, ``#`` comments. See "auto-memory boundary" below.
+# not the work; the vault names those in RECALL_EXCLUDE_FILE — one file name per
+# line, ``#`` comments. (The name dates from when they were not indexed at all; now
+# they are, and who asks decides.) See "auto-memory boundary" below.
 AUTO_MEMORY_ROOT = "Memory/claude/vault"
 AUTO_MEMORY_INDEX = "MEMORY"
 RECALL_EXCLUDE_FILE = "Memory/claude/recall-exclude.txt"
@@ -279,9 +280,11 @@ def iter_markdown_files(vault_root: Path = ROOT) -> Iterable[Path]:
 
 # --- auto-memory boundary ----------------------------------------------------
 #
-# Which files under AUTO_MEMORY_ROOT may be searched. Fail-closed: without a
-# readable RECALL_EXCLUDE_FILE there is no telling which ones are personal, so
-# none are. The engine names no file itself; the list lives in the vault.
+# Which files under AUTO_MEMORY_ROOT are personal. Fail-closed: without a readable
+# RECALL_EXCLUDE_FILE there is no telling, so all of them are. The engine names no
+# file itself; the list lives in the vault. A personal memory is indexed only by an
+# embedder that computes on this host (ON_HOST_EMBEDDERS), and who gets to see one is
+# decided per question (``orchestrator.related_context.memory_access``).
 
 _FRONTMATTER_BLOCK_RE = re.compile(r"\A---[ \t]*\n(.*?)(?:\n---[ \t]*(?:\n|\Z)|\Z)", re.DOTALL)
 _TYPE_USER_RE = re.compile(r"(?:^|[\s{,])[\"']?type[\"']?[ \t]*:[ \t]*[\"']?user\b",
@@ -298,7 +301,7 @@ def _memory_key(name: str) -> str:
 
 def auto_memory_exclusions(vault_root: Path) -> frozenset[str] | None:
     """The names in ``RECALL_EXCLUDE_FILE``, or ``None`` when the file is missing
-    or unreadable — which callers must take as "every auto-memory is excluded"."""
+    or unreadable — which callers must take as "every auto-memory is personal"."""
     try:
         text = (Path(vault_root) / RECALL_EXCLUDE_FILE).read_text(encoding="utf-8-sig")
     except (OSError, ValueError):
@@ -312,47 +315,59 @@ def is_auto_memory(rel_path: str | Path) -> bool:
     return Path(rel_path).as_posix().startswith(AUTO_MEMORY_ROOT + "/")
 
 
-def auto_memory_allowed(name: str, content: str, excluded: frozenset[str] | None) -> bool:
-    """Whether one auto-memory (file name + text) may be searched: there is an
-    exclusion list, the name is not on it, it is not the ``MEMORY`` index, and its
-    frontmatter does not declare ``type: user`` (a memory about the person)."""
-    key = _memory_key(name)
-    if excluded is None or key in excluded or key == AUTO_MEMORY_INDEX.lower():
-        return False
+def is_memory_index(name: str) -> bool:
+    """The ``MEMORY`` table of contents: never searched, whoever asks."""
+    return _memory_key(name) == AUTO_MEMORY_INDEX.lower()
+
+
+def is_personal_memory(name: str, content: str, listed: frozenset[str] | None) -> bool:
+    """Whether one auto-memory (file name + text) is about the person: the vault's
+    list names it, its frontmatter declares ``type: user``, or there is no readable
+    list (``None``) to say otherwise."""
+    if listed is None or _memory_key(name) in listed:
+        return True
     block = _FRONTMATTER_BLOCK_RE.match(content.replace("\r\n", "\n"))
-    return not (block and _TYPE_USER_RE.search(block.group(1)))
+    return bool(block and _TYPE_USER_RE.search(block.group(1)))
 
 
-def _partition_auto_memory(vault_root: Path) -> tuple[list[Path], set[str]]:
-    """``(searchable files, slugs that must not appear anywhere)``. The second set
-    also holds listed names with no file; both are empty when the vault has no
-    auto-memory. A file that cannot be read counts as private."""
+def _partition_auto_memory(vault_root: Path) -> tuple[list[Path], list[Path], set[str]]:
+    """``(work files, personal files, private slugs)``. The slugs are those of the
+    personal files, of listed names with no file, of the ``MEMORY`` index and of
+    files that cannot be read; the last two are in neither list of files."""
     base = Path(vault_root) / AUTO_MEMORY_ROOT
-    excluded = auto_memory_exclusions(vault_root)
-    allowed: list[Path] = []
-    private: set[str] = set(excluded or ())
+    listed = auto_memory_exclusions(vault_root)
+    work: list[Path] = []
+    personal: list[Path] = []
+    private: set[str] = set(listed or ())
     for path in sorted(base.rglob("*.md")) if base.is_dir() else ():
         try:
-            ok = auto_memory_allowed(path.name, path.read_text(encoding="utf-8"), excluded)
+            text = path.read_text(encoding="utf-8")
         except (OSError, ValueError):
-            ok = False
-        if ok:
-            allowed.append(path)
-        else:
             private.add(_memory_key(path.name))
-    return allowed, private
+            continue
+        if is_memory_index(path.name):
+            private.add(_memory_key(path.name))
+        elif is_personal_memory(path.name, text, listed):
+            private.add(_memory_key(path.name))
+            personal.append(path)
+        else:
+            work.append(path)
+    return work, personal, private
 
 
-def iter_auto_memory_files(vault_root: Path = ROOT) -> Iterable[Path]:
-    """The auto-memory files that may be searched (never a personal one)."""
-    return iter(_partition_auto_memory(vault_root)[0])
+def iter_auto_memory_files(vault_root: Path = ROOT, *, personal: bool = False) -> Iterable[Path]:
+    """The auto-memory files to index; the personal ones only when asked for."""
+    work, about_person, _private = _partition_auto_memory(vault_root)
+    return iter([*work, *about_person] if personal else work)
 
 
-def private_memory_slugs(vault_root: Path = ROOT) -> set[str]:
-    """Lower-cased slugs of the auto-memories that must not appear in any index or
-    answer. A name an ordinary scanned document also carries is left out: a link
-    to it means that document."""
-    private = _partition_auto_memory(vault_root)[1]
+def private_memory_slugs(vault_root: Path = ROOT, *, every: bool = False) -> set[str]:
+    """Lower-cased slugs of the auto-memories no link may lead to (``every``: of all
+    auto-memories). A name an ordinary scanned document also carries is left out: a
+    link to it means that document."""
+    work, _personal, private = _partition_auto_memory(vault_root)
+    if every:
+        private |= {_memory_key(path.name) for path in work}
     if private:
         private -= {_memory_key(path.name) for path in iter_markdown_files(vault_root)}
     return private
@@ -490,9 +505,10 @@ def scan_vault_and_index(
             edges_from_file(path, vault_root=vault_root, recorded_at=recorded_at)
         )
 
-    # A link TO a personal auto-memory would put its name in the graph. Leave such
-    # edges out, and delete stored ones outright (tombstones included): history
-    # would keep the name readable through ``as_of``.
+    # A link TO a personal auto-memory would put its name in the graph, which has
+    # readers that do not ask who is reading (index.md for one). Leave such edges
+    # out, and delete stored ones outright (tombstones included): history would keep
+    # the name readable through ``as_of``. Text search still finds the memory itself.
     private = private_memory_slugs(vault_root)
     if private:
         desired = [e for e in desired if _memory_key(e["to_slug"]) not in private]
@@ -1083,6 +1099,11 @@ _EMBEDDER_BACKENDS: dict[str, Callable[[], tuple[Callable[[str], Sequence[float]
 }
 
 
+# The backends that compute on this host, so a document's text never leaves it. An
+# allowlist: a backend added later sends no personal memory out until it is put here.
+ON_HOST_EMBEDDERS = frozenset({"hash", "hash-ko", "local"})
+
+
 def embedder_name(start: Path | None = None) -> str:
     """The configured backend name, resolved **at call time** from three sources.
 
@@ -1247,18 +1268,19 @@ class CorpusDoc(NamedTuple):
     mtime: float
 
 
-def iter_embed_corpus(vault_root: Path = ROOT) -> Iterable[CorpusDoc]:
-    """Walk SCAN_ROOTS plus the searchable auto-memory and yield a
-    :class:`CorpusDoc` per **embeddable** doc.
+def iter_embed_corpus(vault_root: Path = ROOT, *, personal: bool = False) -> Iterable[CorpusDoc]:
+    """Walk SCAN_ROOTS plus the auto-memory and yield a :class:`CorpusDoc` per
+    **embeddable** doc.
 
     Reuses :func:`iter_markdown_files` (so ``Memory/sessions`` is already out of
-    scope) and :func:`iter_auto_memory_files` (personal ones already left out),
-    applies the R5 filter, and derives a non-empty summary text for each
-    survivor. Denied or unreadable or empty-summary docs are skipped — and a doc
-    missing here is deleted from the index by the next :func:`embed_vault`.
+    scope) and :func:`iter_auto_memory_files` (personal ones only with ``personal``,
+    which is for an embedder in :data:`ON_HOST_EMBEDDERS`), applies the R5 filter,
+    and derives a non-empty summary text for each survivor. Denied or unreadable or
+    empty-summary docs are skipped — and a doc missing here is deleted from the
+    index by the next :func:`embed_vault`.
     """
     for path in itertools.chain(iter_markdown_files(vault_root),
-                                iter_auto_memory_files(vault_root)):
+                                iter_auto_memory_files(vault_root, personal=personal)):
         try:
             content = path.read_text(encoding="utf-8")
         except OSError:
@@ -1629,6 +1651,22 @@ def _apply_embedding_py(
     return embedded, removed
 
 
+def _hidden_sources(
+    con: sqlite3.Connection, table: str, visible: Callable[[str], bool] | None
+) -> set[str]:
+    """The indexed documents ``visible`` refuses. The three rankings below skip them
+    while they are read, and read that many rows more, so a hidden document costs
+    the answer nothing: the next one takes its place, and an ordinary document of
+    the same name is not shadowed by it."""
+    if visible is None:
+        return set()
+    return {
+        row["source_file"]
+        for row in con.execute(f"SELECT source_file FROM {table}")
+        if not visible(row["source_file"])
+    }
+
+
 def _knn_seeds_py(
     con: sqlite3.Connection,
     query_text: str,
@@ -1636,6 +1674,7 @@ def _knn_seeds_py(
     k: int,
     embedder: Callable[[str], Sequence[float]],
     dim: int,
+    visible: Callable[[str], bool] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """:func:`_knn_seeds` over the fallback table — an exact scan of every row.
 
@@ -1668,11 +1707,14 @@ def _knn_seeds_py(
             f"embedder returned {len(vector)} dims, expected {dim} — embedder/dim mismatch"
         )
     query = array("f", [float(x) for x in vector])
+    hidden = _hidden_sources(con, PY_VEC_TABLE, visible)
 
     def _candidates():
         for row in con.execute(
             f"SELECT rowid, source_file, embedding FROM {PY_VEC_TABLE}"
         ):
+            if row["source_file"] in hidden:
+                continue
             stored_vec = _py_vec_unpack(row["embedding"])
             if len(stored_vec) != len(query):
                 continue  # defensive: a malformed blob never crashes a query
@@ -1768,7 +1810,11 @@ def index_words(
 
 
 def _word_seeds(
-    con: sqlite3.Connection, query_text: str, *, k: int
+    con: sqlite3.Connection,
+    query_text: str,
+    *,
+    k: int,
+    visible: Callable[[str], bool] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """The ``k`` best BM25 matches as ``{slug: {"rank": 1-based, "source_file"}}``.
     A doc needs only one of the query's tokens; BM25 weighs the rare ones up.
@@ -1776,20 +1822,21 @@ def _word_seeds(
     tokens = list(dict.fromkeys(word_tokens(query_text)))
     if k <= 0 or not tokens or not _table_exists(con, WORD_FTS_TABLE):
         return {}
+    hidden = _hidden_sources(con, WORD_SOURCES_TABLE, visible)
     try:
         rows = con.execute(
             f"SELECT s.source_file FROM {WORD_FTS_TABLE} "
             f"JOIN {WORD_SOURCES_TABLE} s ON s.rowid = {WORD_FTS_TABLE}.rowid "
             f"WHERE {WORD_FTS_TABLE} MATCH ? "
             f"ORDER BY bm25({WORD_FTS_TABLE}), s.source_file LIMIT ?",
-            (" OR ".join(f'"{token}"' for token in tokens), k),
+            (" OR ".join(f'"{token}"' for token in tokens), k + len(hidden)),
         ).fetchall()
     except sqlite3.OperationalError as exc:
         if "no such module" in str(exc):
             return {}
         raise
     seeds: dict[str, dict[str, Any]] = {}
-    for row in rows:
+    for row in [row for row in rows if row["source_file"] not in hidden][:k]:
         slug = Path(row["source_file"]).stem
         if slug not in seeds:
             seeds[slug] = {"rank": len(seeds) + 1, "source_file": row["source_file"]}
@@ -1815,6 +1862,7 @@ def embed_vault(
     vault_root: Path = ROOT,
     embedder: Callable[[str], Sequence[float]] | None = None,
     dim: int | None = None,
+    name: str | None = None,
     dry_run: bool = False,
     rebuild: bool = False,
 ) -> EmbedResult:
@@ -1844,8 +1892,15 @@ def embed_vault(
     that passes nothing follows the configured backend. An explicit pair is used
     verbatim (tests pass a fake). The embedder's output length must equal the
     resolved ``dim`` — a mismatch raises, so a wrong fake fails loudly.
+
+    ``name`` says which backend an explicit pair is. The personal auto-memories are
+    part of the corpus only when the backend is in :data:`ON_HOST_EMBEDDERS`; a pair
+    without a name is not known to be, so it does not get them — and neither does
+    the word index, so one run leaves one corpus behind.
     """
-    corpus = list(iter_embed_corpus(vault_root))
+    if name is None and (embedder is None or dim is None):
+        name = embedder_name()
+    corpus = list(iter_embed_corpus(vault_root, personal=name in ON_HOST_EMBEDDERS))
     if not dry_run:
         # First, and whatever happens to the embedder below: the word index needs
         # no model, and a doc that left the corpus must leave it too.
@@ -1868,7 +1923,7 @@ def embed_vault(
         )
 
     try:
-        embed_fn, embed_dim, _embed_name = resolve_embedder(embedder, dim)
+        embed_fn, embed_dim, _embed_name = resolve_embedder(embedder, dim, name=name)
     except EmbedderUnavailable as exc:
         print(f"embedder backend unavailable — skipping embed ({exc})")
         return _result(0, 0, str(exc), dry_run, dim_used=(int(dim) if dim else 0))
@@ -2151,6 +2206,7 @@ def _knn_seeds(
     k: int,
     embedder: Callable[[str], Sequence[float]],
     dim: int,
+    visible: Callable[[str], bool] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Semantic layer: the ``k`` nearest embedded corpus docs to ``query_text`` as
     ``{slug: {"vector": score, "source_file": path}}``, slug = the doc's path stem.
@@ -2187,7 +2243,7 @@ def _knn_seeds(
         vec_ext = _load_sqlite_vec(con)
     except EmbeddingsUnavailable as exc:
         _announce_vec_fallback(exc)
-        return _knn_seeds_py(con, query_text, k=k, embedder=embedder, dim=dim)
+        return _knn_seeds_py(con, query_text, k=k, embedder=embedder, dim=dim, visible=visible)
     if not have_vec0:
         return {}  # sqlite-vec is present → vec0 is authoritative; re-run embed to fill it
 
@@ -2208,15 +2264,22 @@ def _knn_seeds(
     blob = vec_ext.serialize_float32([float(x) for x in vector])
 
     seeds: dict[str, dict[str, Any]] = {}
+    hidden = _hidden_sources(con, "vec_sources", visible)
     rows = con.execute(
         "SELECT rowid, distance FROM vec_embeddings WHERE embedding MATCH ? "
         "ORDER BY distance LIMIT ?",
-        (blob, k),
+        (blob, min(k + len(hidden), max(k, VEC0_MAX_K))),
     ).fetchall()
+    taken = 0
     for row in rows:
+        if taken >= k:
+            break
         src = con.execute(
             "SELECT source_file FROM vec_sources WHERE rowid = ?", (row["rowid"],)
         ).fetchone()
+        if src is not None and src["source_file"] in hidden:
+            continue
+        taken += 1
         if src is None:
             continue
         source_file = src["source_file"]
@@ -2229,6 +2292,9 @@ def _knn_seeds(
         }
     return seeds
 
+
+# sqlite-vec refuses a KNN query for more rows than this.
+VEC0_MAX_K = 4096
 
 # Reciprocal rank fusion of the vector and the word ranking. BM25 scores and
 # vector distances have no common scale (and BM25's shifts with the length of the
@@ -2260,6 +2326,7 @@ def query_related(
     vector_weight: float = 0.5,
     graph_weight: float = 0.5,
     words: bool = True,
+    visible: Callable[[str], bool] | None = None,
 ) -> list[RelatedItem]:
     """Hybrid retrieval for a task identity: blend a semantic embedding-KNN with a
     structural bi-temporal BFS and return a provenance-carrying, ranked list.
@@ -2291,6 +2358,12 @@ def query_related(
     vector score alone, and so is ``words=False``, which exists to measure what
     the word matches add.
 
+    ``visible`` takes an indexed document's vault-relative path and says whether this
+    caller may see it; a refused one is passed over in both text rankings
+    (:func:`_hidden_sources`). ``None`` shows everything the index holds, personal
+    auto-memories included, so a caller whose output reaches anyone passes
+    ``related_context.memory_filter``.
+
     **Graceful fallback** (never raises): when sqlite-vec is unavailable the
     semantic layer reads the pure-Python fallback table if the vault was embedded
     there (#147). When the configured embedder backend is unavailable, when the
@@ -2318,12 +2391,13 @@ def query_related(
     text_k = max(k, FUSION_DEPTH) if words else k
     try:
         embed_fn, embed_dim, _embed_name = resolve_embedder(embedder, dim)
-        vector_hits = _knn_seeds(con, query_text, k=text_k, embedder=embed_fn, dim=embed_dim)
+        vector_hits = _knn_seeds(con, query_text, k=text_k, embedder=embed_fn, dim=embed_dim,
+                                 visible=visible)
     except EmbedderUnavailable:
         # configured backend (local/vertex) could not be built — degrade to BFS-only,
         # the same graceful contract as a missing sqlite-vec extension.
         vector_hits = {}
-    word_hits = _word_seeds(con, query_text, k=text_k) if words else {}
+    word_hits = _word_seeds(con, query_text, k=text_k, visible=visible) if words else {}
     # Seeds come nearest first, so a dict's order is its ranking.
     vector_rank = {slug: rank for rank, slug in enumerate(vector_hits, 1)}
 
@@ -2782,7 +2856,7 @@ def cmd_embed(args: argparse.Namespace) -> int:
     root, db_path, _index_path = _cli_paths(args)
     name = getattr(args, "embedder", None)
     try:
-        embed_fn, embed_dim, _name = resolve_embedder(name=name)
+        embed_fn, embed_dim, name = resolve_embedder(name=name)
     except EmbedderUnavailable as exc:
         print(f"embedder backend unavailable — skipping embed ({exc})")
         return 0
@@ -2796,6 +2870,7 @@ def cmd_embed(args: argparse.Namespace) -> int:
             vault_root=root,
             embedder=embed_fn,
             dim=embed_dim,
+            name=name,
             dry_run=args.dry_run,
             rebuild=args.rebuild,
         )
