@@ -37,8 +37,9 @@ is main, and no sweep already running — spawns a DETACHED process that asks ea
 configured repo for ``origin/<default>``, and publishes whatever the watermark
 never saw. It builds in a throwaway ``git worktree`` (the runner's checkout is
 left alone), publishes at most one repo per sweep, and puts a repo that fails
-into a per-sha backoff with exactly one Slack alert. Both triggers end in the
-same :func:`maybe_publish`, under the same lock and the same dedup.
+into a per-sha backoff with exactly one Slack alert — a build that only ran out of
+time gets a shorter one, and an alert the second time in a row. Both triggers end
+in the same :func:`maybe_publish`, under the same lock and the same dedup.
 
 Testability: every external effect — the gradle build, firebase-tools
 ``group:list`` + ``distribute``, the ``git diff`` for migration detection, and
@@ -66,6 +67,7 @@ import traceback
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from .. import i18n
 from .. import paths
 from ..notify_format import compose_alert
 from .. import worker as _worker
@@ -108,9 +110,13 @@ SWEEP_LOG_PATH = _SCRATCH_ROOT / "Worker" / "_state" / "beta_sweep.log"
 # once per beta_smoke._ALERT_WINDOW_S. Reconstructible, never canon.
 SMOKE_ALERT_PATH = _SCRATCH_ROOT / "Worker" / "_state" / "beta_smoke_alerts.json"
 # Discovery is ~one ls-remote per configured repo; 15 min keeps that off every
-# ~5-min tick. A failed publish waits 6h before the same sha burns another build.
+# ~5-min tick. A failed publish waits 6h before the same sha burns another build;
+# a build that ran out of time waits 1h, since the host may be free again by then
+# (2026-12-23: load 12 on two cores, and the beta came half a day late). Both are
+# measured from the start of the attempt.
 SWEEP_MIN_INTERVAL_S = 900
 SWEEP_FAIL_BACKOFF_S = 6 * 3600
+SWEEP_TIMEOUT_BACKOFF_S = 3600
 
 # Prepended as the release-note first line when the merge carries a DB
 # migration, per beta-publish-standing-approval (kept as the exception even after
@@ -148,13 +154,101 @@ class BetaPublishError(RuntimeError):
     as a retryable state rather than reverting anything."""
 
 
+class BetaBuildTimeout(BetaPublishError):
+    """The build ran past ``_BUILD_TIMEOUT``. That says the host was busy, not that
+    the code is broken, so it gets a shorter retry and a later alert than a build
+    that exited non-zero (see :func:`_note_build_timeout`)."""
+
+
+# SIGTERM → this long → SIGKILL, for whatever a command left running.
+_KILL_GRACE_S = 10.0
+
+
+def _ps_table() -> dict[int, tuple[int, int, str]] | None:
+    """``{pid: (ppid, pgid, start time)}`` for every live process, ``None`` when
+    ``ps`` gives no answer. Zombies are left out: they are already dead."""
+    try:
+        r = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,stat=,lstart="],
+                           capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "LC_ALL": "C"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    table: dict[int, tuple[int, int, str]] = {}
+    for line in r.stdout.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) == 5 and not parts[3].startswith("Z"):
+            table[int(parts[0])] = (int(parts[1]), int(parts[2]), parts[4].strip())
+    return table or None
+
+
+def _live_tree(root: int, table: dict[int, tuple[int, int, str]],
+               known: dict[int, str]) -> dict[int, str]:
+    """``{pid: start time}`` of the live processes that belong to ``root``: its
+    process group, its descendants, and those of ``known`` still running. The
+    start time tells a known process from a new one that got the same pid."""
+    tree = {pid: row[2] for pid, row in table.items()
+            if pid == root or row[1] == root or known.get(pid) == row[2]}
+    grew = True
+    while grew:
+        children = {pid: row[2] for pid, row in table.items()
+                    if row[0] in tree and pid not in tree}
+        tree.update(children)
+        grew = bool(children)
+    return tree
+
+
+def _kill_tree(proc: "subprocess.Popen[str]") -> None:
+    """End ``proc`` and everything it started: SIGTERM, a grace period, SIGKILL.
+
+    Killing the process group is not enough. Even with ``--no-daemon``, Gradle
+    forks a one-build JVM when ``org.gradle.jvmargs`` asks for other settings than
+    the launcher's, and that JVM moves to its own session. It is still a
+    descendant, so the parent links find it — but only while its parent lives,
+    hence the list is taken before the first signal and carried along.
+    ``proc`` must lead its own process group and must not have been waited on.
+    """
+    tree: dict[int, str] = {}
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        table = _ps_table()
+        if table is None:                        # no process list → the group at least
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            return
+        tree = _live_tree(proc.pid, table, tree)
+        for pid in tree:
+            with contextlib.suppress(OSError):
+                os.kill(pid, sig)
+        deadline = time.monotonic() + _KILL_GRACE_S
+        while tree and time.monotonic() < deadline:
+            time.sleep(0.2)
+            table = _ps_table()
+            if table is not None:
+                tree = _live_tree(proc.pid, table, tree)
+        if not tree:
+            return
+
+
 def _run(argv: list[str], *, cwd: str | None = None, env: dict | None = None,
          timeout: int | None = None) -> "subprocess.CompletedProcess[str]":
     """Default subprocess runner — the single seam every external effect flows
-    through. Never raises on a non-zero exit (callers inspect ``returncode``)."""
-    return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout,
-                          capture_output=True, text=True, check=False,
-                          encoding="utf-8", errors="replace")
+    through. Never raises on a non-zero exit (callers inspect ``returncode``).
+
+    Not ``subprocess.run``: on a timeout that kills only the direct child, and then
+    waits without limit for the grandchildren to close the output pipes. Here a
+    timeout — or the ``SystemExit`` of :func:`_on_sigterm` — takes down every
+    process the command started before the exception goes on.
+    """
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                            errors="replace", start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except BaseException:
+        _kill_tree(proc)
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+            proc.communicate(timeout=_KILL_GRACE_S)      # reap it, close the pipes
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
 # ---------------------------------------------------------------------------
@@ -682,7 +776,8 @@ def maybe_publish(
     Returns a one-line note for the run/progress log on success or a handled
     abort (0 testers); ``None`` when there is nothing to do (unconfigured repo,
     missing watermark entry, or this sha already published). Raises
-    :class:`BetaPublishError` only when the build or distribute itself fails.
+    :class:`BetaPublishError` only when the build or distribute itself fails
+    (:class:`BetaBuildTimeout` when the build ran out of time).
 
     ``cumulative_notes`` (the catch-up sweep's flag) widens the release notes and
     the migration probe from "this merge" to "everything since the last published
@@ -723,6 +818,9 @@ def maybe_publish(
         staged = stage_build_files(repo_dir, config.get("copy_files") or {}, vault_root=vault_root)
         try:
             b = run(build_argv(config, props), cwd=str(repo_dir), env=build_env, timeout=_BUILD_TIMEOUT)
+        except subprocess.TimeoutExpired as e:
+            raise BetaBuildTimeout(
+                f"{repo_name} build did not finish within {_BUILD_TIMEOUT // 60} min") from e
         finally:
             for f in staged:
                 f.unlink(missing_ok=True)
@@ -924,8 +1022,31 @@ def _record_repo_state(path: Path | str, repo_name: str, entry: dict | None) -> 
     _save_sweep_state(path, state)
 
 
-def in_backoff(state_entry: dict | None, sha: str, now: float,
-               window: float = SWEEP_FAIL_BACKOFF_S) -> bool:
+def _note_build_timeout(state_path: Path | str, repo_name: str, sha: str, started: float,
+                        *, notify: Callable[[str], None],
+                        progress: Callable[[str], None]) -> None:
+    """Record a build that ran out of time: a short cooldown, and one alert when
+    the same sha runs out of time twice in a row.
+
+    Both triggers end up here, so a merge-time timeout and the sweep's retry of it
+    count as two. ``alerted_sha`` is left alone: a real build failure of this sha
+    must still be able to alert.
+    """
+    prev = (_load_sweep_state(state_path).get("repos") or {}).get(repo_name) or {}
+    count = (prev.get("timeouts") or 0) + 1 if prev.get("sha") == sha else 1
+    _record_repo_state(state_path, repo_name, {
+        "sha": sha, "failed_ts": started, "alerted_sha": prev.get("alerted_sha"),
+        "timed_out": True, "timeouts": count})
+    progress(f"beta-publish: {repo_name} main {sha[:9]} build did not finish within "
+             f"{_BUILD_TIMEOUT // 60} min ({count} in a row) — retry "
+             f"{SWEEP_TIMEOUT_BACKOFF_S // 60} min after it started")
+    if count == 2:
+        with contextlib.suppress(Exception):
+            notify(compose_alert(i18n.t("alert.beta_build_timeout", repo=repo_name,
+                                        hours=SWEEP_TIMEOUT_BACKOFF_S // 3600)))
+
+
+def in_backoff(state_entry: dict | None, sha: str, now: float) -> bool:
     """Is this repo still serving a failure cooldown for THIS sha?
 
     Per-sha on purpose: a new main is new evidence and retries at once, while a
@@ -933,6 +1054,7 @@ def in_backoff(state_entry: dict | None, sha: str, now: float,
     """
     if not state_entry or state_entry.get("sha") != sha:
         return False
+    window = SWEEP_TIMEOUT_BACKOFF_S if state_entry.get("timed_out") else SWEEP_FAIL_BACKOFF_S
     failed_ts = state_entry.get("failed_ts")
     try:
         return float(failed_ts) + window > now
@@ -1063,6 +1185,7 @@ def publish_merge_in_worktree(
     payload: dict,
     *,
     worktree_root: Path | str = SWEEP_WORKTREE_DIR,
+    state_path: Path | str = SWEEP_STATE_PATH,
     run: Runner = _run,
     publish: Callable[..., str | None] = maybe_publish,
     **publish_kw,
@@ -1074,11 +1197,21 @@ def publish_merge_in_worktree(
     pulled. Building there shipped whatever that tree held under the merge
     sha's name (2026-10-05, if-then-habits #124 built at #121, before the #123
     launcher-icon fix → AAPT ``mipmap/ic_launcher not found``).
+
+    A build that runs out of time returns ``None`` instead of raising: it is put in
+    the sweep's state, and the sweep builds the sha again.
     """
     publish_kw.setdefault("run", run)
-    return _publish_in_worktree(
-        {"repo": repo_name, "sha": merge_sha}, checkout, worktree_root=worktree_root,
-        run=run, publish=publish, publish_kw=publish_kw, payload=payload)
+    started = time.time()
+    try:
+        return _publish_in_worktree(
+            {"repo": repo_name, "sha": merge_sha}, checkout, worktree_root=worktree_root,
+            run=run, publish=publish, publish_kw=publish_kw, payload=payload)
+    except BetaBuildTimeout:
+        _note_build_timeout(state_path, repo_name, merge_sha, started,
+                            notify=publish_kw.get("notify", _worker.notify_send),
+                            progress=publish_kw.get("progress", lambda _m: None))
+        return None
 
 
 def sweep_unpublished(
@@ -1154,13 +1287,20 @@ def sweep_unpublished(
         # runs in its own scope (see _spawn_detached).
         alerted = (prev or {}).get("alerted_sha")
         record = {"sha": sha, "failed_ts": now, "alerted_sha": alerted}
-        _record_repo_state(state_path, name, record)
+        # No "timed_out" here, so a sweep that dies waits the full 6h; the count
+        # rides along for _note_build_timeout.
+        timeouts = prev.get("timeouts") if prev and prev.get("sha") == sha else None
+        _record_repo_state(state_path, name,
+                           {**record, "timeouts": timeouts} if timeouts else record)
         try:
             note = _publish_in_worktree(
                 cand, checkout, worktree_root=worktree_root, run=run, publish=publish,
                 publish_kw={"progress": progress, "config_path": config_path,
                             "watermark_path": watermark_path, "lock_dir": lock_dir,
                             "run": run, "notify": notify, "cumulative_notes": True})
+        except BetaBuildTimeout:
+            _note_build_timeout(state_path, name, sha, now, notify=notify, progress=progress)
+            continue
         except Exception as e:                   # noqa: BLE001 — contained to this repo
             msg = compose_alert(
                 f"❌ [베타 catch-up 실패] {name} main {sha[:9]} — {SWEEP_FAIL_BACKOFF_S // 3600}시간 후 재시도",
@@ -1169,7 +1309,8 @@ def sweep_unpublished(
             if alerted != sha:                   # one alert per sha, not per sweep
                 with contextlib.suppress(Exception):
                     notify(msg)
-                _record_repo_state(state_path, name, {**record, "alerted_sha": sha})
+            # Also drops the timeout count: this attempt broke the row.
+            _record_repo_state(state_path, name, {**record, "alerted_sha": sha})
             continue
         _record_repo_state(state_path, name, None)   # success clears the failure record
         if note:
@@ -1376,8 +1517,8 @@ def _log(msg: str) -> None:
 def _on_sigterm(signum, _frame) -> None:
     _log(f"beta-sweep: pid {os.getpid()} received signal {signum} — exiting "
          f"(a cgroup kill under KillMode=control-group looks like this)")
-    # SystemExit unwinds through subprocess.run (which kills its gradle child)
-    # and lets main()'s finally write the end line.
+    # SystemExit unwinds through _run (which ends the gradle build and everything
+    # it started) and lets main()'s finally write the end line.
     raise SystemExit(128 + signum)
 
 

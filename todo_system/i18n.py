@@ -119,6 +119,10 @@ MESSAGES: dict[str, dict[str, str]] = {
             "🤖⚠️ macp 볼트 push 정지: {stalled_min}분째 원격에 못 올림 "
             "(로컬 앞섬 {ahead} · 원격 앞섬 {behind}) — 볼트 체크아웃 수동 확인 필요"),
         "alert.vault_push_stall_tail": "원인: {reason}",
+        # beta build that ran out of time twice in a row (orchestrator/beta_publish.py)
+        "alert.beta_build_timeout": (
+            "⏳ 컴퓨터가 바빠 {repo} 베타 빌드가 두 번 이어서 끝나지 못했어요 — "
+            "{hours}시간 안에 다시 시도합니다"),
         # daily digest + route() merge suffix (notify_format)
         "digest.headline_fyi": "📮 macp 알림 요약 {n}건 — 조치 불필요",
         "digest.empty_entry": "(빈 항목)",
@@ -835,6 +839,9 @@ MESSAGES: dict[str, dict[str, str]] = {
             "🤖⚠️ macp vault push stalled: could not push to the remote for {stalled_min} min "
             "(local ahead {ahead} · remote ahead {behind}) — check the vault checkout by hand"),
         "alert.vault_push_stall_tail": "Cause: {reason}",
+        "alert.beta_build_timeout": (
+            "⏳ The computer was busy, so the {repo} beta build did not finish, twice in a row — "
+            "it will be tried again within {hours} h"),
         "digest.headline_fyi": "📮 macp digest — {n} alert(s), no action needed",
         "digest.empty_entry": "(empty entry)",
         "digest.merged": "+{n} more merged",
