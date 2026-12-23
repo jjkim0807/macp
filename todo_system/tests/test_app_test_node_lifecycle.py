@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "app-test-node"
@@ -119,6 +120,32 @@ def test_local_mode_stop_never_calls_the_helper(tmp_path):
     cp, lines = _run(tmp_path, "stop", extra={"APP_TEST_NODE_MODE": "local"})
     assert cp.returncode == 0, cp.stderr
     assert _helper_calls(lines) == [] and _gcloud_instances(lines) == []
+
+
+def test_the_helper_is_not_taken_from_an_engine_in_the_cwd(tmp_path):
+    """`python -c` looks in the caller's directory first; `macp-emulator` may be
+    called inside another engine checkout."""
+    package = tmp_path / "old" / "todo_system" / "orchestrator"
+    package.mkdir(parents=True)
+    (package.parent / "__init__.py").write_text("")
+    (package / "__init__.py").write_text("")
+    (package / "remote_gate.py").write_text(
+        "def _main(argv):\n    print('STALE', *argv)\n    return 0\n")
+    vault = tmp_path / "vault"          # no .macp/remote_gate.json: the helper says rc 3
+    (vault / "Todo").mkdir(parents=True)
+    log = tmp_path / "calls.log"
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("APP_TEST_") and k not in ("GCLOUD", "PYTHONSAFEPATH")}
+    env.update({"GCLOUD": str(_exe(tmp_path / "fake-gcloud", _FAKE_GCLOUD)),
+                "FAKE_LOG": str(log), "APP_TEST_NODE": "demo-node",
+                "APP_TEST_ZONE": "demo-zone", "APP_TEST_PYTHON": sys.executable,
+                "MACP_VAULT_ROOT": str(vault)})
+    cp = subprocess.run(["bash", str(SCRIPT), "stop"], env=env, cwd=tmp_path / "old",
+                        capture_output=True, text=True, timeout=30, check=False)
+    assert cp.returncode == 0, cp.stderr
+    assert "STALE" not in cp.stdout + cp.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "GCLOUD compute instances stop demo-node --zone demo-zone --quiet"]
 
 
 def test_real_helper_import_failure_maps_to_rc3(tmp_path):

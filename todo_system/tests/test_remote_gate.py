@@ -14,7 +14,10 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
+import shlex
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -570,6 +573,29 @@ def test_main_dispatches_node_subcommands(monkeypatch):
     monkeypatch.setattr(rg, "_node_cli", lambda action, **_kw: seen.append(action) or 0)
     assert rg._main(["node-up"]) == 0 and rg._main(["node-down"]) == 0
     assert seen == ["node-up", "node-down"]
+
+
+def test_the_detached_run_does_not_take_the_engine_from_the_cwd(tmp_path, monkeypatch):
+    """`run` starts this module again; a job started inside another engine
+    checkout must not continue in that checkout's code."""
+    started: list[str] = []
+    monkeypatch.setattr(rg, "JOBS_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(rg.jobs, "start", lambda _slug, cmd: started.append(cmd))
+    assert rg._main(["run", "--slug", _SLUG, "--repo", "r", "--sha", "s", "--", _CMD]) == 0
+    argv = shlex.split(started[0])
+    launcher = argv[:argv.index("_execute")]
+    stale = tmp_path / "old" / "todo_system"
+    stale.mkdir(parents=True)
+    (stale / "__init__.py").write_text("raise SystemExit('STALE')\n")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONSAFEPATH"}
+    env.update(PYTHONPATH=str(Path(rg.__file__).resolve().parents[2]),
+               MACP_VAULT_ROOT=str(tmp_path))
+
+    done = subprocess.run([*launcher, "--help"], cwd=stale.parent, env=env,
+                          capture_output=True, text=True)
+
+    assert done.returncode == 0, done.stderr
+    assert "macp-remote-gate" in done.stdout
 
 
 def test_node_script_env_maps_config_and_pins_python():

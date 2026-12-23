@@ -343,8 +343,9 @@ RECALL_CLI = "macp-recall"
 RECALL_TOOL_RULE = f"Bash({RECALL_CLI}:*)"
 RECALL_TOOL_STAGES = ("implement", "verify", "quick", "delegate")
 # Where a stage's calls are recorded, and whose task the stage is running (that
-# task's own document is left out of an answer): handed to the CLI through the
-# stage env (with_recall_env). The names are todo_system.recall's LOG_ENV /
+# task's own document is left out of an answer, and the task decides whether
+# personal memories may be in it): handed to the CLI through the stage env
+# (with_recall_env). The names are todo_system.recall's LOG_ENV /
 # TASK_ENV / LOG_FILENAME — spelled again here rather than imported (this module
 # imports no sibling at the top), and a test pins the two modules together.
 RECALL_LOG_ENV = "MACP_RECALL_LOG"
@@ -3946,19 +3947,19 @@ def with_emulator_owner(stage: str, env: dict, owner: str) -> dict:
 
 
 def with_recall_env(stage: str, env: dict, run_dir: Path | str, task_id: str) -> dict:
-    """Copy of `env` for one stage: RECALL_TOOL_STAGES get the run's call log
-    (`<run_dir>/recall.log`, absolute — the stage's shell does not stay in one
-    directory) under RECALL_LOG_ENV and the task slug under RECALL_TASK_ENV, so
-    `macp-recall` records each call where the report stage counts them and
-    leaves the task's own document out of an answer. Every other stage has both
-    keys removed, so a value inherited from the runner's own env (a runner
-    started from inside a stage, a test) is never logged to. Never mutates
-    `env`."""
+    """Copy of `env` for one stage. Every stage gets the task slug under
+    RECALL_TASK_ENV: todo_system.recall takes a missing one for a person's
+    interactive session and shows personal memories, and a stage without the
+    `macp-recall` rule can still run the module. RECALL_TOOL_STAGES also get the
+    run's call log (`<run_dir>/recall.log`, absolute — the stage's shell does not
+    stay in one directory) under RECALL_LOG_ENV, where the report stage counts
+    the calls; the others have that key removed. So neither value is ever one
+    inherited from the runner's own env (a runner started from inside a stage, a
+    test). Never mutates `env`."""
     out = dict(env)
+    out[RECALL_TASK_ENV] = task_id
     if stage in RECALL_TOOL_STAGES:
         out[RECALL_LOG_ENV] = os.path.abspath(Path(run_dir) / RECALL_LOG_FILENAME)
-        out[RECALL_TASK_ENV] = task_id
     else:
         out.pop(RECALL_LOG_ENV, None)
-        out.pop(RECALL_TASK_ENV, None)
     return out

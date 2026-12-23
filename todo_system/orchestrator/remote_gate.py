@@ -1108,8 +1108,12 @@ def _main(argv: list[str] | None = None) -> int:
         if args.timeout:
             exec_args += ["--timeout", str(args.timeout)]
         exec_args += ["--", cmd]
+        # -P (Python 3.11+), as in the wrapper: the job starts in the caller's
+        # directory, which may be another engine checkout.
+        safe = ["-P"] if sys.version_info >= (3, 11) else []
         inner = " ".join(shlex.quote(a) for a in
-                         [sys.executable, "-m", "todo_system.orchestrator.remote_gate", *exec_args])
+                         [sys.executable, *safe, "-m", "todo_system.orchestrator.remote_gate",
+                          *exec_args])
         jobs.start(f"{handle}.job", inner)       # detached; PYTHONPATH is inherited
         print(handle)                            # return a handle AT ONCE, never block
         return 0

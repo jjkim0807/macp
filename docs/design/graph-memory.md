@@ -500,13 +500,16 @@ python -m todo_system.graph_memory embed --rebuild   # dim 이 바뀌므로 --re
   읽히지 않으면 자동 메모리를 **전부** 개인 메모로 본다. 엔진은 어떤 이름도 모른다.
 - `MEMORY.md`는 목차라서 누구에게도 나오지 않고 색인하지도 않는다. 메일·문자·건강 원자료 규칙(R5)은 그대로다.
 
-누가 무엇을 보는지는 `related_context.memory_access`가 정한다.
+누가 무엇을 보는지는 `related_context.memory_access`가 정한다. 러너는 `MACP_RECALL_TASK`를 **모든** 스테이지에
+넣는다(`stages.with_recall_env`). 그래서 검색 도구가 없는 discover·report가 모듈을 직접 불러도 워커로 판정된다.
+호출 기록(`MACP_RECALL_LOG`)은 도구를 가진 네 스테이지에만 남는다. (종전에는 두 스테이지에서 이 값을 지워
+대화형 세션으로 판정됐다. 2026-12-24에 바꿨다.)
 
 | 묻는 쪽 | 일에 관한 메모 | 개인 메모 |
 |---|---|---|
 | 대화형 세션 (`MACP_RECALL_TASK` 없음) | 나온다 | 표시와 함께 나온다 |
-| `repo:`·`working_dir:`이 없는 볼트 태스크 | 나온다 | 표시와 함께 나온다 |
-| `repo:`나 `working_dir:`이 있는 태스크 | 나온다 | 안 나온다 |
+| `repo:`·`working_dir:`·`discover_repo:`가 없는 볼트 태스크 | 나온다 | 표시와 함께 나온다 |
+| `repo:`나 `working_dir:`, 탐색 태스크의 `discover_repo:`가 있는 태스크 | 나온다 | 안 나온다 |
 | 태스크를 못 찾거나 못 읽음, 또는 워커인데 목록을 못 읽음 | 안 나온다 | 안 나온다 |
 | 플래너·브리핑의 emit-context | 나온다 | 안 나온다 |
 | 리포 플레이북 (`playbooks.memory_lessons`) | 나온다 | 안 나온다 |

@@ -29,7 +29,7 @@ What it does, and nothing more:
 * appends one JSON line per call (the question and the result paths, never a
   title or a gist) to the file named by ``MACP_RECALL_LOG``. The runner sets it
   to ``<run_dir>/recall.log`` for the stages that hold the rule; unset — an
-  interactive shell — nothing is logged.
+  interactive shell, or a stage without the rule — nothing is logged.
 
 The index is opened read-only and nothing in the vault is written.
 
@@ -41,7 +41,8 @@ them into ``report.md``. They exist to decide whether this tool is kept.
 Environment (read at call time):
 
   MACP_RECALL_LOG    file to append the call record to (set per stage by the runner)
-  MACP_RECALL_TASK   slug of the task the stage is running; that task's own
+  MACP_RECALL_TASK   slug of the task the stage is running (set by the runner
+                     for every stage, with or without the rule); that task's own
                      document is left out of the answer, and the task decides
                      whether personal memories may be in it. Unset means an
                      interactive session; set but unknown, no auto-memory

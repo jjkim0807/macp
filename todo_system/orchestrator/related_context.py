@@ -175,19 +175,20 @@ def memory_access(root: Path, task_id: str | None) -> str:
 
     ``task_id`` is ``None`` for an interactive session: everything. A worker sees
     everything on a vault task, and only the memories about the work when its task
-    names another repository (``repo:`` / ``working_dir:``). A task that cannot be
+    names another repository (``repo:`` / ``working_dir:``, or the field a
+    discovery task has instead, ``discovery.REPO_FIELD``). A task that cannot be
     found or read, or a personal list that cannot be, means none of it. The task
     is read the way the dispatcher reads it (``repos.frontmatter_with_error``)."""
     if task_id is None:
         return ACCESS_ALL
     try:
-        from . import repos
+        from . import discovery, repos
         doc = Path(root).joinpath(*ITEMS_REL, f"{task_id}.md")
         fm, broken = repos.frontmatter_with_error(doc)
         if broken or not fm or gm.auto_memory_exclusions(root) is None:
             return ACCESS_NONE
         elsewhere = any(str(fm.get(key) or "-").strip() not in ("", "-")
-                        for key in ("repo", "working_dir"))
+                        for key in ("repo", "working_dir", discovery.REPO_FIELD))
         return ACCESS_WORK if elsewhere else ACCESS_ALL
     except Exception:       # noqa: BLE001 - who asks is unknown, so nothing is shown
         return ACCESS_NONE

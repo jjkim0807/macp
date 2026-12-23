@@ -162,6 +162,7 @@ def test_the_prompt_block_never_names_a_personal_memory(vault, capsys):
     ("status: open\nrepo:\n  https://example.invalid/x.git\n", rc.ACCESS_WORK),
     ("status: open\nrepo: [https://example.invalid/x.git]\n", rc.ACCESS_WORK),
     ("status: open\nworking_dir: /srv/checkout\n", rc.ACCESS_WORK),
+    ("status: open\ndiscover_repo: https://example.invalid/x.git\n", rc.ACCESS_WORK),
     ("status: open\nrepo: [broken\n", rc.ACCESS_NONE),
     ("", rc.ACCESS_NONE),
 ])

@@ -139,7 +139,7 @@ also takes in Claude Code's auto-memory when the vault keeps it in `Memory/claud
 Some of those files are about you, not the work: the ones `Memory/claude/recall-exclude.txt`
 lists (one name per line) and the ones of `type: user`; without a readable list, all of
 them. An interactive session and a vault task find these too, each marked as personal. A
-worker whose task names a `repo` never does, neither through `macp-recall` nor in
+worker whose task names a `repo` (or a `discover_repo`) never does, neither through `macp-recall` nor in
 `related.md`, and neither do the planner and the brief. They are indexed only when the
 embedder computes on your machine (`hash`, `hash-ko`, `local`). This filters answers; it
 does not stop a stage from opening a vault file. implement, verify, quick and delegate hold that rule by default. Each call is
