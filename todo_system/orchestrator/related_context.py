@@ -279,7 +279,8 @@ def doc_card(root: Path, slug: str, source_file: str | None = None) -> DocCard |
 
     ``None`` for a record with no document on disk (a stale index row, a dangling
     link: there is nothing to open), for a document that resolves outside the
-    vault, for one that cannot be read, and for one outside the R5 boundary
+    vault, for one that cannot be read, for a personal auto-memory
+    (``graph_memory.auto_memory_allowed``), and for one outside the R5 boundary
     (``graph_memory.is_embeddable``: SMS / mail / health-raw / OTP by path
     segment or tag). The boundary is checked HERE, at read time, on the file as
     it is now — the index was filtered when it was built, and a document tagged
@@ -294,7 +295,21 @@ def doc_card(root: Path, slug: str, source_file: str | None = None) -> DocCard |
     if doc is None:
         return None
     rel, fm, body = doc
+    if (gm.is_auto_memory(rel) or gm.is_auto_memory(own.relative_to(base))) \
+            and not _auto_memory_visible(base, own):
+        return None
     return DocCard(slug=slug, path=rel, title=_title_from(fm, body, slug), gist=gist_for(fm))
+
+
+def _auto_memory_visible(base: Path, path: Path) -> bool:
+    """:func:`graph_memory.auto_memory_allowed` on the file and the vault's
+    exclusion list as they are now, for the same reason the R5 check is made at
+    read time: a name listed after the last index run still has a row."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return False
+    return gm.auto_memory_allowed(path.resolve().name, text, gm.auto_memory_exclusions(base))
 
 
 # -- the R5 document boundary, for readers that carry text out -----------------
@@ -339,14 +354,15 @@ def read_document(root: Path, path: Path, *,
 # -- the query ----------------------------------------------------------------
 
 def related_items(task: Mapping[str, Any], *, limit: int = MAX_ITEMS,
-                  con: sqlite3.Connection | None = None) -> list:
+                  con: sqlite3.Connection | None = None, root: Path | None = None) -> list:
     """Up to ``limit`` :class:`graph_memory.RelatedItem` for one task identity.
 
     The single choke point for the fail-open contract:
     **no exception leaves this function**, so
     every consumer degrades to "no hint" by doing nothing special. Pass ``con``
     to reuse one read-only connection across several tasks (the CLI does);
-    otherwise one is opened and closed here.
+    otherwise one is opened and closed here. ``root`` is the vault ``con`` belongs
+    to, the resolved one by default.
     """
     if limit <= 0:
         return []
@@ -357,7 +373,10 @@ def related_items(task: Mapping[str, Any], *, limit: int = MAX_ITEMS,
         if con is None:
             return []
         items = gm.query_related(con, task, k=max(int(limit), MIN_KNN))
-        return list(items)[:int(limit)]
+        # A link to a personal auto-memory leaves the graph at the next scan; until
+        # then its name is dropped here.
+        private = gm.private_memory_slugs(Path(root) if root is not None else vault_root())
+        return [it for it in items if gm._memory_key(it.slug) not in private][:int(limit)]
     except Exception:       # noqa: BLE001 - a hint must never break the caller
         return []
     finally:
@@ -596,7 +615,8 @@ def emit_context(*, limit: int = DEFAULT_TASKS, per_task: int = MAX_ITEMS,
     if con is None:
         return ""
     try:
-        rows = [(task, related_items(task, limit=per_task, con=con)) for task in tasks]
+        rows = [(task, related_items(task, limit=per_task, con=con, root=base))
+                for task in tasks]
     finally:
         try:
             con.close()

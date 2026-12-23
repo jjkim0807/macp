@@ -249,6 +249,129 @@ def test_as_of_restricts_graph_traversal_to_the_valid_window(isolated_vault):
 
 
 # ---------------------------------------------------------------------------
+# Word index (BM25) and its fusion with the vectors
+# ---------------------------------------------------------------------------
+
+
+def test_word_tokens_split_korean_into_pairs_and_identifiers_into_parts():
+    assert gm.word_tokens("서버를") == ["서버", "버를"]
+    assert gm.word_tokens("서버") == ["서버"]
+    assert gm.word_tokens("max_tokens 503으로 v2임베딩") == [
+        "max", "tokens", "503", "으로", "v2", "임베", "베딩"]
+    assert gm.word_tokens("값 `--no-verify`!") == ["값", "no", "verify"]
+
+
+def _index(vault, con):
+    return gm.embed_vault(con, vault_root=vault.root, embedder=_onehot_embedder, dim=3)
+
+
+def test_a_korean_stem_matches_whatever_particle_follows_it(isolated_vault):
+    isolated_vault.write("Notes/deploy.md", "서버를 배포한다\n")
+    isolated_vault.write("Notes/other.md", "점심을 먹는다\n")
+    con = isolated_vault.connect()
+    try:
+        _index(isolated_vault, con)
+        assert list(gm._word_seeds(con, "서버의 배포는?", k=5)) == ["deploy"]
+        assert gm._word_seeds(con, '"" - ()', k=5) == {}
+    finally:
+        con.close()
+
+
+def test_the_word_index_rewrites_only_what_changed(isolated_vault):
+    isolated_vault.write("Notes/a.md", "alpha relay\n")
+    isolated_vault.write("Notes/b.md", "beta relay\n")
+    isolated_vault.write("Notes/c.md", "gamma relay\n")
+    con = isolated_vault.connect()
+
+    def rows():
+        return {r["source_file"]: r["rowid"] for r in con.execute(
+            f"SELECT rowid, source_file FROM {gm.WORD_SOURCES_TABLE}")}
+
+    try:
+        _index(isolated_vault, con)
+        before = rows()
+        isolated_vault.write("Notes/b.md", "delta relay\n")
+        (isolated_vault.root / "Notes" / "c.md").unlink()
+        _index(isolated_vault, con)
+        after = rows()
+
+        assert after["Notes/a.md"] == before["Notes/a.md"]
+        assert after["Notes/b.md"] != before["Notes/b.md"]
+        assert set(after) == {"Notes/a.md", "Notes/b.md"}
+        assert set(gm._word_seeds(con, "relay", k=5)) == {"a", "b"}
+        assert gm._word_seeds(con, "beta gamma", k=5) == {}
+        assert set(gm._word_seeds(con, "delta", k=5)) == {"b"}
+    finally:
+        con.close()
+
+
+def test_a_document_in_both_rankings_beats_the_top_of_either_one(isolated_vault, monkeypatch):
+    con = isolated_vault.connect()
+    monkeypatch.setattr(gm, "_knn_seeds", lambda *a, **kw: {
+        "near": {"vector": 0.9, "source_file": "Notes/near.md"},
+        "both": {"vector": 0.8, "source_file": "Notes/both.md"}})
+    monkeypatch.setattr(gm, "_word_seeds", lambda *a, **kw: {
+        "same-words": {"rank": 1, "source_file": "Notes/same-words.md"},
+        "both": {"rank": 2, "source_file": "Notes/both.md"}})
+    try:
+        task = {"title": "q"}
+        fused = gm.query_related(con, task, embedder=_onehot_embedder, dim=3, words=True)
+        assert [it.slug for it in fused] == ["both", "near", "same-words"]
+        top = fused[0].score
+        assert (top.vector, top.word) == (0.8, pytest.approx(61 / 62))
+        assert top.combined == pytest.approx(0.5 * 61 / 62)
+        assert fused[2].source_file == "Notes/same-words.md"
+
+        plain = gm.query_related(con, task, embedder=_onehot_embedder, dim=3)
+        assert [(it.slug, it.score.word) for it in plain] == [("near", 0.0), ("both", 0.0)]
+    finally:
+        con.close()
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_auto_memory_and_words_stay_out_of_a_task_query(isolated_vault, monkeypatch, fallback):
+    """The default call (``related.md``, the prompt sections) ranks as if neither
+    existed, and an auto-memory nearer than the k-th document costs no place."""
+    if fallback:
+        def _raise(_con):
+            raise gm.EmbeddingsUnavailable("simulated")
+        monkeypatch.setattr(gm, "_load_sqlite_vec", _raise)
+    else:
+        pytest.importorskip("sqlite_vec")
+    isolated_vault.write(gm.RECALL_EXCLUDE_FILE, "")
+    for n in range(4):
+        isolated_vault.write(f"{gm.AUTO_MEMORY_ROOT}/apple-lesson-{n}.md", "apple lesson\n")
+    isolated_vault.write("Notes/apple-doc.md", "apple orchard\n")
+    isolated_vault.write("Notes/plain-doc.md", "nothing in common\n")
+    con = isolated_vault.connect()
+    try:
+        _index(isolated_vault, con)
+
+        def ask(**kw):
+            return {it.slug for it in gm.query_related(
+                con, {"title": "apple"}, k=2, embedder=_onehot_embedder, dim=3, **kw)}
+
+        assert ask() == {"apple-doc", "plain-doc"}
+        assert "apple-lesson-0" in ask(auto_memory=True, words=True)
+        assert not {s for s in ask(words=True) if s.startswith("apple-lesson")}
+    finally:
+        con.close()
+
+
+def test_without_fts5_the_answer_is_the_vectors_alone(isolated_vault, monkeypatch):
+    isolated_vault.write("Notes/apple-doc.md", "apple orchard\n")
+    con = isolated_vault.connect()
+    try:
+        monkeypatch.setattr(gm, "index_words", lambda *a, **kw: False)
+        _index(isolated_vault, con)
+        items = gm.query_related(con, {"title": "apple"}, embedder=_onehot_embedder, dim=3,
+                                 words=True)
+        assert [(it.slug, it.score.word) for it in items] == [("apple-doc", 0.0)]
+    finally:
+        con.close()
+
+
+# ---------------------------------------------------------------------------
 # Preservation — get_related is byte-for-byte unchanged (parallel change)
 # ---------------------------------------------------------------------------
 
