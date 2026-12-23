@@ -426,6 +426,9 @@ def test_a_memory_listed_later_is_hidden_at_once_and_deleted_by_the_next_index(v
     assert LESSON_PATH in _indexed(vault.root), "the stale row must still be there"
     assert LESSON_PATH not in _paths(recall.search(LESSON_QUERY, k=recall.MAX_K))
     task = {"slug": "kiln-log", "title": "log"}
+    con = rc.open_index()
+    assert LESSON in {it.slug for it in gm.query_related(con, task)}            # control
+    con.close()
     assert LESSON not in {it.slug for it in rc.related_items(task)}
     _embed(vault.root)
     _assert_nowhere(vault, LESSON, capsys)

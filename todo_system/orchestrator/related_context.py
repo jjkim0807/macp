@@ -48,8 +48,8 @@ prompts. They read every source through :func:`read_document` /
 Fail-open by contract. Every public function swallows its own errors and
 degrades, in this order:
 
-1. **hybrid** — vector KNN + graph BFS, when the vault has been embedded and
-   sqlite-vec loads;
+1. **hybrid** — text rankings (vector KNN, word matches) + graph BFS, when the
+   vault has been indexed;
 2. **BFS-only** — when it has not (``graph_memory._knn_seeds`` returns ``{}`` by
    itself, no exception); the rendered ``mode:`` says which of the two ran;
 3. **nothing at all** — no file, no prompt section — when the DB is missing,
@@ -388,10 +388,11 @@ def related_items(task: Mapping[str, Any], *, limit: int = MAX_ITEMS,
 
 
 def mode_of(items: Sequence) -> str:
-    """``"hybrid"`` when the vector layer actually contributed, else
+    """``"hybrid"`` when a text ranking (vectors or word matches) contributed, else
     ``"bfs-only"``. An honest signal for the reader (and a testable one): it says
     whether the vault's embeddings were in play or the result is pure graph."""
-    return "hybrid" if any(getattr(it.score, "vector", 0.0) > 0 for it in items) else "bfs-only"
+    text = any(getattr(it.score, part, 0.0) > 0 for it in items for part in ("vector", "word"))
+    return "hybrid" if text else "bfs-only"
 
 
 # -- rendering (metadata only — this is where R5 is enforced) -----------------
@@ -408,7 +409,8 @@ def item_line(item, title: str) -> str:
         bits.append(f"source: `{item.source_file}`")
     bits.append(
         f"score {item.score.combined:.3f} "
-        f"(vector {item.score.vector:.2f} / graph {item.score.graph:.2f})"
+        f"(vector {item.score.vector:.2f} / word {getattr(item.score, 'word', 0.0):.2f} "
+        f"/ graph {item.score.graph:.2f})"
     )
     if item.edge_type:
         hops = item.hops

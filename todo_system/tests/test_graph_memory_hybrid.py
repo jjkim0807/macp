@@ -161,7 +161,7 @@ def test_items_carry_provenance_and_both_score_components(isolated_vault):
     """A structurally-reached item exposes its connecting edge's provenance and a
     non-zero graph score; a pure-semantic item exposes ``run_id = commit_sha =
     None`` with a ``source_file`` and a non-zero vector score; ``combined`` is the
-    documented 0.5/0.5 weighted blend of the two separate components."""
+    documented 0.5/0.5 weighted blend of the fused text score and the graph score."""
     sqlite_vec = pytest.importorskip("sqlite_vec")
     assert sqlite_vec is not None
     isolated_vault.write("Notes/apple-doc.md", "apple orchard harvest season\n")
@@ -206,9 +206,9 @@ def test_items_carry_provenance_and_both_score_components(isolated_vault):
         assert sem.hops is None
         assert sem.score.vector > 0.0
         assert sem.score.graph == 0.0
-        assert sem.score.combined == pytest.approx(
-            0.5 * sem.score.vector + 0.5 * sem.score.graph
-        )
+        # First in the vector ranking and in the word ranking → text score 1.0.
+        assert sem.score.word == 1.0
+        assert sem.score.combined == pytest.approx(0.5 * 1.0 + 0.5 * sem.score.graph)
     finally:
         con.close()
 
@@ -307,6 +307,7 @@ def test_the_word_index_rewrites_only_what_changed(isolated_vault):
 
 def test_a_document_in_both_rankings_beats_the_top_of_either_one(isolated_vault, monkeypatch):
     con = isolated_vault.connect()
+    gm.index_words(con, [])         # the word index exists; its answer is faked below
     monkeypatch.setattr(gm, "_knn_seeds", lambda *a, **kw: {
         "near": {"vector": 0.9, "source_file": "Notes/near.md"},
         "both": {"vector": 0.8, "source_file": "Notes/both.md"}})
@@ -315,58 +316,34 @@ def test_a_document_in_both_rankings_beats_the_top_of_either_one(isolated_vault,
         "both": {"rank": 2, "source_file": "Notes/both.md"}})
     try:
         task = {"title": "q"}
-        fused = gm.query_related(con, task, embedder=_onehot_embedder, dim=3, words=True)
+        fused = gm.query_related(con, task, embedder=_onehot_embedder, dim=3)
         assert [it.slug for it in fused] == ["both", "near", "same-words"]
         top = fused[0].score
         assert (top.vector, top.word) == (0.8, pytest.approx(61 / 62))
         assert top.combined == pytest.approx(0.5 * 61 / 62)
         assert fused[2].source_file == "Notes/same-words.md"
 
-        plain = gm.query_related(con, task, embedder=_onehot_embedder, dim=3)
+        _insert_edge(con, "me", "linked")
+        capped = gm.query_related(con, {"slug": "me", "title": "q"}, k=1,
+                                  embedder=_onehot_embedder, dim=3)
+        assert [it.slug for it in capped] == ["both", "linked"], "k bounds the text-only hits"
+
+        plain = gm.query_related(con, task, embedder=_onehot_embedder, dim=3, words=False)
         assert [(it.slug, it.score.word) for it in plain] == [("near", 0.0), ("both", 0.0)]
     finally:
         con.close()
 
 
-@pytest.mark.parametrize("fallback", [False, True])
-def test_auto_memory_and_words_stay_out_of_a_task_query(isolated_vault, monkeypatch, fallback):
-    """The default call (``related.md``, the prompt sections) ranks as if neither
-    existed, and an auto-memory nearer than the k-th document costs no place."""
-    if fallback:
-        def _raise(_con):
-            raise gm.EmbeddingsUnavailable("simulated")
-        monkeypatch.setattr(gm, "_load_sqlite_vec", _raise)
-    else:
-        pytest.importorskip("sqlite_vec")
-    isolated_vault.write(gm.RECALL_EXCLUDE_FILE, "")
-    for n in range(4):
-        isolated_vault.write(f"{gm.AUTO_MEMORY_ROOT}/apple-lesson-{n}.md", "apple lesson\n")
-    isolated_vault.write("Notes/apple-doc.md", "apple orchard\n")
-    isolated_vault.write("Notes/plain-doc.md", "nothing in common\n")
-    con = isolated_vault.connect()
-    try:
-        _index(isolated_vault, con)
-
-        def ask(**kw):
-            return {it.slug for it in gm.query_related(
-                con, {"title": "apple"}, k=2, embedder=_onehot_embedder, dim=3, **kw)}
-
-        assert ask() == {"apple-doc", "plain-doc"}
-        assert "apple-lesson-0" in ask(auto_memory=True, words=True)
-        assert not {s for s in ask(words=True) if s.startswith("apple-lesson")}
-    finally:
-        con.close()
-
-
-def test_without_fts5_the_answer_is_the_vectors_alone(isolated_vault, monkeypatch):
+def test_a_db_without_a_word_index_is_ranked_by_the_vector_score(isolated_vault, monkeypatch):
+    """An SQLite without FTS5, or a DB last indexed before the word index existed."""
     isolated_vault.write("Notes/apple-doc.md", "apple orchard\n")
     con = isolated_vault.connect()
     try:
         monkeypatch.setattr(gm, "index_words", lambda *a, **kw: False)
         _index(isolated_vault, con)
-        items = gm.query_related(con, {"title": "apple"}, embedder=_onehot_embedder, dim=3,
-                                 words=True)
-        assert [(it.slug, it.score.word) for it in items] == [("apple-doc", 0.0)]
+        (item,) = gm.query_related(con, {"title": "apple"}, embedder=_onehot_embedder, dim=3)
+        assert (item.slug, item.score.word) == ("apple-doc", 0.0)
+        assert item.score.combined == pytest.approx(0.5 * item.score.vector)
     finally:
         con.close()
 

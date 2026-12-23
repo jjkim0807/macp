@@ -1636,7 +1636,6 @@ def _knn_seeds_py(
     k: int,
     embedder: Callable[[str], Sequence[float]],
     dim: int,
-    auto_memory: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """:func:`_knn_seeds` over the fallback table — an exact scan of every row.
 
@@ -1674,8 +1673,6 @@ def _knn_seeds_py(
         for row in con.execute(
             f"SELECT rowid, source_file, embedding FROM {PY_VEC_TABLE}"
         ):
-            if not auto_memory and is_auto_memory(row["source_file"]):
-                continue
             stored_vec = _py_vec_unpack(row["embedding"])
             if len(stored_vec) != len(query):
                 continue  # defensive: a malformed blob never crashes a query
@@ -1771,7 +1768,7 @@ def index_words(
 
 
 def _word_seeds(
-    con: sqlite3.Connection, query_text: str, *, k: int, auto_memory: bool = True
+    con: sqlite3.Connection, query_text: str, *, k: int
 ) -> dict[str, dict[str, Any]]:
     """The ``k`` best BM25 matches as ``{slug: {"rank": 1-based, "source_file"}}``.
     A doc needs only one of the query's tokens; BM25 weighs the rare ones up.
@@ -1779,12 +1776,11 @@ def _word_seeds(
     tokens = list(dict.fromkeys(word_tokens(query_text)))
     if k <= 0 or not tokens or not _table_exists(con, WORD_FTS_TABLE):
         return {}
-    where = "" if auto_memory else f"AND s.source_file NOT LIKE '{AUTO_MEMORY_ROOT}/%' "
     try:
         rows = con.execute(
             f"SELECT s.source_file FROM {WORD_FTS_TABLE} "
             f"JOIN {WORD_SOURCES_TABLE} s ON s.rowid = {WORD_FTS_TABLE}.rowid "
-            f"WHERE {WORD_FTS_TABLE} MATCH ? {where}"
+            f"WHERE {WORD_FTS_TABLE} MATCH ? "
             f"ORDER BY bm25({WORD_FTS_TABLE}), s.source_file LIMIT ?",
             (" OR ".join(f'"{token}"' for token in tokens), k),
         ).fetchall()
@@ -2041,8 +2037,8 @@ class RelatedScore:
 
     vector: float  # semantic KNN component; 0.0 if no hit / embeddings unavailable
     graph: float  # structural BFS component; 0.0 if not reached from the task slug
-    combined: float  # vector_weight*vector + graph_weight*graph; with ``words``,
-    #                  the fused text score (:func:`_fused_text_score`) replaces vector
+    combined: float  # vector_weight*text + graph_weight*graph, where text is the fused
+    #                  score (:func:`_fused_text_score`), or vector with no word index
     word: float = 0.0  # word-match component, 1.0 for the best match; 0.0 without one
 
 
@@ -2155,11 +2151,9 @@ def _knn_seeds(
     k: int,
     embedder: Callable[[str], Sequence[float]],
     dim: int,
-    auto_memory: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """Semantic layer: the ``k`` nearest embedded corpus docs to ``query_text`` as
     ``{slug: {"vector": score, "source_file": path}}``, slug = the doc's path stem.
-    ``auto_memory=False`` answers as if no auto-memory were indexed.
 
     When sqlite-vec cannot be loaded at query time (:class:`EmbeddingsUnavailable`)
     the seeds come from the pure-Python fallback table instead
@@ -2193,8 +2187,7 @@ def _knn_seeds(
         vec_ext = _load_sqlite_vec(con)
     except EmbeddingsUnavailable as exc:
         _announce_vec_fallback(exc)
-        return _knn_seeds_py(con, query_text, k=k, embedder=embedder, dim=dim,
-                             auto_memory=auto_memory)
+        return _knn_seeds_py(con, query_text, k=k, embedder=embedder, dim=dim)
     if not have_vec0:
         return {}  # sqlite-vec is present → vec0 is authoritative; re-run embed to fill it
 
@@ -2214,35 +2207,19 @@ def _knn_seeds(
         )
     blob = vec_ext.serialize_float32([float(x) for x in vector])
 
-    # A vec0 KNN takes its LIMIT before any join, so leaving docs out means asking
-    # for that many more rows and skipping them (4096 is vec0's own ceiling).
-    skipped = 0
-    if not auto_memory:
-        skipped = con.execute(
-            "SELECT COUNT(*) FROM vec_sources WHERE source_file LIKE ?",
-            (AUTO_MEMORY_ROOT + "/%",),
-        ).fetchone()[0]
-
     seeds: dict[str, dict[str, Any]] = {}
     rows = con.execute(
         "SELECT rowid, distance FROM vec_embeddings WHERE embedding MATCH ? "
         "ORDER BY distance LIMIT ?",
-        (blob, min(k + skipped, max(k, 4096))),
+        (blob, k),
     ).fetchall()
-    taken = 0
     for row in rows:
-        if taken >= k:
-            break
         src = con.execute(
             "SELECT source_file FROM vec_sources WHERE rowid = ?", (row["rowid"],)
         ).fetchone()
         if src is None:
-            taken += 1
             continue
         source_file = src["source_file"]
-        if not auto_memory and is_auto_memory(source_file):
-            continue
-        taken += 1
         slug = Path(source_file).stem
         if slug in seeds:
             continue  # distance-ordered → the first row per slug is its nearest doc
@@ -2282,8 +2259,7 @@ def query_related(
     dim: int | None = None,
     vector_weight: float = 0.5,
     graph_weight: float = 0.5,
-    auto_memory: bool = False,
-    words: bool = False,
+    words: bool = True,
 ) -> list[RelatedItem]:
     """Hybrid retrieval for a task identity: blend a semantic embedding-KNN with a
     structural bi-temporal BFS and return a provenance-carrying, ranked list.
@@ -2308,13 +2284,12 @@ def query_related(
     (the brief/maintenance wiring) follows the configured backend without a signature
     change. An explicit pair is used verbatim.
 
-    ``auto_memory`` lets the interactive sessions' lessons
-    (:data:`AUTO_MEMORY_ROOT`) into the answer. ``words`` adds the BM25 ranking
-    (:func:`_word_seeds`): both text rankings are read :data:`FUSION_DEPTH` deep
-    and fused by rank, and the fused score takes the vector score's place in
-    ``combined``. Both are off by default — free-text recall turns them on; the
-    task-shaped callers (``related.md``, the prompt sections, the eval harness)
-    keep the ranking they were measured with.
+    The semantic half is two text rankings: the vectors and the word matches
+    (BM25, :func:`_word_seeds`). Each is read at least :data:`FUSION_DEPTH` deep
+    and they are fused by rank; the fused score is what ``combined`` weighs. A DB
+    whose word index was never built (or an SQLite without FTS5) is ranked by the
+    vector score alone, and so is ``words=False``, which exists to measure what
+    the word matches add.
 
     **Graceful fallback** (never raises): when sqlite-vec is unavailable the
     semantic layer reads the pure-Python fallback table if the vault was embedded
@@ -2339,18 +2314,16 @@ def query_related(
     )
 
     query_text = _task_query_text(task)
-    text_k = max(k, FUSION_DEPTH) if words and k > 0 else k
+    words = words and k > 0 and _table_exists(con, WORD_FTS_TABLE)
+    text_k = max(k, FUSION_DEPTH) if words else k
     try:
         embed_fn, embed_dim, _embed_name = resolve_embedder(embedder, dim)
-        vector_hits = _knn_seeds(con, query_text, k=text_k, embedder=embed_fn,
-                                 dim=embed_dim, auto_memory=auto_memory)
+        vector_hits = _knn_seeds(con, query_text, k=text_k, embedder=embed_fn, dim=embed_dim)
     except EmbedderUnavailable:
         # configured backend (local/vertex) could not be built — degrade to BFS-only,
         # the same graceful contract as a missing sqlite-vec extension.
         vector_hits = {}
-    word_hits = (
-        _word_seeds(con, query_text, k=text_k, auto_memory=auto_memory) if words else {}
-    )
+    word_hits = _word_seeds(con, query_text, k=text_k) if words else {}
     # Seeds come nearest first, so a dict's order is its ranking.
     vector_rank = {slug: rank for rank, slug in enumerate(vector_hits, 1)}
 
@@ -2396,6 +2369,12 @@ def query_related(
         )
 
     items.sort(key=lambda it: (-it.score.combined, it.slug))
+    if words:
+        # FUSION_DEPTH is how deep the rankings are read, not how much is returned:
+        # ``k`` still bounds the hits that only the text rankings found.
+        text_only = [it for it in items if it.hops is None]
+        dropped = {it.slug for it in text_only[k:]}
+        items = [it for it in items if it.slug not in dropped]
     return items
 
 

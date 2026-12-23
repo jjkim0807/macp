@@ -154,8 +154,7 @@ def search(query: str, *, k: int = DEFAULT_K, root: Path | None = None,
             embed, dim, name = gm.resolve_embedder(name=name, start=base)
             items = gm.query_related(con, {"title": query},
                                      k=max(want * OVERFETCH, rc.MIN_KNN),
-                                     embedder=embed, dim=dim,
-                                     auto_memory=True, words=True)
+                                     embedder=embed, dim=dim)
     except gm.EmbedderUnavailable as exc:
         raise RecallUnavailable(f"embedder unavailable ({exc})") from exc
     except (sqlite3.Error, ValueError, OSError) as exc:
