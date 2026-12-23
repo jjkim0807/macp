@@ -509,6 +509,7 @@ python -m todo_system.graph_memory embed --rebuild   # dim 이 바뀌므로 --re
 | `repo:`나 `working_dir:`이 있는 태스크 | 나온다 | 안 나온다 |
 | 태스크를 못 찾거나 못 읽음, 또는 워커인데 목록을 못 읽음 | 안 나온다 | 안 나온다 |
 | 플래너·브리핑의 emit-context | 나온다 | 안 나온다 |
+| 리포 플레이북 (`playbooks.memory_lessons`) | 나온다 | 안 나온다 |
 
 - 표시는 「개인 — 공개 리포·PR·외부로 옮기지 않는다」이고 `macp-recall`과 `related.md`에 똑같이 붙는다.
 - **거르는 자리**는 순위를 읽는 곳이다(`query_related(visible=…)`). 숨길 문서 수만큼 더 읽고 건너뛰므로 다음 결과가

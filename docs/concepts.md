@@ -153,7 +153,7 @@ at the start of every run of that repo from three sources: verify FAIL→PASS pa
 (the failure's cause by a fixed rule, the fixing commits, and the lesson the PASS run's
 episode recorded), and the interactive memories about the repo. Repeats merge into one
 line, run lessons older than 60 days drop out, and every source passes the same privacy
-filter as `related.md`. Only the host that runs the orchestrator writes the file. The weekly usage table in the
+filter as `related.md`, so no personal memory gets in. Only the host that runs the orchestrator writes the file. The weekly usage table in the
 brief ends with one line that counts same-cause FAIL repeats per week, which is how to tell
 whether the playbooks earn their keep; `python -m todo_system.playbooks recurrence` prints
 the full table.

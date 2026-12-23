@@ -167,6 +167,7 @@ def _memory(root: Path, stem: str, description: str, *, mtype: str = "project",
 def vault(tmp_path, monkeypatch):
     root = tmp_path / "vault"
     root.mkdir()
+    _write(root, "Memory/claude/recall-exclude.txt", "acme-listed-diary\n")
     monkeypatch.setattr(pb, "VAULT_ROOT", root)
     return root
 
@@ -422,12 +423,18 @@ def test_memory_lines_follow_the_r5_boundary_type_and_lead_word(vault):
     _memory(vault, "worker-acme-room-test-seam", "Room 2.7: do not subclass AppDatabase for a fake")
     _memory(vault, "other-svc-deploy", "other-svc deploy recipe — shares the acme-pg database")
     _memory(vault, "acme-owner-preference", "the owner likes short replies", mtype="user")
+    _memory(vault, "acme-listed-diary", "acme: what the owner uses it for")
     _memory(vault, "acme-private-numbers", "acme numbers", tags=("pii",))
-    _write(vault, "Memory/claude/vault/MEMORY.md", "- [acme](acme-full-suite-freezes.md)\n")
-    lines = {Path(x.source).stem: x for x in pb.memory_lessons(vault, pb.repo_aliases(KEY, pb.task_index(vault)))}
+    _memory(vault, "MEMORY", "acme: the table of contents")
+    aliases = pb.repo_aliases(KEY, pb.task_index(vault))
+    lines = {Path(x.source).stem: x for x in pb.memory_lessons(vault, aliases)}
     assert set(lines) == {"acme-full-suite-freezes", "worker-acme-room-test-seam"}
     assert lines["acme-full-suite-freezes"].category == "resource"
     assert lines["acme-full-suite-freezes"].date == "2026-11-20"
+
+    # Without the list there is no telling which ones are personal.
+    (vault / "Memory/claude/recall-exclude.txt").unlink()
+    assert pb.memory_lessons(vault, aliases) == []
 
 
 def test_aliases_are_the_key_and_a_slug_prefix_only_this_repo_uses(vault):
