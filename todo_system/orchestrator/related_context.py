@@ -81,11 +81,12 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import functools
 import json
 import sqlite3
 import sys
 from pathlib import Path
-from typing import Any, Iterable, Mapping, NamedTuple, Sequence
+from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 
 from .. import graph_memory as gm
 
@@ -150,6 +151,91 @@ def open_index(root: Path | None = None) -> sqlite3.Connection | None:
     ``root`` is ``None``), or ``None`` when there is none to read. The public
     spelling of what :func:`emit_context` does, for the recall CLI."""
     return _connect_ro(db_path(root))
+
+
+# -- who may see an auto-memory -----------------------------------------------
+# Some auto-memories are about the person (``graph_memory.is_personal_memory``).
+# They are indexed, because a session doing the person's own errands needs them;
+# what must not happen is one of them ending up in a public repository. So the
+# answer depends on who asks, and every reader takes it from here.
+
+ACCESS_ALL = "all"      # personal ones too, each carrying PERSONAL_MARK
+ACCESS_WORK = "work"    # auto-memory about the work only
+ACCESS_NONE = "none"    # no auto-memory at all
+
+PERSONAL_MARK = "개인 — 공개 리포·PR·외부로 옮기지 않는다"
+
+KIND_WORK = "work"
+KIND_PERSONAL = "personal"
+KIND_HIDDEN = "hidden"  # the MEMORY index, or a file that cannot be read
+
+
+def memory_access(root: Path, task_id: str | None) -> str:
+    """What the asker may see of the auto-memory of the vault at ``root``.
+
+    ``task_id`` is ``None`` for an interactive session: everything. A worker sees
+    everything on a vault task, and only the memories about the work when its task
+    names another repository (``repo:`` / ``working_dir:``). A task that cannot be
+    found or read, or a personal list that cannot be, means none of it. The task
+    is read the way the dispatcher reads it (``repos.frontmatter_with_error``)."""
+    if task_id is None:
+        return ACCESS_ALL
+    try:
+        from . import repos
+        doc = Path(root).joinpath(*ITEMS_REL, f"{task_id}.md")
+        fm, broken = repos.frontmatter_with_error(doc)
+        if broken or not fm or gm.auto_memory_exclusions(root) is None:
+            return ACCESS_NONE
+        elsewhere = any(str(fm.get(key) or "-").strip() not in ("", "-")
+                        for key in ("repo", "working_dir"))
+        return ACCESS_WORK if elsewhere else ACCESS_ALL
+    except Exception:       # noqa: BLE001 - who asks is unknown, so nothing is shown
+        return ACCESS_NONE
+
+
+def _memory_kind(base: Path, path: Path, listed: frozenset[str] | None) -> str | None:
+    """Which kind of auto-memory ``path`` is, from the file and the vault's list
+    (``listed``) as they are now — an index row may be older than either. ``None``
+    for a document that is not an auto-memory. A symlink is judged by its own name
+    and by its target's."""
+    real = path.resolve()
+
+    def under(p: Path, b: Path) -> bool:
+        return p.is_relative_to(b) and gm.is_auto_memory(p.relative_to(b))
+    if not under(path, base) and not under(real, base.resolve()):
+        return None
+    names = {path.name, real.name}
+    if any(gm.is_memory_index(name) for name in names):
+        return KIND_HIDDEN
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return KIND_HIDDEN
+    if any(gm.is_personal_memory(name, text, listed) for name in names):
+        return KIND_PERSONAL
+    return KIND_WORK
+
+
+def _may_see(kind: str | None, access: str) -> bool:
+    if kind is None:
+        return True
+    return (access == ACCESS_ALL and kind != KIND_HIDDEN) or \
+        (access == ACCESS_WORK and kind == KIND_WORK)
+
+
+def memory_filter(root: Path, access: str = ACCESS_WORK) -> Callable[[str], bool]:
+    """The ``visible`` argument of ``graph_memory.query_related`` for this access.
+    Build one per question: it remembers its answers, since both rankings ask."""
+    base = Path(root)
+    listed = gm.auto_memory_exclusions(base)
+
+    @functools.cache
+    def visible(source_file: str) -> bool:
+        if not gm.is_auto_memory(source_file):
+            return True
+        return access != ACCESS_NONE and \
+            _may_see(_memory_kind(base, base / source_file, listed), access)
+    return visible
 
 
 # -- titles (metadata, so R5-clean) -------------------------------------------
@@ -241,6 +327,7 @@ class DocCard(NamedTuple):
     path: str    # vault-relative path of the document itself, "/"-separated
     title: str
     gist: str    # "" when the document declares nothing usable
+    personal: bool = False   # about the person: shown with PERSONAL_MARK
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -274,13 +361,14 @@ def gist_for(fm: Mapping[str, Any]) -> str:
     return _one_line(" · ".join(facts), GIST_MAX_CHARS)
 
 
-def doc_card(root: Path, slug: str, source_file: str | None = None) -> DocCard | None:
+def doc_card(root: Path, slug: str, source_file: str | None = None, *,
+             access: str = ACCESS_WORK) -> DocCard | None:
     """The card of ``slug``'s own document, or ``None`` when it must not be shown.
 
     ``None`` for a record with no document on disk (a stale index row, a dangling
     link: there is nothing to open), for a document that resolves outside the
-    vault, for one that cannot be read, for a personal auto-memory
-    (``graph_memory.auto_memory_allowed``), and for one outside the R5 boundary
+    vault, for one that cannot be read, for an auto-memory ``access`` does not
+    cover (:func:`memory_access`), and for one outside the R5 boundary
     (``graph_memory.is_embeddable``: SMS / mail / health-raw / OTP by path
     segment or tag). The boundary is checked HERE, at read time, on the file as
     it is now — the index was filtered when it was built, and a document tagged
@@ -295,21 +383,11 @@ def doc_card(root: Path, slug: str, source_file: str | None = None) -> DocCard |
     if doc is None:
         return None
     rel, fm, body = doc
-    if (gm.is_auto_memory(rel) or gm.is_auto_memory(own.relative_to(base))) \
-            and not _auto_memory_visible(base, own):
+    kind = _memory_kind(base, own, gm.auto_memory_exclusions(base))
+    if not _may_see(kind, access):
         return None
-    return DocCard(slug=slug, path=rel, title=_title_from(fm, body, slug), gist=gist_for(fm))
-
-
-def _auto_memory_visible(base: Path, path: Path) -> bool:
-    """:func:`graph_memory.auto_memory_allowed` on the file and the vault's
-    exclusion list as they are now, for the same reason the R5 check is made at
-    read time: a name listed after the last index run still has a row."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        return False
-    return gm.auto_memory_allowed(path.resolve().name, text, gm.auto_memory_exclusions(base))
+    return DocCard(slug=slug, path=rel, title=_title_from(fm, body, slug), gist=gist_for(fm),
+                   personal=kind == KIND_PERSONAL)
 
 
 # -- the R5 document boundary, for readers that carry text out -----------------
@@ -354,7 +432,8 @@ def read_document(root: Path, path: Path, *,
 # -- the query ----------------------------------------------------------------
 
 def related_items(task: Mapping[str, Any], *, limit: int = MAX_ITEMS,
-                  con: sqlite3.Connection | None = None, root: Path | None = None) -> list:
+                  con: sqlite3.Connection | None = None, root: Path | None = None,
+                  access: str = ACCESS_WORK) -> list:
     """Up to ``limit`` :class:`graph_memory.RelatedItem` for one task identity.
 
     The single choke point for the fail-open contract:
@@ -362,7 +441,8 @@ def related_items(task: Mapping[str, Any], *, limit: int = MAX_ITEMS,
     every consumer degrades to "no hint" by doing nothing special. Pass ``con``
     to reuse one read-only connection across several tasks (the CLI does);
     otherwise one is opened and closed here. ``root`` is the vault ``con`` belongs
-    to, the resolved one by default.
+    to, the resolved one by default. ``access`` says which auto-memories may be
+    among them; the default leaves the personal ones out.
     """
     if limit <= 0:
         return []
@@ -372,11 +452,24 @@ def related_items(task: Mapping[str, Any], *, limit: int = MAX_ITEMS,
             con = _connect_ro()
         if con is None:
             return []
-        items = gm.query_related(con, task, k=max(int(limit), MIN_KNN))
-        # A link to a personal auto-memory leaves the graph at the next scan; until
-        # then its name is dropped here.
-        private = gm.private_memory_slugs(Path(root) if root is not None else vault_root())
-        return [it for it in items if gm._memory_key(it.slug) not in private][:int(limit)]
+        base = Path(root) if root is not None else vault_root()
+        items = gm.query_related(con, task, k=max(int(limit), MIN_KNN),
+                                 visible=memory_filter(base, access))
+        # No link may lead to a personal auto-memory, but one stays in the graph
+        # until the scan after the memory became personal: its name is dropped
+        # here. (An item without `hops` was found by its text, so `visible` has
+        # already judged the document itself.)
+        private = gm.private_memory_slugs(base, every=access == ACCESS_NONE)
+        listed = gm.auto_memory_exclusions(base)
+        kept = []
+        for it in items:
+            if it.hops is not None and gm._memory_key(it.slug) in private:
+                continue
+            own = _own_doc(base, it.slug, it.source_file)
+            if own is not None and not _may_see(_memory_kind(base, own, listed), access):
+                continue        # a symlink elsewhere in the vault to a memory
+            kept.append(it)
+        return kept[:int(limit)]
     except Exception:       # noqa: BLE001 - a hint must never break the caller
         return []
     finally:
@@ -397,8 +490,9 @@ def mode_of(items: Sequence) -> str:
 
 # -- rendering (metadata only — this is where R5 is enforced) -----------------
 
-def item_line(item, title: str) -> str:
-    """One rendered record: slug, title, source, split score, discovering edge.
+def item_line(item, title: str, *, personal: bool = False) -> str:
+    """One rendered record: slug, title, source, split score, discovering edge, and
+    :data:`PERSONAL_MARK` when it is a ``personal`` auto-memory.
 
     Deliberately NOT included: any body text, ``outcome`` or ``next_action``.
     Those are query *input* only (``graph_memory._task_query_text``); letting
@@ -418,12 +512,21 @@ def item_line(item, title: str) -> str:
         bits.append(f"edge: {item.edge_type}{hop_text}")
     if item.run_id:
         bits.append(f"run: `{item.run_id}`")
+    if personal:
+        bits.append(PERSONAL_MARK)
     return " · ".join(bits)
 
 
 def render_lines(items: Sequence, *, root: Path) -> list[str]:
     """:func:`item_line` for each item, titles resolved against ``root``."""
-    return [item_line(it, title_for(root, it.slug, it.source_file)) for it in items]
+    base = Path(root)
+    listed = gm.auto_memory_exclusions(base)
+    lines = []
+    for it in items:
+        own = _own_doc(base, it.slug, it.source_file)
+        personal = own is not None and _memory_kind(base, own, listed) == KIND_PERSONAL
+        lines.append(item_line(it, title_for(base, it.slug, it.source_file), personal=personal))
+    return lines
 
 
 def render_related_md(task: Mapping[str, Any], items: Sequence, *,
@@ -589,12 +692,16 @@ def write_related(run_dir: Path, task: Mapping[str, Any], *, run_id: str | None 
     The caller must treat ``None`` as success; AC#1 forbids blocking the
     pipeline on it. Returns the line rather than the path because the count and
     the degradation mode are only knowable here.
+
+    The reader is the worker of ``task``, so that task decides whether personal
+    auto-memories may be in the file (:func:`memory_access`).
     """
     try:
-        items = related_items(task, limit=limit)
+        root = vault_root()
+        items = related_items(task, limit=limit,
+                              access=memory_access(root, str(task.get("slug") or "")))
         if not items:
             return None
-        root = vault_root()
         text = render_related_md(task, items, root=root, run_id=run_id)
         path = Path(run_dir) / RELATED_FILENAME
         path.write_text(text, encoding="utf-8")
@@ -606,7 +713,8 @@ def write_related(run_dir: Path, task: Mapping[str, Any], *, run_id: str | None 
 def emit_context(*, limit: int = DEFAULT_TASKS, per_task: int = MAX_ITEMS,
                  root: Path | None = None, heading: str = PROMPT_HEADING) -> str:
     """The prompt block for the top ``limit`` open tasks; ``""`` when there is
-    nothing to say (so both shell callers keep a byte-identical prompt)."""
+    nothing to say (so both shell callers keep a byte-identical prompt). Never a
+    personal auto-memory, whatever the tasks are: ``related_items``' default."""
     base = Path(root) if root is not None else vault_root()
     tasks = top_open_tasks(base, limit=limit)
     if not tasks:

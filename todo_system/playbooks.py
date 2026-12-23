@@ -101,7 +101,6 @@ MEMORY_DIR = ("Memory", "claude", "vault")
 EPISODES_DIR = ("Memory", "episodes")
 ITEMS_DIR = ("Todo", "items")
 RUNS_DIR = ("Worker", "runs")
-MEMORY_INDEX = "MEMORY.md"
 
 MAX_BYTES = 2048            # the whole prompt section, UTF-8
 EXPIRE_DAYS = 60
@@ -690,8 +689,9 @@ def about_repo(stem: str, name: str, desc: str, aliases: Iterable[str]) -> bool:
 
 def memory_lessons(root: Path, aliases: Iterable[str]) -> list[Lesson]:
     """One lesson per interactive memory (inside R5) that is :func:`about_repo`.
-    ``type: user`` memories are about the person, not the code, and are left
-    out; so is the index file."""
+    Personal memories are left out by the rule a worker on another repository gets
+    (``related_context.memory_filter``), since that is who reads a playbook; so is
+    the index file. Without a readable list of the personal ones, none is used."""
     names = [a for a in aliases if a]
     mdir = Path(root).joinpath(*MEMORY_DIR)
     try:
@@ -699,8 +699,9 @@ def memory_lessons(root: Path, aliases: Iterable[str]) -> list[Lesson]:
     except OSError:
         return []
     out = []
+    visible = rc.memory_filter(Path(root), rc.ACCESS_WORK)
     for path in paths:
-        if path.name == MEMORY_INDEX:
+        if not visible(path.relative_to(root).as_posix()):
             continue
         doc = rc.read_document(Path(root), path)
         if doc is None:
@@ -708,8 +709,6 @@ def memory_lessons(root: Path, aliases: Iterable[str]) -> list[Lesson]:
         rel, fm, _body = doc
         desc = fm.get("description")
         if not (isinstance(desc, str) and desc.strip()):
-            continue
-        if str(fm.get("type") or "").strip().lower() == "user":
             continue
         if not about_repo(path.stem, str(fm.get("name") or ""), desc, names):
             continue

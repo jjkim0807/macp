@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from .. import graph_memory as gm
+from .related_context import memory_filter
 
 # Upper bound on distinct ``to_slug`` refcounts pulled from ``most_referenced_slugs``
 # for v1 ranking + padding. Comfortably above the current vault's distinct-target
@@ -668,9 +669,10 @@ def _emit_preview(scaffold: dict[str, Any]) -> str:
 def cmd_table(args: argparse.Namespace) -> int:
     labelset = load_labelset(args.golden)
     ks = _parse_ks(args.k)
-    _root, con = _open_scanned(args)
+    root, con = _open_scanned(args)
     try:
-        m_v1, m_v2 = run_eval(con, labelset, ks=ks)
+        # What a worker's related.md is ranked from: no personal auto-memory.
+        m_v1, m_v2 = run_eval(con, labelset, ks=ks, v2_kwargs={"visible": memory_filter(root)})
     finally:
         con.close()
     print(render_table(m_v1, m_v2, weak=labelset.status != "golden"))
@@ -681,7 +683,8 @@ def cmd_emit_candidates(args: argparse.Namespace) -> int:
     root, con = _open_scanned(args)
     try:
         tasks = _load_tasks_json(args.tasks) if args.tasks else _scan_vault_tasks(root, limit=args.limit)
-        scaffold = emit_candidates(con, tasks, k=args.k)
+        scaffold = emit_candidates(con, tasks, k=args.k,
+                                   v2_kwargs={"visible": memory_filter(root)})
     finally:
         con.close()
     out = Path(args.out)
@@ -701,9 +704,9 @@ def cmd_query(args: argparse.Namespace) -> int:
         task["title"] = args.title
     if args.touches:
         task["touches"] = list(args.touches)
-    _root, con = _open_scanned(args)
+    root, con = _open_scanned(args)
     try:
-        items = gm.query_related(con, task, k=args.k)
+        items = gm.query_related(con, task, k=args.k, visible=memory_filter(root))
     finally:
         con.close()
     if not items:

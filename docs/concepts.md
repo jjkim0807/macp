@@ -135,10 +135,14 @@ directory: the past tasks, run episodes, notes and decisions its index relates t
 task. A stage that gets stuck later can ask for itself: `macp-recall "<question>"`
 searches the same index with free text and prints title, path and a one-line gist per
 result. Both rank by meaning (embeddings) and by shared words (BM25) together. The index
-also takes in Claude Code's auto-memory when the vault keeps it in `Memory/claude/vault/`,
-but only once `Memory/claude/recall-exclude.txt` exists: it lists the files to keep out,
-one name per line, and without it no auto-memory is indexed. `MEMORY.md` and memories of
-`type: user` are always left out. implement, verify, quick and delegate hold that rule by default. Each call is
+also takes in Claude Code's auto-memory when the vault keeps it in `Memory/claude/vault/`.
+Some of those files are about you, not the work: the ones `Memory/claude/recall-exclude.txt`
+lists (one name per line) and the ones of `type: user`; without a readable list, all of
+them. An interactive session and a vault task find these too, each marked as personal. A
+worker whose task names a `repo` never does, neither through `macp-recall` nor in
+`related.md`, and neither do the planner and the brief. They are indexed only when the
+embedder computes on your machine (`hash`, `hash-ko`, `local`). This filters answers; it
+does not stop a stage from opening a vault file. implement, verify, quick and delegate hold that rule by default. Each call is
 recorded in the run's `recall.log`, and the report states how many calls a run made and
 how many of the results it went on to cite.
 
@@ -149,7 +153,7 @@ at the start of every run of that repo from three sources: verify FAIL→PASS pa
 (the failure's cause by a fixed rule, the fixing commits, and the lesson the PASS run's
 episode recorded), and the interactive memories about the repo. Repeats merge into one
 line, run lessons older than 60 days drop out, and every source passes the same privacy
-filter as `related.md`. Only the host that runs the orchestrator writes the file. The weekly usage table in the
+filter as `related.md`, so no personal memory gets in. Only the host that runs the orchestrator writes the file. The weekly usage table in the
 brief ends with one line that counts same-cause FAIL repeats per week, which is how to tell
 whether the playbooks earn their keep; `python -m todo_system.playbooks recurrence` prints
 the full table.

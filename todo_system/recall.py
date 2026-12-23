@@ -12,8 +12,10 @@ What it does, and nothing more:
 * runs ``graph_memory.query_related`` with the question as the query text. No
   task slug is passed, so no links are followed: the answer fuses two rankings,
   the nearest embedded documents and the best word matches (BM25). It also
-  covers the interactive sessions' lessons (``graph_memory.AUTO_MEMORY_ROOT``),
-  minus the personal ones the vault lists. The embedder is the vault's
+  covers the interactive sessions' lessons (``graph_memory.AUTO_MEMORY_ROOT``).
+  The ones about the person come out marked, and only in an interactive session
+  or on a vault task: a worker on another repository never gets them
+  (``related_context.memory_access``). The embedder is the vault's
   configured one (``MACP_EMBEDDER``, else the ``embedder`` key of the vault's
   ``.macp/config.toml``, else the default). The config search starts at the VAULT, not the cwd: a stage's shell
   may be standing in another repository's checkout, and the index belongs to
@@ -40,7 +42,9 @@ Environment (read at call time):
 
   MACP_RECALL_LOG    file to append the call record to (set per stage by the runner)
   MACP_RECALL_TASK   slug of the task the stage is running; that task's own
-                     document is left out of the answer
+                     document is left out of the answer, and the task decides
+                     whether personal memories may be in it. Unset means an
+                     interactive session; set but unknown, no auto-memory
 
 Exit status: 0 when the question was answered (no results included), 1 when the
 lookup could not be made (no index, a failing query — the reason is one line on
@@ -128,11 +132,13 @@ def clamp_k(k: Any) -> int:
 # -- the query -----------------------------------------------------------------
 
 def search(query: str, *, k: int = DEFAULT_K, root: Path | None = None,
-           exclude: Iterable[str] = ()) -> Answer:
+           exclude: Iterable[str] = (), access: str | None = None) -> Answer:
     """Up to ``k`` cards for a free-text question, best first.
 
     ``root`` is the vault to ask (its index, its documents, its embedder
     config); ``None`` means the resolved one. ``exclude`` are slugs to leave out.
+    ``access`` is what ``related_context.memory_access`` said about the asker;
+    ``None`` leaves the personal memories out.
     Raises :class:`RecallUnavailable` when there is no index to read or the
     query itself failed — an empty answer always means "asked, nothing found".
     """
@@ -145,6 +151,7 @@ def search(query: str, *, k: int = DEFAULT_K, root: Path | None = None,
         raise RecallUnavailable(f"no memory index at {rc.db_path(root)}")
     want = clamp_k(k)
     skip = {s for s in exclude if s}
+    access = access or rc.ACCESS_WORK
     # The query layer reports a dimension mismatch with print(); keep it out of
     # the answer's byte budget and hand its first line back as the note.
     said = io.StringIO()
@@ -154,7 +161,8 @@ def search(query: str, *, k: int = DEFAULT_K, root: Path | None = None,
             embed, dim, name = gm.resolve_embedder(name=name, start=base)
             items = gm.query_related(con, {"title": query},
                                      k=max(want * OVERFETCH, rc.MIN_KNN),
-                                     embedder=embed, dim=dim)
+                                     embedder=embed, dim=dim,
+                                     visible=rc.memory_filter(base, access))
     except gm.EmbedderUnavailable as exc:
         raise RecallUnavailable(f"embedder unavailable ({exc})") from exc
     except (sqlite3.Error, ValueError, OSError) as exc:
@@ -166,7 +174,7 @@ def search(query: str, *, k: int = DEFAULT_K, root: Path | None = None,
     for item in items:
         if item.slug in skip:
             continue
-        card = rc.doc_card(base, item.slug, item.source_file)
+        card = rc.doc_card(base, item.slug, item.source_file, access=access)
         if card is None:
             continue
         cards.append(card)
@@ -194,12 +202,14 @@ def _dropped(count: int, limit: int) -> str:
 def render(query: str, answer: Answer, *, root: Path,
            limit: int = MAX_OUTPUT_BYTES) -> Page:
     """The page printed for one answer: a header, one three-line block per card
-    (title / path / gist), and a footer naming the vault root the paths hang
+    (title / path / gist; a fourth line marks a personal one), and a footer naming the vault root the paths hang
     off. Never more than ``limit`` bytes: the fixed lines are sized first and
     blocks are added while they fit, so a block is shown whole or not at all,
     and the drop is said in one line. A last cut on a character boundary is
     kept behind that, for a limit too small to hold even the fixed lines.
     """
+    from .orchestrator.related_context import PERSONAL_MARK
+
     cards = list(answer.cards)
     echo = _clip(query, QUERY_ECHO_CHARS)
     foot = [f"note: {answer.note}"] if answer.note else []
@@ -221,7 +231,8 @@ def render(query: str, answer: Answer, *, root: Path,
     for number, card in enumerate(cards, 1):
         block = (f"{number}. {_clip(card.title, TITLE_MAX_CHARS)}\n"
                  f"   path: {card.path}\n"
-                 f"   gist: {card.gist or '-'}")
+                 f"   gist: {card.gist or '-'}"
+                 + (f"\n   {PERSONAL_MARK}" if card.personal else ""))
         cost = _size(block) + 1
         if cost > budget:
             break
@@ -365,9 +376,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     log = log_path()
+    task = os.environ.get(TASK_ENV)     # None: no stage set it, so a person's session
+    task = task.strip() if task is not None else None
     try:
-        answer = search(query, k=k, root=named,
-                        exclude=(os.environ.get(TASK_ENV, "").strip(),))
+        answer = search(query, k=k, root=named, exclude=(task or "",),
+                        access=rc.memory_access(named or rc.vault_root(), task))
     except Exception as exc:    # noqa: BLE001 - one line for the agent, never a traceback
         reason = (str(exc) if isinstance(exc, RecallUnavailable)
                   else f"unexpected {type(exc).__name__}: {exc}")

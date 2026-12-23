@@ -86,12 +86,12 @@ def _write_filler(root: Path) -> None:
 def _embed(root: Path) -> None:
     """Index ``root`` with the named stdlib backend — the one ``search`` resolves
     for a vault that configures none."""
-    embed, dim, _name = gm.resolve_embedder(name="hash")
+    embed, dim, name = gm.resolve_embedder(name="hash")
     con = gm.init_relations_db(root / "Memory" / "relations.sqlite")
     try:
         with contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
-            gm.embed_vault(con, vault_root=root, embedder=embed, dim=dim)
+            gm.embed_vault(con, vault_root=root, embedder=embed, dim=dim, name=name)
     finally:
         con.close()
 
@@ -299,13 +299,16 @@ def test_related_md_is_not_given_the_gist(vault):
     assert TASK_OUTCOME not in text
 
 
-# -- auto-memory: searched, minus the personal ones ----------------------------
-# Every name below is invented. The real exclusion list lives in the vault.
+# -- auto-memory: searched, the personal ones only for the person ---------------
+# Every name below is invented. The real list of personal memories lives in the vault.
 
 LESSON = "kiln-fan-stalls"
 LESSON_PATH = f"{gm.AUTO_MEMORY_ROOT}/{LESSON}.md"
 LESSON_QUERY = "why does the kiln fan stall after the thermocouple swap"
 LESSON_BODY = "the kiln fan stalls after a thermocouple swap until the relay is reseated"
+DIARY = "kiln-owner-diary"
+DIARY_PATH = f"{gm.AUTO_MEMORY_ROOT}/{DIARY}.md"
+MARK = "개인 — 공개 리포·PR·외부로 옮기지 않는다"
 
 
 def _write_memory(vault, slug: str = LESSON, *, kind: str = "project",
@@ -316,8 +319,8 @@ def _write_memory(vault, slug: str = LESSON, *, kind: str = "project",
         f"  type: {kind}\n---\n\n{body}\n")
 
 
-def _exclude(vault, *names: str) -> None:
-    vault.write(gm.RECALL_EXCLUDE_FILE, "# kept out of recall\n" + "".join(f"{n}\n" for n in names))
+def _list_personal(vault, *names: str) -> None:
+    vault.write(gm.RECALL_EXCLUDE_FILE, "# about the person\n" + "".join(f"{n}\n" for n in names))
 
 
 def _word_indexed(root: Path) -> set[str]:
@@ -340,98 +343,251 @@ def _links(root: Path) -> set[str]:
         con.close()
 
 
-def _assert_nowhere(vault, slug: str, capsys) -> None:
-    """Not in the vectors, the word index, the links, nor the printed answer."""
-    path = f"{gm.AUTO_MEMORY_ROOT}/{slug}.md"
-    assert path not in _indexed(vault.root)
-    assert path not in _word_indexed(vault.root)
-    assert slug not in _links(vault.root)
-    capsys.readouterr()
-    assert recall.main([LESSON_QUERY, "--k", str(recall.MAX_K)]) == 0
-    assert slug not in capsys.readouterr().out.split("\n", 1)[1]
+VAULT_TASK, REPO_TASK, LOST_TASK, BROKEN_TASK = (
+    "kiln-vault-task", "kiln-repo-task", "kiln-lost-task", "kiln-broken-task")
 
 
-def test_a_lesson_only_the_auto_memory_holds_is_found(vault, capsys):
+@pytest.fixture
+def ask(vault, monkeypatch, capsys):
+    """``ask(task)`` → the lines ``macp-recall`` prints for ``LESSON_QUERY``, run as
+    a stage of that task, or as an interactive session for ``None``."""
+    _write_task(vault.root, VAULT_TASK)
+    _write_task(vault.root, REPO_TASK, extra='repo: "https://example.invalid/public.git"\n')
+    vault.write(f"Todo/items/{BROKEN_TASK}.md", "---\nstatus: open\nrepo: [unclosed\n---\n\n# x\n")
+
+    def run(task: str | None = None, k: int = recall.MAX_K) -> list[str]:
+        if task is None:
+            monkeypatch.delenv(recall.TASK_ENV, raising=False)
+        else:
+            monkeypatch.setenv(recall.TASK_ENV, task)
+        capsys.readouterr()
+        assert recall.main([LESSON_QUERY, "--k", str(k)]) == 0
+        return capsys.readouterr().out.splitlines()
+    return run
+
+
+def _block(slug: str, lines: list[str]) -> list[str]:
+    """The printed block of one auto-memory: its path line and the two after it."""
+    at = lines.index(f"   path: {gm.AUTO_MEMORY_ROOT}/{slug}.md")
+    return lines[at:at + 3]
+
+
+def test_a_lesson_only_the_auto_memory_holds_is_found(vault, ask):
     _write_memory(vault)
-    _exclude(vault, "some-other-name")
+    _list_personal(vault, "some-other-name")
     _write_filler(vault.root)
-    _write_task(vault.root)
     _embed(vault.root)
 
-    assert recall.main([LESSON_QUERY]) == 0
-
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[1:4] == [f"1. {LESSON}", f"   path: {LESSON_PATH}", f"   gist: gist of {LESSON}"]
+    for task in (None, VAULT_TASK, REPO_TASK):
+        lines = ask(task)
+        assert lines[1:4] == [f"1. {LESSON}", f"   path: {LESSON_PATH}", f"   gist: gist of {LESSON}"]
+        assert not any(MARK in line for line in lines), "a lesson about the work is not marked"
 
 
 @pytest.mark.parametrize("entry", ["{}", "{}.md", "  {}  ", "{}  # about the person"])
-def test_a_listed_auto_memory_is_nowhere(vault, capsys, entry):
+def test_a_listed_memory_is_marked_for_the_person_and_hidden_from_a_repo_worker(vault, ask, entry):
     _write_memory(vault)
-    _write_memory(vault, "kiln-owner-diary")
-    vault.write("Notes/kiln-log.md", f"[[kiln-owner-diary]] [[{gm.AUTO_MEMORY_ROOT}/kiln-owner-diary]] "
-                                     f"[[{LESSON}]]\n")
-    _exclude(vault, entry.format("kiln-owner-diary"))
+    _write_memory(vault, DIARY)
+    _list_personal(vault, entry.format(DIARY))
     _embed(vault.root)
+    assert {LESSON_PATH, DIARY_PATH} <= _indexed(vault.root) & _word_indexed(vault.root)
 
-    assert LESSON_PATH in _indexed(vault.root) & _word_indexed(vault.root)      # control
-    assert LESSON in _links(vault.root)                                         # control
-    _assert_nowhere(vault, "kiln-owner-diary", capsys)
-
-
-def test_the_auto_memory_index_file_is_nowhere(vault, capsys):
-    _write_memory(vault)
-    _write_memory(vault, "MEMORY")
-    _exclude(vault)
-    _embed(vault.root)
-
-    assert LESSON_PATH in _indexed(vault.root)                                  # control
-    _assert_nowhere(vault, "MEMORY", capsys)
+    for task in (None, VAULT_TASK):
+        lines = ask(task)
+        assert _block(DIARY, lines) == [f"   path: {DIARY_PATH}", f"   gist: gist of {DIARY}",
+                                        f"   {MARK}"], task
+        assert MARK not in "\n".join(_block(LESSON, lines)), task
+    lines = ask(REPO_TASK)
+    assert f"   path: {LESSON_PATH}" in lines                                   # control
+    assert DIARY not in "\n".join(lines) and MARK not in "\n".join(lines)
 
 
 @pytest.mark.parametrize("front", [
     "metadata:\n  node_type: memory\n  type: user\n", "metadata:\n  type: \"User\"\n",
     "metadata: {node_type: memory, type: user}\n", "type: user\n"])
-def test_a_memory_about_the_person_is_nowhere(vault, capsys, front):
+def test_a_memory_that_says_it_is_about_the_person_needs_no_listing(vault, ask, front):
     _write_memory(vault)
-    vault.write(f"{gm.AUTO_MEMORY_ROOT}/kiln-owner.md", f"---\nname: kiln-owner\n{front}---\n\n{LESSON_BODY}\n")
-    _exclude(vault)
+    vault.write(DIARY_PATH, f"---\nname: {DIARY}\n{front}---\n\n{LESSON_BODY}\n")
+    _list_personal(vault)
     _embed(vault.root)
 
+    assert _block(DIARY, ask(None))[-1] == f"   {MARK}"
+    lines = ask(REPO_TASK)
+    assert f"   path: {LESSON_PATH}" in lines                                   # control
+    assert DIARY not in "\n".join(lines)
+
+
+def test_the_auto_memory_index_file_is_nowhere(vault, ask):
+    _write_memory(vault)
+    _write_memory(vault, "MEMORY")
+    vault.write("Notes/kiln-log.md", "[[MEMORY]]\n")
+    _list_personal(vault)
+    _embed(vault.root)
+
+    path = f"{gm.AUTO_MEMORY_ROOT}/MEMORY.md"
     assert LESSON_PATH in _indexed(vault.root)                                  # control
-    _assert_nowhere(vault, "kiln-owner", capsys)
+    assert path not in _indexed(vault.root) | _word_indexed(vault.root)
+    assert "MEMORY" not in _links(vault.root)
+    assert path not in "\n".join(ask(None))
+
+
+@pytest.mark.parametrize("task", [LOST_TASK, BROKEN_TASK, ""])
+def test_a_worker_whose_task_cannot_be_read_gets_no_auto_memory(vault, ask, task):
+    _write_memory(vault)
+    _write_memory(vault, DIARY)
+    _list_personal(vault, DIARY)
+    _embed(vault.root)
+    assert f"   path: {LESSON_PATH}" in ask(REPO_TASK)                          # control
+
+    out = "\n".join(ask(task))
+
+    assert gm.AUTO_MEMORY_ROOT not in out
+    assert f"Todo/items/{VAULT_TASK}.md" in out, "the rest of the answer stays"
 
 
 @pytest.mark.parametrize("state", ["missing", "unreadable"])
-def test_without_a_readable_list_no_auto_memory_is_indexed(vault, capsys, state):
+def test_without_a_readable_list_every_auto_memory_counts_as_personal(vault, ask, state):
     _write_memory(vault)
     vault.write("Notes/kiln-log.md", f"[[{LESSON}]]\n")
     if state == "unreadable":
         vault.write(gm.RECALL_EXCLUDE_FILE, "").write_bytes(b"\xff\xfe\xff not utf-8")
     _embed(vault.root)
 
-    assert "Notes/kiln-log.md" in _indexed(vault.root)                          # control
-    _assert_nowhere(vault, LESSON, capsys)
+    assert _block(LESSON, ask(None))[-1] == f"   {MARK}"
+    for task in (VAULT_TASK, REPO_TASK, LOST_TASK):
+        assert LESSON not in "\n".join(ask(task)), task
+    assert LESSON not in _links(vault.root)
 
 
-def test_a_memory_listed_later_is_hidden_at_once_and_deleted_by_the_next_index(vault, capsys):
+def test_a_memory_listed_later_is_hidden_at_once(vault, ask):
     _write_memory(vault)
-    vault.write("Notes/kiln-log.md", f"[[{LESSON}]]\n")
-    _exclude(vault)
+    _list_personal(vault)
     _embed(vault.root)
-    assert LESSON in _links(vault.root)
-    assert LESSON_PATH in _paths(recall.search(LESSON_QUERY))                   # control
+    assert f"   path: {LESSON_PATH}" in ask(REPO_TASK)                          # control
 
-    _exclude(vault, LESSON)
+    _list_personal(vault, LESSON)
 
-    assert LESSON_PATH in _indexed(vault.root), "the stale row must still be there"
-    assert LESSON_PATH not in _paths(recall.search(LESSON_QUERY, k=recall.MAX_K))
-    task = {"slug": "kiln-log", "title": "log"}
-    con = rc.open_index()
-    assert LESSON in {it.slug for it in gm.query_related(con, task)}            # control
+    assert LESSON_PATH in _indexed(vault.root), "the row is still there"
+    assert LESSON not in "\n".join(ask(REPO_TASK))
+    assert _block(LESSON, ask(VAULT_TASK))[-1] == f"   {MARK}"
+
+
+@pytest.mark.parametrize("vectors", ["installed", "fallback"])
+def test_what_is_hidden_is_replaced_by_the_next_result(vault, ask, monkeypatch, vectors):
+    """More personal memories than either ranking is read deep, all of them better
+    matches than the one document the worker may see."""
+    if vectors == "fallback":
+        def _absent(con):
+            raise gm.EmbeddingsUnavailable("not here")
+        monkeypatch.setattr(gm, "_load_sqlite_vec", _absent)
+    diaries = [f"kiln-diary-{i:03d}" for i in range(gm.FUSION_DEPTH + 5)]
+    for slug in diaries:
+        _write_memory(vault, slug, body=f"{LESSON_QUERY} {LESSON_QUERY}")
+    _list_personal(vault, *diaries)
+    vault.write("Notes/kiln-manual.md", "# Kiln manual\n\nthe kiln fan needs a yearly cleaning\n")
+    _embed(vault.root)
+    assert "kiln-diary-" in ask(None, k=1)[1]                                   # control
+
+    lines = ask(REPO_TASK, k=1)
+
+    assert lines[0].startswith("recall: 1 result(s)")
+    assert "   path: Notes/kiln-manual.md" in lines
+
+
+def test_a_personal_memory_does_not_shadow_a_document_of_the_same_name(vault, ask):
+    _write_memory(vault, "kiln-manual", body=f"{LESSON_QUERY} {LESSON_QUERY}")
+    _list_personal(vault, "kiln-manual")
+    vault.write("Notes/kiln-manual.md", "# The public manual\n\nthe kiln fan needs a yearly cleaning\n")
+    _embed(vault.root)
+    assert f"   path: {gm.AUTO_MEMORY_ROOT}/kiln-manual.md" in ask(None)        # control
+
+    lines = ask(REPO_TASK)
+
+    assert "   path: Notes/kiln-manual.md" in lines
+    assert "gist of kiln-manual" not in "\n".join(lines)
+
+
+def test_a_symlink_to_a_personal_memory_is_hidden_too(vault, ask):
+    target = _write_memory(vault, DIARY)
+    (vault.notes / "kiln-alias.md").symlink_to(target)
+    _list_personal(vault, DIARY)
+    _embed(vault.root)
+    assert "Notes/kiln-alias.md" in _indexed(vault.root)                        # control
+
+    assert "1. kiln-alias" in ask(None) or "2. kiln-alias" in ask(None)
+    out = "\n".join(ask(REPO_TASK))
+    assert "kiln-alias" not in out and DIARY not in out
+
+
+def test_no_link_leads_to_a_personal_memory(vault):
+    _write_memory(vault)
+    _write_memory(vault, DIARY)
+    vault.write("Notes/kiln-log.md", f"[[{DIARY}]] [[{gm.AUTO_MEMORY_ROOT}/{DIARY}]] [[{LESSON}]]\n")
+    _list_personal(vault)
+    assert {LESSON, DIARY} <= _links(vault.root)                                # control
+
+    _list_personal(vault, DIARY)
+
+    assert LESSON in _links(vault.root) and DIARY not in _links(vault.root)
+
+
+@pytest.mark.parametrize("name", ["vertex", "added-later", None])
+def test_an_embedder_that_may_send_text_out_never_gets_a_personal_memory(vault, monkeypatch, name):
+    """``name`` None: an explicit function, about which nothing is known."""
+    _write_memory(vault)
+    _write_memory(vault, DIARY, body="DIARY-BODY")
+    _list_personal(vault, DIARY)
+    _embed(vault.root)
+    assert DIARY_PATH in _indexed(vault.root) & _word_indexed(vault.root)       # control
+    embed, dim, _name = gm.resolve_embedder(name="hash")
+    sent = []
+
+    def outside(text):
+        sent.append(text)
+        return embed(text)
+
+    con = vault.connect()
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        if name is None:
+            gm.embed_vault(con, vault_root=vault.root, embedder=outside, dim=dim, rebuild=True)
+        else:                               # the way the maintenance tick calls it
+            monkeypatch.setitem(gm._EMBEDDER_BACKENDS, name, lambda: (outside, dim))
+            monkeypatch.setenv("MACP_EMBEDDER", name)
+            gm.embed_vault(con, vault_root=vault.root, rebuild=True)
     con.close()
-    assert LESSON not in {it.slug for it in rc.related_items(task)}
+
+    assert any(LESSON_BODY in text for text in sent)                            # control
+    assert not any("DIARY-BODY" in text or DIARY in text for text in sent)
+    assert LESSON_PATH in _indexed(vault.root)
+    assert DIARY_PATH not in _indexed(vault.root) | _word_indexed(vault.root)
+
+
+@pytest.mark.parametrize("name", ["hash", "hash-ko"])
+def test_the_embed_command_and_the_tick_index_personal_memories_on_this_host(vault, monkeypatch, name):
+    _write_memory(vault, DIARY)
+    _list_personal(vault, DIARY)
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        assert gm.main(["embed", "--vault-root", str(vault.root), "--embedder", name]) == 0
+    assert DIARY_PATH in _indexed(vault.root)
+
+    vault.db_path.unlink()
+    monkeypatch.setenv("MACP_EMBEDDER", name)
+    con = vault.connect()
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        gm.embed_vault(con, vault_root=vault.root)
+    con.close()
+    assert DIARY_PATH in _indexed(vault.root)
+
+
+def test_the_raw_data_rules_still_apply_to_a_personal_memory(vault, ask):
+    path = _write_memory(vault, DIARY)
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "---\nname", "---\ntags:\n  - health-raw\nname", 1), encoding="utf-8")
+    _list_personal(vault, DIARY)
     _embed(vault.root)
-    _assert_nowhere(vault, LESSON, capsys)
+
+    assert DIARY_PATH not in _indexed(vault.root) | _word_indexed(vault.root)
+    assert DIARY not in "\n".join(ask(None))
 
 
 def test_a_word_match_is_an_answer_even_when_the_vectors_miss_it(vault, monkeypatch):
