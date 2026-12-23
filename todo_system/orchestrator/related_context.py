@@ -81,6 +81,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import functools
 import json
 import sqlite3
 import sys
@@ -198,9 +199,10 @@ def _memory_kind(base: Path, path: Path, listed: frozenset[str] | None) -> str |
     for a document that is not an auto-memory. A symlink is judged by its own name
     and by its target's."""
     real = path.resolve()
-    inside = [p.relative_to(b) for p, b in ((path, base), (real, base.resolve()))
-              if p.is_relative_to(b)]
-    if not any(gm.is_auto_memory(rel) for rel in inside):
+
+    def under(p: Path, b: Path) -> bool:
+        return p.is_relative_to(b) and gm.is_auto_memory(p.relative_to(b))
+    if not under(path, base) and not under(real, base.resolve()):
         return None
     names = {path.name, real.name}
     if any(gm.is_memory_index(name) for name in names):
@@ -222,10 +224,12 @@ def _may_see(kind: str | None, access: str) -> bool:
 
 
 def memory_filter(root: Path, access: str = ACCESS_WORK) -> Callable[[str], bool]:
-    """The ``visible`` argument of ``graph_memory.query_related`` for this access."""
+    """The ``visible`` argument of ``graph_memory.query_related`` for this access.
+    Build one per question: it remembers its answers, since both rankings ask."""
     base = Path(root)
     listed = gm.auto_memory_exclusions(base)
 
+    @functools.cache
     def visible(source_file: str) -> bool:
         if not gm.is_auto_memory(source_file):
             return True
