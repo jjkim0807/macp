@@ -70,6 +70,8 @@ _engine() {
   APP_TEST_NODE="$NODE" APP_TEST_ZONE="$ZONE" \
   PYTHONPATH="$ENGINE_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
     "${APP_TEST_PYTHON:-python3}" -c 'import sys
+# "" is the current directory, which may be another engine checkout (-P needs 3.11).
+sys.path[:] = [p for p in sys.path if p]
 try:
     from todo_system.orchestrator import remote_gate
 except Exception as e:
