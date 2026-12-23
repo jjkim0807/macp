@@ -10,9 +10,9 @@ things are pinned here, each on the path production takes:
   report and discover do not, and a task's own `allowed_tools` neither drops it
   nor carries it to a stage a task cannot widen;
 * **what the stage is told and given** — the usage line on the run metadata,
-  and the env the runner's stage loop passes (`MACP_RECALL_LOG` =
-  `<run_dir>/recall.log`, `MACP_RECALL_TASK` = the task slug), stripped from
-  every other stage;
+  and the env the runner's stage loop passes: `MACP_RECALL_TASK` = the task
+  slug on every stage, so none is taken for a person's session, and
+  `MACP_RECALL_LOG` = `<run_dir>/recall.log` on the stages that hold the rule;
 * **what the report stage is handed** — the engine's count of this run's calls
   and cited results, in the report's own argv, zero included. The last test
   joins the three: a lookup made with the env the runner gave a stage lands in
@@ -220,7 +220,7 @@ class RecallEnvTest(unittest.TestCase):
         self.assertEqual(stages.RECALL_TASK_ENV, recall.TASK_ENV)
         self.assertEqual(stages.RECALL_LOG_FILENAME, recall.LOG_FILENAME)
 
-    def test_with_recall_env_sets_only_the_granted_stages(self):
+    def test_every_stage_gets_the_task_and_only_the_granted_ones_the_log(self):
         base = {"PATH": "/bin", stages.RECALL_LOG_ENV: "/stale/recall.log",
                 stages.RECALL_TASK_ENV: "stale-task"}
         snapshot = dict(base)
@@ -236,7 +236,7 @@ class RecallEnvTest(unittest.TestCase):
                 with self.subTest(stage=stage):
                     env = stages.with_recall_env(stage, base, run_dir, TASK)
                     self.assertNotIn(stages.RECALL_LOG_ENV, env)
-                    self.assertNotIn(stages.RECALL_TASK_ENV, env)
+                    self.assertEqual(env[stages.RECALL_TASK_ENV], TASK)
                     self.assertEqual(env["PATH"], "/bin")
         self.assertEqual(base, snapshot)            # never mutates its input
 
@@ -316,12 +316,62 @@ class RecallEnvRunnerTest(unittest.TestCase):
                 self.assertEqual(env[stages.BROWSER_OWNER_ENV], run_dir.name)
                 self.assertEqual(env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"], "1")
 
-    def test_other_stages_get_neither_even_from_the_runners_own_env(self):
-        for stage in ("report",):
+    def test_other_stages_get_the_task_but_no_log(self):
+        """Neither value of the runner's own env (`_stage_env` sets both) is left."""
+        for stage in _others():
             with self.subTest(stage=stage):
                 env, _run_dir = self._stage_env(stage)
                 self.assertNotIn(stages.RECALL_LOG_ENV, env)
-                self.assertNotIn(stages.RECALL_TASK_ENV, env)
+                self.assertEqual(env[stages.RECALL_TASK_ENV], TASK)
+
+    def test_discover_and_report_are_answered_as_workers(self):
+        """The env the runner's loop gives them → the real module: a personal
+        memory is out for a task about another repository, there for a vault task."""
+        vault = self.tmp / "vault"
+        memories = vault / gm.AUTO_MEMORY_ROOT
+        memories.mkdir(parents=True)
+        for slug in ("kiln-lesson", "kiln-diary"):
+            (memories / f"{slug}.md").write_text(
+                f"---\ntitle: {slug}\nmetadata:\n  type: project\n---\n\n"
+                "the kiln fan stalls after a thermocouple swap\n", encoding="utf-8")
+        (vault / gm.RECALL_EXCLUDE_FILE).write_text("kiln-diary\n", encoding="utf-8")
+        items = vault / "Todo" / "items"
+        items.mkdir(parents=True)
+        embed, dim, _name = gm.resolve_embedder(name="hash")
+        con = gm.init_relations_db(vault / "Memory" / "relations.sqlite")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                gm.embed_vault(con, vault_root=vault, embedder=embed, dim=dim, name="hash")
+        finally:
+            con.close()
+
+        def ask(env: dict) -> str:
+            out = io.StringIO()
+            with mock.patch.dict(os.environ), contextlib.redirect_stdout(out):
+                for key in ("MACP_EMBEDDER", stages.RECALL_LOG_ENV, stages.RECALL_TASK_ENV):
+                    os.environ.pop(key, None)
+                    if key in env:
+                        os.environ[key] = env[key]
+                self.assertEqual(recall.main(["why does the kiln fan stall",
+                                              "--vault-root", str(vault)]), 0)
+            return out.getvalue()
+
+        for stage in _others():
+            env, run_dir = self._stage_env(stage, keep=True)
+            for front, personal in (("repo: https://example.invalid/x.git\n", False),
+                                    ("discover_repo: https://example.invalid/x.git\n", False),
+                                    ("", True)):
+                with self.subTest(stage=stage, front=front):
+                    (items / f"{TASK}.md").write_text(
+                        f"---\nstatus: open\n{front}---\n\n# Demo\n", encoding="utf-8")
+                    text = ask(env)
+                    self.assertIn("kiln-lesson.md", text)                       # control
+                    self.assertEqual("kiln-diary" in text, personal)
+            self.assertFalse((run_dir / "recall.log").exists())
+            shutil.rmtree(self.runs)
+            self.runs.mkdir()
+        self.assertIn("kiln-diary", ask({}))                 # an interactive session
 
     def test_a_lookup_made_with_the_stage_env_reaches_the_report_argv(self):
         """The three parts joined: the env the runner's loop gave implement →

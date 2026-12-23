@@ -1700,9 +1700,10 @@ class StagedExecutor(ClaudeCodeExecutor):
                     # claude runs from the trusted vault root with the macp-browser /
                     # emulator lease owners (= run_id) layered onto stage_env for its own
                     # stages — byte-identical to the inline path.
-                    # The recall layer rides the same way: the stages that hold the
-                    # macp-recall rule get this run's recall.log and the task slug, so
-                    # each lookup is recorded where the report stage counts them.
+                    # The recall layer rides the same way: every stage gets the task
+                    # slug, so a lookup is answered as this task's worker, and the
+                    # stages that hold the macp-recall rule get this run's recall.log,
+                    # where the report stage counts them.
                     stage_cwd = str(stages._VAULT_DATA_ROOT)
                     stage_env_run = stages.with_recall_env(
                         stage, stages.with_emulator_owner(
