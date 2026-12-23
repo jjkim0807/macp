@@ -161,7 +161,7 @@ def test_items_carry_provenance_and_both_score_components(isolated_vault):
     """A structurally-reached item exposes its connecting edge's provenance and a
     non-zero graph score; a pure-semantic item exposes ``run_id = commit_sha =
     None`` with a ``source_file`` and a non-zero vector score; ``combined`` is the
-    documented 0.5/0.5 weighted blend of the two separate components."""
+    documented 0.5/0.5 weighted blend of the fused text score and the graph score."""
     sqlite_vec = pytest.importorskip("sqlite_vec")
     assert sqlite_vec is not None
     isolated_vault.write("Notes/apple-doc.md", "apple orchard harvest season\n")
@@ -206,9 +206,9 @@ def test_items_carry_provenance_and_both_score_components(isolated_vault):
         assert sem.hops is None
         assert sem.score.vector > 0.0
         assert sem.score.graph == 0.0
-        assert sem.score.combined == pytest.approx(
-            0.5 * sem.score.vector + 0.5 * sem.score.graph
-        )
+        # First in the vector ranking and in the word ranking → text score 1.0.
+        assert sem.score.word == 1.0
+        assert sem.score.combined == pytest.approx(0.5 * 1.0 + 0.5 * sem.score.graph)
     finally:
         con.close()
 
@@ -244,6 +244,106 @@ def test_as_of_restricts_graph_traversal_to_the_valid_window(isolated_vault):
 
         now = gm.query_related(con, {"slug": "task-main"})
         assert {it.slug for it in now} == {"new-neighbor"}
+    finally:
+        con.close()
+
+
+# ---------------------------------------------------------------------------
+# Word index (BM25) and its fusion with the vectors
+# ---------------------------------------------------------------------------
+
+
+def test_word_tokens_split_korean_into_pairs_and_identifiers_into_parts():
+    assert gm.word_tokens("서버를") == ["서버", "버를"]
+    assert gm.word_tokens("서버") == ["서버"]
+    assert gm.word_tokens("max_tokens 503으로 v2임베딩") == [
+        "max", "tokens", "503", "으로", "v2", "임베", "베딩"]
+    assert gm.word_tokens("값 `--no-verify`!") == ["값", "no", "verify"]
+
+
+def _index(vault, con):
+    return gm.embed_vault(con, vault_root=vault.root, embedder=_onehot_embedder, dim=3)
+
+
+def test_a_korean_stem_matches_whatever_particle_follows_it(isolated_vault):
+    isolated_vault.write("Notes/deploy.md", "서버를 배포한다\n")
+    isolated_vault.write("Notes/other.md", "점심을 먹는다\n")
+    con = isolated_vault.connect()
+    try:
+        _index(isolated_vault, con)
+        assert list(gm._word_seeds(con, "서버의 배포는?", k=5)) == ["deploy"]
+        assert gm._word_seeds(con, '"" - ()', k=5) == {}
+    finally:
+        con.close()
+
+
+def test_the_word_index_rewrites_only_what_changed(isolated_vault):
+    isolated_vault.write("Notes/a.md", "alpha relay\n")
+    isolated_vault.write("Notes/b.md", "beta relay\n")
+    isolated_vault.write("Notes/c.md", "gamma relay\n")
+    con = isolated_vault.connect()
+
+    def rows():
+        return {r["source_file"]: r["rowid"] for r in con.execute(
+            f"SELECT rowid, source_file FROM {gm.WORD_SOURCES_TABLE}")}
+
+    try:
+        _index(isolated_vault, con)
+        before = rows()
+        isolated_vault.write("Notes/b.md", "delta relay\n")
+        (isolated_vault.root / "Notes" / "c.md").unlink()
+        _index(isolated_vault, con)
+        after = rows()
+
+        assert after["Notes/a.md"] == before["Notes/a.md"]
+        assert after["Notes/b.md"] != before["Notes/b.md"]
+        assert set(after) == {"Notes/a.md", "Notes/b.md"}
+        assert set(gm._word_seeds(con, "relay", k=5)) == {"a", "b"}
+        assert gm._word_seeds(con, "beta gamma", k=5) == {}
+        assert set(gm._word_seeds(con, "delta", k=5)) == {"b"}
+    finally:
+        con.close()
+
+
+def test_a_document_in_both_rankings_beats_the_top_of_either_one(isolated_vault, monkeypatch):
+    con = isolated_vault.connect()
+    gm.index_words(con, [])         # the word index exists; its answer is faked below
+    monkeypatch.setattr(gm, "_knn_seeds", lambda *a, **kw: {
+        "near": {"vector": 0.9, "source_file": "Notes/near.md"},
+        "both": {"vector": 0.8, "source_file": "Notes/both.md"}})
+    monkeypatch.setattr(gm, "_word_seeds", lambda *a, **kw: {
+        "same-words": {"rank": 1, "source_file": "Notes/same-words.md"},
+        "both": {"rank": 2, "source_file": "Notes/both.md"}})
+    try:
+        task = {"title": "q"}
+        fused = gm.query_related(con, task, embedder=_onehot_embedder, dim=3)
+        assert [it.slug for it in fused] == ["both", "near", "same-words"]
+        top = fused[0].score
+        assert (top.vector, top.word) == (0.8, pytest.approx(61 / 62))
+        assert top.combined == pytest.approx(0.5 * 61 / 62)
+        assert fused[2].source_file == "Notes/same-words.md"
+
+        _insert_edge(con, "me", "linked")
+        capped = gm.query_related(con, {"slug": "me", "title": "q"}, k=1,
+                                  embedder=_onehot_embedder, dim=3)
+        assert [it.slug for it in capped] == ["both", "linked"], "k bounds the text-only hits"
+
+        plain = gm.query_related(con, task, embedder=_onehot_embedder, dim=3, words=False)
+        assert [(it.slug, it.score.word) for it in plain] == [("near", 0.0), ("both", 0.0)]
+    finally:
+        con.close()
+
+
+def test_a_db_without_a_word_index_is_ranked_by_the_vector_score(isolated_vault, monkeypatch):
+    """An SQLite without FTS5, or a DB last indexed before the word index existed."""
+    isolated_vault.write("Notes/apple-doc.md", "apple orchard\n")
+    con = isolated_vault.connect()
+    try:
+        monkeypatch.setattr(gm, "index_words", lambda *a, **kw: False)
+        _index(isolated_vault, con)
+        (item,) = gm.query_related(con, {"title": "apple"}, embedder=_onehot_embedder, dim=3)
+        assert (item.slug, item.score.word) == ("apple-doc", 0.0)
+        assert item.score.combined == pytest.approx(0.5 * item.score.vector)
     finally:
         con.close()
 

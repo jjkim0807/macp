@@ -10,10 +10,12 @@ lookup: the stage asks in its own words and gets back pointers to open.
 What it does, and nothing more:
 
 * runs ``graph_memory.query_related`` with the question as the query text. No
-  task slug is passed, so the answer is the semantic layer alone — the nearest
-  embedded documents under the vault's configured embedder (``MACP_EMBEDDER``,
-  else the ``embedder`` key of the vault's ``.macp/config.toml``, else the
-  default). The config search starts at the VAULT, not the cwd: a stage's shell
+  task slug is passed, so no links are followed: the answer fuses two rankings,
+  the nearest embedded documents and the best word matches (BM25). It also
+  covers the interactive sessions' lessons (``graph_memory.AUTO_MEMORY_ROOT``),
+  minus the personal ones the vault lists. The embedder is the vault's
+  configured one (``MACP_EMBEDDER``, else the ``embedder`` key of the vault's
+  ``.macp/config.toml``, else the default). The config search starts at the VAULT, not the cwd: a stage's shell
   may be standing in another repository's checkout, and the index belongs to
   the vault;
 * turns each hit into a card through ``related_context.doc_card`` — title, path

@@ -24,11 +24,13 @@ import hashlib
 import heapq
 import importlib
 import inspect
+import itertools
 import math
 import os
 import re
 import sqlite3
 import sys
+import unicodedata
 from array import array
 from collections import Counter
 from dataclasses import dataclass
@@ -77,8 +79,19 @@ SCAN_ROOTS = (
     "Decisions",
 )
 
+# The interactive sessions' auto-memory: one lesson per file. It is searched (the
+# embed corpus) but is NOT a scan root: its links to one another would flood the
+# edge table and the index.md rankings. Some of these files are about the person,
+# not the work, so the vault names the ones to keep out in RECALL_EXCLUDE_FILE —
+# one file name per line, ``#`` comments. See "auto-memory boundary" below.
+AUTO_MEMORY_ROOT = "Memory/claude/vault"
+AUTO_MEMORY_INDEX = "MEMORY"
+RECALL_EXCLUDE_FILE = "Memory/claude/recall-exclude.txt"
+
 WIKILINK_RE = re.compile(r"\[\[([^|\]]+)(?:\|[^\]]*)?\]\]")
-PATH_PREFIX_RE = re.compile(r"^(?:Todo/items/|Notes/|Memory/(?:entities|episodes)/|Decisions/)")
+PATH_PREFIX_RE = re.compile(
+    r"^(?:Todo/items/|Notes/|Memory/(?:entities|episodes|claude/[^/]+)/|Decisions/)"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -264,6 +277,87 @@ def iter_markdown_files(vault_root: Path = ROOT) -> Iterable[Path]:
             yield path
 
 
+# --- auto-memory boundary ----------------------------------------------------
+#
+# Which files under AUTO_MEMORY_ROOT may be searched. Fail-closed: without a
+# readable RECALL_EXCLUDE_FILE there is no telling which ones are personal, so
+# none are. The engine names no file itself; the list lives in the vault.
+
+_FRONTMATTER_BLOCK_RE = re.compile(r"\A---[ \t]*\n(.*?)(?:\n---[ \t]*(?:\n|\Z)|\Z)", re.DOTALL)
+_TYPE_USER_RE = re.compile(r"(?:^|[\s{,])[\"']?type[\"']?[ \t]*:[ \t]*[\"']?user\b",
+                           re.IGNORECASE)
+
+
+def _memory_key(name: str) -> str:
+    """One spelling per file name: no directory, no ``.md``, NFC, lower case (a
+    name typed on macOS may arrive decomposed)."""
+    base = unicodedata.normalize("NFC", name.strip()).replace("\\", "/").rsplit("/", 1)[-1]
+    base = base.strip().lower()
+    return base[:-3] if base.endswith(".md") else base
+
+
+def auto_memory_exclusions(vault_root: Path) -> frozenset[str] | None:
+    """The names in ``RECALL_EXCLUDE_FILE``, or ``None`` when the file is missing
+    or unreadable — which callers must take as "every auto-memory is excluded"."""
+    try:
+        text = (Path(vault_root) / RECALL_EXCLUDE_FILE).read_text(encoding="utf-8-sig")
+    except (OSError, ValueError):
+        return None
+    names = (_memory_key(re.split(r"(?:^|\s)#", line, maxsplit=1)[0])
+             for line in text.splitlines())
+    return frozenset(name for name in names if name)
+
+
+def is_auto_memory(rel_path: str | Path) -> bool:
+    return Path(rel_path).as_posix().startswith(AUTO_MEMORY_ROOT + "/")
+
+
+def auto_memory_allowed(name: str, content: str, excluded: frozenset[str] | None) -> bool:
+    """Whether one auto-memory (file name + text) may be searched: there is an
+    exclusion list, the name is not on it, it is not the ``MEMORY`` index, and its
+    frontmatter does not declare ``type: user`` (a memory about the person)."""
+    key = _memory_key(name)
+    if excluded is None or key in excluded or key == AUTO_MEMORY_INDEX.lower():
+        return False
+    block = _FRONTMATTER_BLOCK_RE.match(content.replace("\r\n", "\n"))
+    return not (block and _TYPE_USER_RE.search(block.group(1)))
+
+
+def _partition_auto_memory(vault_root: Path) -> tuple[list[Path], set[str]]:
+    """``(searchable files, slugs that must not appear anywhere)``. The second set
+    also holds listed names with no file; both are empty when the vault has no
+    auto-memory. A file that cannot be read counts as private."""
+    base = Path(vault_root) / AUTO_MEMORY_ROOT
+    excluded = auto_memory_exclusions(vault_root)
+    allowed: list[Path] = []
+    private: set[str] = set(excluded or ())
+    for path in sorted(base.rglob("*.md")) if base.is_dir() else ():
+        try:
+            ok = auto_memory_allowed(path.name, path.read_text(encoding="utf-8"), excluded)
+        except (OSError, ValueError):
+            ok = False
+        if ok:
+            allowed.append(path)
+        else:
+            private.add(_memory_key(path.name))
+    return allowed, private
+
+
+def iter_auto_memory_files(vault_root: Path = ROOT) -> Iterable[Path]:
+    """The auto-memory files that may be searched (never a personal one)."""
+    return iter(_partition_auto_memory(vault_root)[0])
+
+
+def private_memory_slugs(vault_root: Path = ROOT) -> set[str]:
+    """Lower-cased slugs of the auto-memories that must not appear in any index or
+    answer. A name an ordinary scanned document also carries is left out: a link
+    to it means that document."""
+    private = _partition_auto_memory(vault_root)[1]
+    if private:
+        private -= {_memory_key(path.name) for path in iter_markdown_files(vault_root)}
+    return private
+
+
 def _coerce_confidence(raw: Any) -> float | None:
     if raw is None or raw == "":
         return None
@@ -395,6 +489,19 @@ def scan_vault_and_index(
         desired.extend(
             edges_from_file(path, vault_root=vault_root, recorded_at=recorded_at)
         )
+
+    # A link TO a personal auto-memory would put its name in the graph. Leave such
+    # edges out, and delete stored ones outright (tombstones included): history
+    # would keep the name readable through ``as_of``.
+    private = private_memory_slugs(vault_root)
+    if private:
+        desired = [e for e in desired if _memory_key(e["to_slug"]) not in private]
+        stale = [
+            (row["to_slug"],)
+            for row in con.execute("SELECT DISTINCT to_slug FROM edges").fetchall()
+            if _memory_key(row["to_slug"]) in private
+        ]
+        con.executemany("DELETE FROM edges WHERE to_slug = ?", stale)
     desired_counts = Counter(_edge_signature(e) for e in desired)
 
     # Live state: currently-valid rows grouped by signature, id-ordered so the
@@ -1141,13 +1248,17 @@ class CorpusDoc(NamedTuple):
 
 
 def iter_embed_corpus(vault_root: Path = ROOT) -> Iterable[CorpusDoc]:
-    """Walk SCAN_ROOTS and yield a :class:`CorpusDoc` per **embeddable** doc.
+    """Walk SCAN_ROOTS plus the searchable auto-memory and yield a
+    :class:`CorpusDoc` per **embeddable** doc.
 
     Reuses :func:`iter_markdown_files` (so ``Memory/sessions`` is already out of
-    scope), applies the R5 filter, and derives a non-empty summary text for each
-    survivor. Denied or unreadable or empty-summary docs are skipped.
+    scope) and :func:`iter_auto_memory_files` (personal ones already left out),
+    applies the R5 filter, and derives a non-empty summary text for each
+    survivor. Denied or unreadable or empty-summary docs are skipped — and a doc
+    missing here is deleted from the index by the next :func:`embed_vault`.
     """
-    for path in iter_markdown_files(vault_root):
+    for path in itertools.chain(iter_markdown_files(vault_root),
+                                iter_auto_memory_files(vault_root)):
         try:
             content = path.read_text(encoding="utf-8")
         except OSError:
@@ -1251,11 +1362,11 @@ def plan_embedding(
     is a full batch. Never writes, so the dry-run path is side-effect-free.
 
     ``table`` selects the content-hash cache to diff against: ``vec_sources`` (the
-    sqlite-vec path, default) or :data:`PY_VEC_TABLE` (the pure-Python fallback,
-    which keeps its own independent cache). Only those two names are accepted —
-    the name is interpolated into the SQL.
+    sqlite-vec path, default), :data:`PY_VEC_TABLE` (the pure-Python fallback) or
+    :data:`WORD_SOURCES_TABLE` (the word index); each keeps its own independent
+    cache. Only those names are accepted — the name is interpolated into the SQL.
     """
-    if table not in ("vec_sources", PY_VEC_TABLE):
+    if table not in ("vec_sources", PY_VEC_TABLE, WORD_SOURCES_TABLE):
         raise ValueError(f"plan_embedding: unknown vector table {table!r}")
     existing: dict[str, str] = {}
     if _table_exists(con, table):
@@ -1451,6 +1562,23 @@ def _py_vec_unpack(blob: bytes) -> array:
     return vec
 
 
+def _embed_items(
+    items: Iterable[PlanItem], embed_fn: Callable[[str], Sequence[float]], dim: int
+) -> list[tuple[PlanItem, list[float]]]:
+    """Each planned doc with its vector. A wrong output length is a loud
+    ``ValueError`` naming the doc, raised before anything is written."""
+    out = []
+    for item in items:
+        vector = [float(x) for x in _embed_as(embed_fn, item.text, EMBED_KIND_PASSAGE)]
+        if len(vector) != dim:
+            raise ValueError(
+                f"embedder returned {len(vector)} dims, expected {dim} "
+                f"(for {item.source_file}) — embedder/dim mismatch"
+            )
+        out.append((item, vector))
+    return out
+
+
 def _apply_embedding_py(
     con: sqlite3.Connection,
     to_embed: list[PlanItem],
@@ -1480,13 +1608,7 @@ def _apply_embedding_py(
 
     now = dt.datetime.now().isoformat(timespec="seconds")
     embedded = 0
-    for item in to_embed:
-        vector = list(_embed_as(embed_fn, item.text, EMBED_KIND_PASSAGE))
-        if len(vector) != dim:
-            raise ValueError(
-                f"embedder returned {len(vector)} dims, expected {dim} "
-                f"(for {item.source_file}) — embedder/dim mismatch"
-            )
+    for item, vector in _embed_items(to_embed, embed_fn, dim):
         con.execute(
             f"INSERT INTO {PY_VEC_TABLE} "
             "(source_file, content_hash, mtime, dim, embedded_at, embedding) "
@@ -1566,6 +1688,114 @@ def _knn_seeds_py(
     return seeds
 
 
+# --- word index: BM25 over the same corpus (FTS5) ----------------------------
+#
+# The vectors find text that MEANS the same; an error code, a flag or a function
+# name needs text that SAYS the same. FTS5 ships inside SQLite, so this adds no
+# dependency; an SQLite built without it simply has no word index and the query
+# falls back to vectors alone. The tokens are made here, not by an FTS5
+# tokenizer, because neither built-in one fits Korean: ``unicode61`` keeps a
+# particle glued to its noun (``서버를`` never matches ``서버``) and ``trigram``
+# cannot match a two-syllable word at all.
+
+WORD_SOURCES_TABLE = "word_sources"   # source_file + content hash, one per doc
+WORD_FTS_TABLE = "word_fts"           # FTS5; rowid = WORD_SOURCES_TABLE.rowid
+
+_WORD_RUN_RE = re.compile(r"[가-힣]+|[^\W_가-힣]+", re.UNICODE)
+
+
+def word_tokens(text: str) -> list[str]:
+    """The tokens of ``text`` for the word index, lower-cased.
+
+    A run of Hangul becomes its two-character pieces (``서버를`` → ``서버``,
+    ``버를``), so a stem is found whatever particle follows it. Anything else is
+    cut at punctuation, underscores and the Hangul boundary, so an identifier is
+    found by its parts (``max_tokens`` → ``max``, ``tokens``; ``503으로`` →
+    ``503``, ``으로``)."""
+    out: list[str] = []
+    for run in _WORD_RUN_RE.findall(unicodedata.normalize("NFC", text).lower()):
+        if _has_hangul(run) and len(run) > 1:
+            out.extend(run[i : i + 2] for i in range(len(run) - 1))
+        else:
+            out.append(run)
+    return out
+
+
+def index_words(
+    con: sqlite3.Connection, corpus: Iterable[CorpusDoc], *, rebuild: bool = False
+) -> bool:
+    """Bring the word index in line with ``corpus``: changed docs replaced, gone or
+    newly excluded ones deleted, unchanged ones (same content hash) untouched.
+    ``False`` when this SQLite has no FTS5 — nothing is written then."""
+    try:
+        con.execute(
+            f"CREATE VIRTUAL TABLE IF NOT EXISTS {WORD_FTS_TABLE} "
+            "USING fts5(body, tokenize = \"unicode61 remove_diacritics 0\")"
+        )
+    except sqlite3.OperationalError as exc:
+        if "no such module" in str(exc):
+            return False
+        raise
+    con.execute(
+        f"CREATE TABLE IF NOT EXISTS {WORD_SOURCES_TABLE} ("
+        "rowid INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "source_file TEXT UNIQUE NOT NULL, content_hash TEXT NOT NULL)"
+    )
+    to_index, _unchanged, to_remove = plan_embedding(
+        con, corpus, rebuild=rebuild, table=WORD_SOURCES_TABLE
+    )
+    # Tokenized before the first write, like the vectors: keep the lock short.
+    bodies = [(item, " ".join(word_tokens(item.text))) for item in to_index]
+    for source_file in [*to_remove, *(item.source_file for item, _body in bodies)]:
+        con.execute(
+            f"DELETE FROM {WORD_FTS_TABLE} WHERE rowid IN "
+            f"(SELECT rowid FROM {WORD_SOURCES_TABLE} WHERE source_file = ?)",
+            (source_file,),
+        )
+        con.execute(
+            f"DELETE FROM {WORD_SOURCES_TABLE} WHERE source_file = ?", (source_file,)
+        )
+    for item, body in bodies:
+        cur = con.execute(
+            f"INSERT INTO {WORD_SOURCES_TABLE} (source_file, content_hash) VALUES (?, ?)",
+            (item.source_file, item.content_hash),
+        )
+        con.execute(
+            f"INSERT INTO {WORD_FTS_TABLE} (rowid, body) VALUES (?, ?)", (cur.lastrowid, body)
+        )
+    con.commit()
+    return True
+
+
+def _word_seeds(
+    con: sqlite3.Connection, query_text: str, *, k: int
+) -> dict[str, dict[str, Any]]:
+    """The ``k`` best BM25 matches as ``{slug: {"rank": 1-based, "source_file"}}``.
+    A doc needs only one of the query's tokens; BM25 weighs the rare ones up.
+    ``{}`` when there is no word index (never built, or no FTS5) or no token."""
+    tokens = list(dict.fromkeys(word_tokens(query_text)))
+    if k <= 0 or not tokens or not _table_exists(con, WORD_FTS_TABLE):
+        return {}
+    try:
+        rows = con.execute(
+            f"SELECT s.source_file FROM {WORD_FTS_TABLE} "
+            f"JOIN {WORD_SOURCES_TABLE} s ON s.rowid = {WORD_FTS_TABLE}.rowid "
+            f"WHERE {WORD_FTS_TABLE} MATCH ? "
+            f"ORDER BY bm25({WORD_FTS_TABLE}), s.source_file LIMIT ?",
+            (" OR ".join(f'"{token}"' for token in tokens), k),
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such module" in str(exc):
+            return {}
+        raise
+    seeds: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        slug = Path(row["source_file"]).stem
+        if slug not in seeds:
+            seeds[slug] = {"rank": len(seeds) + 1, "source_file": row["source_file"]}
+    return seeds
+
+
 def _print_embed_plan(
     to_embed: list[PlanItem], unchanged: list[str], to_remove: list[str], *, dim: int
 ) -> None:
@@ -1590,8 +1820,9 @@ def embed_vault(
 ) -> EmbedResult:
     """Embed the vault corpus into the ``vec_embeddings`` vec0 table, incrementally.
 
-    Walks :func:`iter_embed_corpus` (R5-filtered), diffs it against ``vec_sources``
-    with :func:`plan_embedding`, and:
+    Walks :func:`iter_embed_corpus` (R5-filtered), brings the word index in line
+    with it (:func:`index_words`; not on a dry run, and not part of the returned
+    counts), diffs it against ``vec_sources`` with :func:`plan_embedding`, and:
 
     * ``dry_run=True`` — prints the plan and returns, touching **nothing** (no
       vector-table write; sqlite-vec is optional — its absence just plans against
@@ -1615,6 +1846,10 @@ def embed_vault(
     resolved ``dim`` — a mismatch raises, so a wrong fake fails loudly.
     """
     corpus = list(iter_embed_corpus(vault_root))
+    if not dry_run:
+        # First, and whatever happens to the embedder below: the word index needs
+        # no model, and a doc that left the corpus must leave it too.
+        index_words(con, corpus, rebuild=rebuild)
     to_embed, unchanged, to_remove = plan_embedding(con, corpus, rebuild=rebuild)
 
     def _result(
@@ -1690,14 +1925,11 @@ def embed_vault(
     serialize = vec_ext.serialize_float32
 
     embedded = 0
-    for item in to_embed:
-        vector = list(_embed_as(embed_fn, item.text, EMBED_KIND_PASSAGE))
-        if len(vector) != embed_dim:
-            raise ValueError(
-                f"embedder returned {len(vector)} dims, expected {embed_dim} "
-                f"(for {item.source_file}) — embedder/dim mismatch"
-            )
-        blob = serialize([float(x) for x in vector])
+    # Every vector is computed before the first write: a model needs ~0.3 s per
+    # doc, and a write transaction held open that long locks out the daemon that
+    # syncs the edges in this same file.
+    for item, vector in _embed_items(to_embed, embed_fn, embed_dim):
+        blob = serialize(vector)
         rowid = existing_rowids.get(item.source_file)
         if rowid is None:
             cur = con.execute(
@@ -1805,7 +2037,9 @@ class RelatedScore:
 
     vector: float  # semantic KNN component; 0.0 if no hit / embeddings unavailable
     graph: float  # structural BFS component; 0.0 if not reached from the task slug
-    combined: float  # vector_weight*vector + graph_weight*graph
+    combined: float  # vector_weight*text + graph_weight*graph, where text is the fused
+    #                  score (:func:`_fused_text_score`), or vector with no word index
+    word: float = 0.0  # word-match component, 1.0 for the best match; 0.0 without one
 
 
 @dataclass(frozen=True)
@@ -1996,6 +2230,24 @@ def _knn_seeds(
     return seeds
 
 
+# Reciprocal rank fusion of the vector and the word ranking. BM25 scores and
+# vector distances have no common scale (and BM25's shifts with the length of the
+# question), but ranks do. 60 is the constant the method was published with; it is
+# not tuned to this vault. FUSION_DEPTH is how far down each ranking is read.
+RRF_K = 60
+FUSION_DEPTH = 60
+
+
+def _rank_score(rank: int | None) -> float:
+    """1.0 for rank 1, falling slowly with the rank; 0.0 when not ranked."""
+    return (RRF_K + 1) / (RRF_K + rank) if rank else 0.0
+
+
+def _fused_text_score(vector_rank: int | None, word_rank: int | None) -> float:
+    """Both rankings weighed the same, scaled to 0..1 (1.0 = first in both)."""
+    return (_rank_score(vector_rank) + _rank_score(word_rank)) / 2
+
+
 def query_related(
     con: sqlite3.Connection,
     task: Mapping[str, Any],
@@ -2007,6 +2259,7 @@ def query_related(
     dim: int | None = None,
     vector_weight: float = 0.5,
     graph_weight: float = 0.5,
+    words: bool = True,
 ) -> list[RelatedItem]:
     """Hybrid retrieval for a task identity: blend a semantic embedding-KNN with a
     structural bi-temporal BFS and return a provenance-carrying, ranked list.
@@ -2031,6 +2284,13 @@ def query_related(
     (the brief/maintenance wiring) follows the configured backend without a signature
     change. An explicit pair is used verbatim.
 
+    The semantic half is two text rankings: the vectors and the word matches
+    (BM25, :func:`_word_seeds`). Each is read at least :data:`FUSION_DEPTH` deep
+    and they are fused by rank; the fused score is what ``combined`` weighs. A DB
+    whose word index was never built (or an SQLite without FTS5) is ranked by the
+    vector score alone, and so is ``words=False``, which exists to measure what
+    the word matches add.
+
     **Graceful fallback** (never raises): when sqlite-vec is unavailable the
     semantic layer reads the pure-Python fallback table if the vault was embedded
     there (#147). When the configured embedder backend is unavailable, when the
@@ -2054,23 +2314,33 @@ def query_related(
     )
 
     query_text = _task_query_text(task)
+    words = words and k > 0 and _table_exists(con, WORD_FTS_TABLE)
+    text_k = max(k, FUSION_DEPTH) if words else k
     try:
         embed_fn, embed_dim, _embed_name = resolve_embedder(embedder, dim)
-        vector_hits = _knn_seeds(con, query_text, k=k, embedder=embed_fn, dim=embed_dim)
+        vector_hits = _knn_seeds(con, query_text, k=text_k, embedder=embed_fn, dim=embed_dim)
     except EmbedderUnavailable:
         # configured backend (local/vertex) could not be built — degrade to BFS-only,
         # the same graceful contract as a missing sqlite-vec extension.
         vector_hits = {}
+    word_hits = _word_seeds(con, query_text, k=text_k) if words else {}
+    # Seeds come nearest first, so a dict's order is its ranking.
+    vector_rank = {slug: rank for rank, slug in enumerate(vector_hits, 1)}
 
     items: list[RelatedItem] = []
-    for slug in set(graph_hits) | set(vector_hits):
+    for slug in set(graph_hits) | set(vector_hits) | set(word_hits):
         if slug == task_slug:
             continue
         g = graph_hits.get(slug)
+        w = word_hits.get(slug)
         v = vector_hits.get(slug)
         vector_score = v["vector"] if v else 0.0
+        word_rank = w["rank"] if w else None
+        text_score = (
+            _fused_text_score(vector_rank.get(slug), word_rank) if words else vector_score
+        )
         graph_score = 1.0 / (1.0 + g["hop"]) if g else 0.0
-        combined = vector_weight * vector_score + graph_weight * graph_score
+        combined = vector_weight * text_score + graph_weight * graph_score
         if g is not None:
             source_file = g["source_file"]
             run_id = g["run_id"]
@@ -2078,7 +2348,7 @@ def query_related(
             edge_type = g["edge_type"]
             hops = g["hop"]
         else:
-            source_file = v["source_file"]
+            source_file = (v or w)["source_file"]
             run_id = None
             commit_sha = None
             edge_type = None
@@ -2090,7 +2360,8 @@ def query_related(
                 run_id=run_id,
                 commit_sha=commit_sha,
                 score=RelatedScore(
-                    vector=vector_score, graph=graph_score, combined=combined
+                    vector=vector_score, graph=graph_score, combined=combined,
+                    word=_rank_score(word_rank),
                 ),
                 edge_type=edge_type,
                 hops=hops,
@@ -2098,6 +2369,12 @@ def query_related(
         )
 
     items.sort(key=lambda it: (-it.score.combined, it.slug))
+    if words:
+        # FUSION_DEPTH is how deep the rankings are read, not how much is returned:
+        # ``k`` still bounds the hits that only the text rankings found.
+        text_only = [it for it in items if it.hops is None]
+        dropped = {it.slug for it in text_only[k:]}
+        items = [it for it in items if it.slug not in dropped]
     return items
 
 

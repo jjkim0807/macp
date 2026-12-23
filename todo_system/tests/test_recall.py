@@ -299,6 +299,151 @@ def test_related_md_is_not_given_the_gist(vault):
     assert TASK_OUTCOME not in text
 
 
+# -- auto-memory: searched, minus the personal ones ----------------------------
+# Every name below is invented. The real exclusion list lives in the vault.
+
+LESSON = "kiln-fan-stalls"
+LESSON_PATH = f"{gm.AUTO_MEMORY_ROOT}/{LESSON}.md"
+LESSON_QUERY = "why does the kiln fan stall after the thermocouple swap"
+LESSON_BODY = "the kiln fan stalls after a thermocouple swap until the relay is reseated"
+
+
+def _write_memory(vault, slug: str = LESSON, *, kind: str = "project",
+                  body: str = LESSON_BODY) -> Path:
+    return vault.write(
+        f"{gm.AUTO_MEMORY_ROOT}/{slug}.md",
+        f"---\nname: {slug}\ndescription: gist of {slug}\nmetadata:\n  node_type: memory\n"
+        f"  type: {kind}\n---\n\n{body}\n")
+
+
+def _exclude(vault, *names: str) -> None:
+    vault.write(gm.RECALL_EXCLUDE_FILE, "# kept out of recall\n" + "".join(f"{n}\n" for n in names))
+
+
+def _word_indexed(root: Path) -> set[str]:
+    con = sqlite3.connect(str(root / "Memory" / "relations.sqlite"))
+    try:
+        rows = {row[0] for row in con.execute(f"SELECT source_file FROM {gm.WORD_SOURCES_TABLE}")}
+        assert con.execute(f"SELECT COUNT(*) FROM {gm.WORD_FTS_TABLE}").fetchone()[0] == len(rows)
+        return rows
+    finally:
+        con.close()
+
+
+def _links(root: Path) -> set[str]:
+    con = gm.init_relations_db(root / "Memory" / "relations.sqlite")
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            gm.scan_vault_and_index(vault_root=root, con=con)
+        return {row[0] for row in con.execute("SELECT to_slug FROM edges")}   # tombstones too
+    finally:
+        con.close()
+
+
+def _assert_nowhere(vault, slug: str, capsys) -> None:
+    """Not in the vectors, the word index, the links, nor the printed answer."""
+    path = f"{gm.AUTO_MEMORY_ROOT}/{slug}.md"
+    assert path not in _indexed(vault.root)
+    assert path not in _word_indexed(vault.root)
+    assert slug not in _links(vault.root)
+    capsys.readouterr()
+    assert recall.main([LESSON_QUERY, "--k", str(recall.MAX_K)]) == 0
+    assert slug not in capsys.readouterr().out.split("\n", 1)[1]
+
+
+def test_a_lesson_only_the_auto_memory_holds_is_found(vault, capsys):
+    _write_memory(vault)
+    _exclude(vault, "some-other-name")
+    _write_filler(vault.root)
+    _write_task(vault.root)
+    _embed(vault.root)
+
+    assert recall.main([LESSON_QUERY]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1:4] == [f"1. {LESSON}", f"   path: {LESSON_PATH}", f"   gist: gist of {LESSON}"]
+
+
+@pytest.mark.parametrize("entry", ["{}", "{}.md", "  {}  ", "{}  # about the person"])
+def test_a_listed_auto_memory_is_nowhere(vault, capsys, entry):
+    _write_memory(vault)
+    _write_memory(vault, "kiln-owner-diary")
+    vault.write("Notes/kiln-log.md", f"[[kiln-owner-diary]] [[{gm.AUTO_MEMORY_ROOT}/kiln-owner-diary]] "
+                                     f"[[{LESSON}]]\n")
+    _exclude(vault, entry.format("kiln-owner-diary"))
+    _embed(vault.root)
+
+    assert LESSON_PATH in _indexed(vault.root) & _word_indexed(vault.root)      # control
+    assert LESSON in _links(vault.root)                                         # control
+    _assert_nowhere(vault, "kiln-owner-diary", capsys)
+
+
+def test_the_auto_memory_index_file_is_nowhere(vault, capsys):
+    _write_memory(vault)
+    _write_memory(vault, "MEMORY")
+    _exclude(vault)
+    _embed(vault.root)
+
+    assert LESSON_PATH in _indexed(vault.root)                                  # control
+    _assert_nowhere(vault, "MEMORY", capsys)
+
+
+@pytest.mark.parametrize("front", [
+    "metadata:\n  node_type: memory\n  type: user\n", "metadata:\n  type: \"User\"\n",
+    "metadata: {node_type: memory, type: user}\n", "type: user\n"])
+def test_a_memory_about_the_person_is_nowhere(vault, capsys, front):
+    _write_memory(vault)
+    vault.write(f"{gm.AUTO_MEMORY_ROOT}/kiln-owner.md", f"---\nname: kiln-owner\n{front}---\n\n{LESSON_BODY}\n")
+    _exclude(vault)
+    _embed(vault.root)
+
+    assert LESSON_PATH in _indexed(vault.root)                                  # control
+    _assert_nowhere(vault, "kiln-owner", capsys)
+
+
+@pytest.mark.parametrize("state", ["missing", "unreadable"])
+def test_without_a_readable_list_no_auto_memory_is_indexed(vault, capsys, state):
+    _write_memory(vault)
+    vault.write("Notes/kiln-log.md", f"[[{LESSON}]]\n")
+    if state == "unreadable":
+        vault.write(gm.RECALL_EXCLUDE_FILE, "").write_bytes(b"\xff\xfe\xff not utf-8")
+    _embed(vault.root)
+
+    assert "Notes/kiln-log.md" in _indexed(vault.root)                          # control
+    _assert_nowhere(vault, LESSON, capsys)
+
+
+def test_a_memory_listed_later_is_hidden_at_once_and_deleted_by_the_next_index(vault, capsys):
+    _write_memory(vault)
+    vault.write("Notes/kiln-log.md", f"[[{LESSON}]]\n")
+    _exclude(vault)
+    _embed(vault.root)
+    assert LESSON in _links(vault.root)
+    assert LESSON_PATH in _paths(recall.search(LESSON_QUERY))                   # control
+
+    _exclude(vault, LESSON)
+
+    assert LESSON_PATH in _indexed(vault.root), "the stale row must still be there"
+    assert LESSON_PATH not in _paths(recall.search(LESSON_QUERY, k=recall.MAX_K))
+    task = {"slug": "kiln-log", "title": "log"}
+    con = rc.open_index()
+    assert LESSON in {it.slug for it in gm.query_related(con, task)}            # control
+    con.close()
+    assert LESSON not in {it.slug for it in rc.related_items(task)}
+    _embed(vault.root)
+    _assert_nowhere(vault, LESSON, capsys)
+
+
+def test_a_word_match_is_an_answer_even_when_the_vectors_miss_it(vault, monkeypatch):
+    """The identifier is all the question and the document share."""
+    vault.write("Notes/relay-codes.md", "# Relay codes\n\nresetting `E_RELAY_7731` 은 전원을 내린 뒤에 한다\n")
+    _write_filler(vault.root)
+    _embed(vault.root)
+    monkeypatch.setattr(gm, "_knn_seeds", lambda *a, **kw: {})
+
+    assert _paths(recall.search("E_RELAY_7731이 뜬다")) == ["Notes/relay-codes.md"]
+
+
 # -- the 4 KB cap --------------------------------------------------------------
 
 def _cards(count: int) -> list:

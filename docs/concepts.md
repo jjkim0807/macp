@@ -134,7 +134,11 @@ strip them), and `validate` reports the same as an ERROR beforehand. Treat the a
 directory: the past tasks, run episodes, notes and decisions its index relates to the
 task. A stage that gets stuck later can ask for itself: `macp-recall "<question>"`
 searches the same index with free text and prints title, path and a one-line gist per
-result. implement, verify, quick and delegate hold that rule by default. Each call is
+result. Both rank by meaning (embeddings) and by shared words (BM25) together. The index
+also takes in Claude Code's auto-memory when the vault keeps it in `Memory/claude/vault/`,
+but only once `Memory/claude/recall-exclude.txt` exists: it lists the files to keep out,
+one name per line, and without it no auto-memory is indexed. `MEMORY.md` and memories of
+`type: user` are always left out. implement, verify, quick and delegate hold that rule by default. Each call is
 recorded in the run's `recall.log`, and the report states how many calls a run made and
 how many of the results it went on to cite.
 
