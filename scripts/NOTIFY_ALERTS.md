@@ -59,6 +59,7 @@
 | `todo_system/worker.py:_note_restart_deferral` | 🤖⚠️ 재기동 계속 연기 | 즉시 | 구코드로 도는 중 — 확인 필요. 일 1회 재나그(자체 쿨다운) |
 | `todo_system/orchestrator/runner.py:_publish_beta` | ❌ 베타 발행 실패 | 즉시 | 릴리즈 파이프라인 고장 — 확인 필요 |
 | `todo_system/orchestrator/beta_publish.py:maybe_publish` | 🚫 [베타 중단] 테스터 0 | 즉시 | 콘솔에서 테스터 추가 필요 |
+| `todo_system/orchestrator/beta_publish.py:_note_build_timeout` | ⏳ 컴퓨터가 바빠 베타 빌드가 두 번 이어서 못 끝남 | 즉시 | 첫 번째는 로그만. 같은 커밋이 이어서 두 번째일 때 1회 — 재시도는 자동이지만 컴퓨터가 계속 바쁘면 베타가 나오지 않는다 |
 | `scripts/health_report.py:main` | ⚠️ 이상 N건 | 즉시 | WARN일 때만 발송(정상 무음) — 판단 필요. 주 1회 |
 | `scripts/claude_auth_watch.py:check_accounts` | 🔐 Claude Code 인증 이상 | 즉시 | 방치하면 자동화 전체 정지 — /login 필요 |
 | `scripts/macp_dashboard.py:_run_ingest_alert` | 📵 SMS 릴레이 수신 거부 (HTTP 401/429/400/413) | 즉시 | 사람 조치 필요(토큰 재적용·앱 확인). 종류별(auth/bad_payload/too_large) 6h 자체 쿨다운(`sms.should_alert`, 파일 상태라 재시작에도 유지). 호출원은 `do_POST` |

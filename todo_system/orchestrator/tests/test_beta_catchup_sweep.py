@@ -10,17 +10,25 @@ net (the one in `todo_system/tests/conftest.py` does). A single default-argument
 call of `sweep_unpublished()` / `maybe_publish()` here would run a real gradle
 build and push a real beta to testers' phones. So every path argument
 (config/watermark/lock/state/worktree/worker-root) is injected under `tmp_path`
-and the publisher itself is always a spy — never the real `maybe_publish`.
+and the publisher itself is a spy. The build-timeout tests are the exception: they
+use the real `maybe_publish`, always with a fake `run` whose build never succeeds.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import signal
 import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
+from todo_system import i18n
 from todo_system.orchestrator import beta_publish as bp
 from todo_system.orchestrator.assignment import Ledger
 from todo_system.orchestrator.mailbox import FileMailbox
@@ -253,6 +261,233 @@ def test_success_clears_the_failure_state(env):
            now=NOW + bp.SWEEP_FAIL_BACKOFF_S + 1)
     assert len(ok.calls) == 1
     assert REPO not in env.state().get("repos", {})
+
+
+# --- a build that ran out of time (busy host, 2026-12-23) --------------------
+# These drive the real `maybe_publish` with a fake `run`: the build step answers
+# before anything else is reached, so nothing leaves tmp_path.
+
+class BuildRun(FakeRun):
+    """``FakeRun`` whose gradle build times out, or exits with ``build_rc``."""
+
+    build_rc: int | None = None                  # None = the build never finishes
+
+    def __call__(self, argv, *, cwd=None, env=None, timeout=None):
+        if argv[0] != "./gradlew":
+            return super().__call__(argv, cwd=cwd, env=env, timeout=timeout)
+        self.calls.append({"argv": list(argv), "cwd": cwd, "timeout": timeout})
+        if self.build_rc is None:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, self.build_rc, "", "e: Foo.kt: unresolved")
+
+    @property
+    def builds(self) -> int:
+        return self.count("./gradlew")
+
+
+def _build_sweep(env, run, now, alerts, progress=None):
+    _sweep(env, ls_remote=_only(REPO), publish=bp.maybe_publish, run=run,
+           notify=alerts.append, progress=progress, now=now)
+
+
+def test_a_timed_out_build_is_retried_after_an_hour(env):
+    run, alerts = BuildRun(), []
+    _build_sweep(env, run, NOW, alerts)
+    _build_sweep(env, run, NOW + 3600 - 60, alerts)
+    assert run.builds == 1                       # still cooling down
+    _build_sweep(env, run, NOW + 3600 + 1, alerts)
+    assert run.builds == 2
+
+
+def test_a_compile_error_still_waits_six_hours(env):
+    run, alerts = BuildRun(), []
+    run.build_rc = 1
+    _build_sweep(env, run, NOW, alerts)
+    assert len(alerts) == 1
+    _build_sweep(env, run, NOW + 3600 + 1, alerts)
+    assert run.builds == 1
+    _build_sweep(env, run, NOW + 6 * 3600 + 1, alerts)
+    assert run.builds == 2
+
+
+def test_only_the_second_timeout_in_a_row_alerts_and_only_once(env):
+    run, alerts, logged = BuildRun(), [], []
+    _build_sweep(env, run, NOW, alerts, logged.append)
+    assert alerts == []
+    assert any(REPO in ln and "did not finish" in ln for ln in logged)
+
+    for i in range(1, 4):
+        _build_sweep(env, run, NOW + i * 3601, alerts)
+    assert run.builds == 4
+    assert alerts == [i18n.t("alert.beta_build_timeout", repo=REPO, hours=1)]
+
+
+@pytest.mark.parametrize("lang", ["ko", "en"])
+def test_the_timeout_alert_is_plain_language(env, monkeypatch, lang):
+    monkeypatch.setattr(i18n.paths, "ui_language", lambda *_a, **_kw: lang)
+    run, alerts = BuildRun(), []
+    _build_sweep(env, run, NOW, alerts)
+    _build_sweep(env, run, NOW + 3601, alerts)
+    assert len(alerts) == 1 and REPO in alerts[0]
+    assert ("컴퓨터가 바빠" if lang == "ko" else "computer was busy") in alerts[0]
+    for raw in ("Timeout", "Error", "gradlew", "[", "{"):
+        assert raw not in alerts[0]
+
+
+def test_a_new_commit_starts_the_timeout_count_again(env):
+    run, alerts = BuildRun(), []
+    _build_sweep(env, run, NOW, alerts)
+    _sweep(env, ls_remote=_only(REPO, SHA2), publish=bp.maybe_publish, run=run,
+           notify=alerts.append, now=NOW + 60)
+    assert run.builds == 2
+    assert alerts == []
+
+
+def test_a_compile_error_after_a_timeout_alert_is_still_reported(env):
+    """The busy-host alert must not use up the commit's one failure alert, and
+    the failure puts the commit back on the six-hour wait."""
+    run, alerts = BuildRun(), []
+    _build_sweep(env, run, NOW, alerts)
+    _build_sweep(env, run, NOW + 3601, alerts)
+    run.build_rc = 1
+    _build_sweep(env, run, NOW + 2 * 3601, alerts)
+    assert len(alerts) == 2 and "unresolved" in alerts[1]
+    _build_sweep(env, run, NOW + 3 * 3601, alerts)
+    assert run.builds == 3
+
+
+def test_a_sweep_killed_on_the_retry_waits_six_hours(env):
+    """SIGTERM mid-build is not a timeout, even right after one."""
+    run, alerts = BuildRun(), []
+    _build_sweep(env, run, NOW, alerts)
+    with pytest.raises(SystemExit):
+        _sweep(env, ls_remote=_only(REPO), publish=PublishSpy(error=SystemExit(143)),
+               now=NOW + 3601)
+    _build_sweep(env, run, NOW + 2 * 3601 + 1, alerts)
+    assert run.builds == 1
+    _build_sweep(env, run, NOW + 3601 + 6 * 3600 + 1, alerts)
+    assert run.builds == 2
+
+
+def test_a_merge_time_timeout_counts_as_the_first_of_the_two(env):
+    """The merge-time publish must not page on a first timeout either; the sweep
+    that retries it an hour later does."""
+    run, alerts = BuildRun(), []
+    note = bp.publish_merge_in_worktree(
+        REPO, env.root / REPO, SHA1, {"task_id": "t"},
+        worktree_root=env.worktree_root, state_path=env.state_path, run=run,
+        notify=alerts.append, progress=lambda _m: None, config_path=env.config_path,
+        watermark_path=env.watermark_path, lock_dir=env.lock_dir)
+    assert note is None and alerts == [] and run.builds == 1
+    assert run.has("worktree", "remove")
+
+    started = env.state()["repos"][REPO]["failed_ts"]
+    _build_sweep(env, run, started + 1800, alerts)
+    assert run.builds == 1
+    _build_sweep(env, run, started + 3601, alerts)
+    assert run.builds == 2 and len(alerts) == 1
+
+
+# --- a build that ran out of time leaves no process behind -------------------
+
+def _alive(pid: int) -> bool:
+    r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return bool(r.stdout.strip()) and not r.stdout.strip().startswith("Z")
+
+
+def _wait_for(cond, timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return cond()
+
+
+# A stand-in for gradlew: one child in the same process group, and one that opens
+# its own session and ignores SIGTERM. A Gradle build JVM detaches itself like the
+# second one, so a process-group kill alone misses it.
+_FAKE_GRADLEW = """\
+import os, subprocess, sys, time
+child = "import signal, sys, time; " \\
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN) if sys.argv[1] == 'own' else None; " \\
+        "print('up', flush=True); time.sleep(120)"
+pids = []
+for kind in ("same", "own"):
+    p = subprocess.Popen([sys.executable, "-c", child, kind], stdout=subprocess.PIPE,
+                         start_new_session=(kind == "own"))
+    p.stdout.readline()
+    pids.append(str(p.pid))
+with open(sys.argv[1] + ".tmp", "w") as f:
+    f.write(" ".join(pids))
+os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+time.sleep(120)
+"""
+
+
+@pytest.fixture
+def fake_build(tmp_path, monkeypatch):
+    monkeypatch.setattr(bp, "_KILL_GRACE_S", 1.0)
+    script, marker = tmp_path / "fake_gradlew.py", tmp_path / "pids"
+    script.write_text(_FAKE_GRADLEW, encoding="utf-8")
+
+    class B:
+        argv = [sys.executable, str(script), str(marker)]
+        started = staticmethod(marker.exists)
+
+        @staticmethod
+        def pids() -> list[int]:
+            return [int(p) for p in marker.read_text(encoding="utf-8").split()]
+
+    yield B
+    if marker.exists():
+        for pid in B.pids():                     # one pid at a time, never a group
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+
+
+def test_a_timed_out_command_leaves_no_descendant(fake_build):
+    with pytest.raises(subprocess.TimeoutExpired):
+        bp._run(fake_build.argv, timeout=5)
+    same, own = fake_build.pids()
+    assert _wait_for(lambda: not _alive(same))
+    assert _wait_for(lambda: not _alive(own))    # left the group and ignored SIGTERM
+
+
+def test_a_sigterm_during_the_build_takes_its_processes_down_too(fake_build):
+    """The build has its own session, so the sweep's exit has to end it."""
+    def interrupt(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    def fire():
+        if _wait_for(fake_build.started, 30):
+            signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        killer = threading.Thread(target=fire)
+        killer.start()
+        with pytest.raises(SystemExit):
+            bp._run(fake_build.argv, timeout=60)
+        killer.join()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert all(_wait_for(lambda p=p: not _alive(p)) for p in fake_build.pids())
+
+
+def test_the_process_group_is_killed_when_ps_is_unavailable(fake_build, monkeypatch):
+    monkeypatch.setattr(bp, "_ps_table", lambda: None)
+    with pytest.raises(subprocess.TimeoutExpired):
+        bp._run(fake_build.argv, timeout=5)
+    assert _wait_for(lambda: not _alive(fake_build.pids()[0]))
+
+
+def test_run_returns_what_the_command_printed(tmp_path):
+    r = bp._run([sys.executable, "-c",
+                 "import os, sys; print(os.getcwd()); sys.stderr.write('err'); sys.exit(3)"],
+                cwd=str(tmp_path), timeout=60)
+    assert (r.returncode, r.stderr) == (3, "err")
+    assert Path(r.stdout.strip()).resolve() == tmp_path.resolve()
 
 
 # --- per-tick cap -----------------------------------------------------------
