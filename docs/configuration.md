@@ -85,7 +85,8 @@ not an exemption — the runner still checks an app diff.
 A task that goes to a remote is not held by this host's per-repo checkout cap or its
 global gradle cap (`max_parallel_gradle_builds`), and a remote's in-flight run does not
 count toward them: the remote builds in its own clone and memory. Its own `concurrency`
-bounds it instead.
+bounds it instead. It does wait for a same-repo run whose declared `touches` overlap its
+own, on any host ([Running — Several machines](running.md#several-machines)).
 
 A `git://` remote is also skipped while its mailbox checkout (the vault) is on a branch
 other than `main` — a worker run on the vault itself — because a message committed there

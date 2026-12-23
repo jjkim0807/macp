@@ -399,8 +399,14 @@ stage can run for an hour without a progress message.
 
 With the git mailbox, messages and liveness arrive at the vault sync cadence (a few
 minutes). The 600 s / 900 s bounds leave room for that.
-`max_parallel_gradle_builds` (off by default) still counts
-heavy runs that went to a remote.
+
+**Same files, different machines.** A remote run works in its own clone and memory, so it
+neither obeys nor counts toward this host's caps (`max_parallel_per_repo`,
+`max_parallel_gradle_builds`). The merge is still shared: when two tasks of the same repo
+both declare `touches` and the lists overlap, the later one waits until the first run ends,
+whether the first, the second or both are on a remote. The queue view shows
+`checkout_busy` with the reason "touches overlap", from the same check the tick uses. With
+no overlap, or no `touches` on one side, a pair with a remote run in it goes out together.
 
 <a id="runner-tools"></a>
 **Heartbeats carry missing tools.** Every heartbeat also lists which of `git`, `gh`, `uv`,

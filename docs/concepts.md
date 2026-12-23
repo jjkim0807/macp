@@ -153,7 +153,8 @@ the full table.
 **Isolation and concurrency.** Every run gets its own git worktree on
 `worker/<slug>` — a vault task too, so the vault you work in stays on its default
 branch while it runs ([where a run works](running.md#where-a-run-works)). Two tasks on the same repository run at the same time only when both
-declare `touches` lists that do not overlap. Global caps are the profile fields
+declare `touches` lists that do not overlap. When one of them runs on a remote, only an
+overlap both sides declared holds the later one back. Global caps are the profile fields
 `max_parallel_per_repo` (default 2) and `max_parallel_gradle_builds`.
 
 **Usage pacing.** The usage guard reads your Claude subscription's 5-hour and weekly
