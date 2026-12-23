@@ -666,6 +666,9 @@ def build_subtask_markdown(spec: dict, *, parent_slug: str, parent_fm: dict,
     if spec.get("estimate_p90"):
         content = set_(content, "estimate_p90", str(spec["estimate_p90"]).strip())
     content = set_(content, "auto_rescoped_from", parent_slug)
+    # The child's body points at the parent's run dir (Worker/runs/, not in git),
+    # so only the dispatching host can read the plan it builds on.
+    content = set_(content, "local_only", "true")
 
     for k in _INHERIT_FIELDS:
         v = parent_fm.get(k)

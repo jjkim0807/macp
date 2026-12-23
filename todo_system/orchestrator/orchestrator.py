@@ -914,6 +914,9 @@ class Orchestrator:
         or — for an ordinary task — the owner is the `"*"` catch-all, it has no
         free slot, and an idle `general` remote does (_overflow_pick).
 
+        A task with `local_only: true` in its frontmatter is never moved to a
+        remote for either reason.
+
         One exception to "a human keeps its task": when the human matched the
         slug only by GLOB and the payload is a dispatchable, non-decision task
         (_worker_mode_beats_human_glob), the base becomes the most specific
@@ -930,6 +933,8 @@ class Orchestrator:
             if alt is not None and not alt.is_human:
                 base = alt
         if payload is None or base is None or base.is_human or base.is_remote:
+            return base, None, ""
+        if _payload_bool(payload.get("local_only")) is True:
             return base, None, ""
         repo_dir = self._heavy_repo_dir(payload)
         if not is_heavy(payload, repo_dir):
@@ -1259,13 +1264,12 @@ class Orchestrator:
         max_parallel_per_repo > 1 — the FULL owner rows, so the overlap
         predicate can read each owner's `touches`/`depends_on` off its payload.
         Same liveness filter as `_checkout_owners`: only in-flight rows own a
-        checkout (terminal and parked rows own nothing). A row held by a REMOTE
-        agent owns no checkout here: it runs in the remote's own clone and memory,
-        so it neither blocks this host's per-repo cap nor counts toward its gradle
-        cap (heavy routing sends Gradle work out precisely to relieve that cap)."""
+        checkout (terminal and parked rows own nothing). Rows on a REMOTE agent
+        are in here too, for the overlap check only: _checkout_gate leaves them
+        out of this host's caps."""
         out: dict[str, list[Assignment]] = {}
         for a in self.ledger.all():
-            if a.state in _IN_FLIGHT and not self._is_remote_agent(a.agent_id):
+            if a.state in _IN_FLIGHT:
                 out.setdefault(self._checkout_key(a.payload), []).append(a)
         return out
 
@@ -1277,7 +1281,7 @@ class Orchestrator:
 
     def _route_for(self, t: Task, busy: Counter | None = None) -> Agent | None:
         """The agent `t` would go to this tick. A remote one runs in its own
-        clone, so this host's checkout / gradle gates do not apply to it."""
+        clone, so this host's per-repo / gradle caps do not apply to it."""
         try:
             return self.route(t.slug, t.payload, existing=self.ledger.load(t.slug),
                               busy=busy)
@@ -1321,6 +1325,19 @@ class Orchestrator:
         if a_slug in _as_glob_list(b_payload.get("depends_on")):
             return False
         return _touches_disjoint(a_t, b_t)
+
+    @staticmethod
+    def _declared_overlap(a_payload: dict | None, b_payload: dict | None) -> bool:
+        """Do both tasks declare `touches`, and do the lists overlap?
+
+        The test for a same-repo pair with a REMOTE run in it. Such a pair shares
+        no checkout, so an unknown (no `touches`) does not serialise it the way
+        _can_run_concurrently does, but two runs editing the same files still
+        collide at merge: on 2026-12-23 one on this host and one on a remote both
+        claimed the same DB schema version."""
+        a_t = _as_glob_list((a_payload or {}).get("touches"))
+        b_t = _as_glob_list((b_payload or {}).get("touches"))
+        return bool(a_t and b_t) and not _touches_disjoint(a_t, b_t)
 
     @staticmethod
     def _hold_reason(t_slug: str, t_payload: dict, held: list, cap: int) -> str:
@@ -1395,18 +1412,30 @@ class Orchestrator:
         self.ledger.save(a)
 
     def _checkout_gate(self, t: Task, key: str, live: dict[str, list[Assignment]],
-                       cap: int) -> CheckoutGate:
-        """Is `t`'s checkout free given the in-flight rows in `live`? Pure read
-        (no ledger write, no print) — the serial dispatch loop and the queue view
-        share it. Per-repo cap / touches overlap first, then the global gradle cap.
+                       cap: int, *, remote: bool = False) -> CheckoutGate:
+        """May `t` start given the in-flight rows in `live`? Pure read (no ledger
+        write, no print) — the serial dispatch loop and the queue view share it.
+        Per-repo cap / touches overlap first, then the global gradle cap.
+
+        `remote`: `t` is bound for a remote agent. A remote run works in its own
+        clone and memory, so it neither obeys nor fills this host's two caps; a
+        pair with one in it is held only for a declared overlap.
         """
-        held = [o for o in live.get(key, []) if o.task_id != t.slug]
+        siblings = [o for o in live.get(key, []) if o.task_id != t.slug]
+        held = [] if remote else [o for o in siblings
+                                  if not self._is_remote_agent(o.agent_id)]
         if held and (len(held) >= cap or not all(
                 self._can_run_concurrently(
                     t.slug, t.payload or {}, o.task_id, o.payload or {})
                 for o in held)):
             reason = self._hold_reason(t.slug, t.payload or {}, held, cap)
             return CheckoutGate(WAIT_CHECKOUT_BUSY, held[0].task_id, reason)
+        for o in siblings:
+            if ((remote or self._is_remote_agent(o.agent_id))
+                    and self._declared_overlap(t.payload, o.payload)):
+                return CheckoutGate(WAIT_CHECKOUT_BUSY, o.task_id, i18n.t("hold.overlap"))
+        if remote:
+            return CheckoutGate(None)
         # Global gradle-build ceiling (AC b): a dispatch-time cap on concurrent
         # gradle-capable runs across ALL checkouts — a memory guard (8GB;
         # [[runner-cgroup-memhigh-freeze-orphan-gradle]]) layered BELOW the
@@ -1416,8 +1445,9 @@ class Orchestrator:
         # bit-for-bit (AC4). `live` already carries this tick's earlier
         # dispatches, so the count holds across several gradle repos in one tick.
         if self.max_parallel_gradle_builds > 0 and self._is_gradle_checkout(key):
-            gradle_runs = sum(len(rows) for k, rows in live.items()
-                              if self._is_gradle_checkout(k))
+            gradle_runs = sum(
+                sum(not self._is_remote_agent(o.agent_id) for o in rows)
+                for k, rows in live.items() if self._is_gradle_checkout(k))
             if gradle_runs >= self.max_parallel_gradle_builds:
                 return CheckoutGate(WAIT_GRADLE_CAP, gradle_runs=gradle_runs)
         return CheckoutGate(None)
@@ -1465,9 +1495,9 @@ class Orchestrator:
         full: dict[str, list] = {}       # agent id -> [SlotGate, tasks waiting on it]
         for t in runnable:
             agent = self._route_for(t, busy)
-            remote = agent is not None and agent.is_remote   # claims no local checkout
+            remote = agent is not None and agent.is_remote
             key = self._checkout_key(t.payload)
-            cg = CheckoutGate(None) if remote else self._checkout_gate(t, key, live, cap)
+            cg = self._checkout_gate(t, key, live, cap, remote=remote)
             if cg.wait == WAIT_CHECKOUT_BUSY:
                 print(f"[orchestrator] {t.slug}: deferred — checkout "
                       f"{key} is busy (serial per repo; {cg.reason})")
@@ -1495,8 +1525,7 @@ class Orchestrator:
                 continue          # dedup/cooldown/unroutable: claims nothing
             dispatched.append(a)
             busy[a.agent_id] += 1
-            if not remote:
-                live.setdefault(key, []).append(a)
+            live.setdefault(key, []).append(a)
         for agent_id, (sg, n) in full.items():      # one line per full worker
             print(f"[orchestrator] {n} task(s) wait in the queue — "
                   f"{self._slot_text(agent_id, sg)}")
@@ -1541,7 +1570,7 @@ class Orchestrator:
                           budget_exceeded=budget_exceeded, job_state=job_state)
             agent = self._route_for(t, busy) if h is None else None
             remote = agent is not None and agent.is_remote
-            cg = (self._checkout_gate(t, key, live, cap) if h is None and not remote
+            cg = (self._checkout_gate(t, key, live, cap, remote=remote) if h is None
                   else CheckoutGate(None))
             sg = (self._slot_gate(agent, t.payload, busy, now, job_state=job_state)
                   if agent is not None and not agent.is_human and cg.wait is None
@@ -1552,13 +1581,13 @@ class Orchestrator:
             waits = [w for w in (h, lw, cg.wait, WAIT_NO_SLOT if slot else None) if w]
             wait = min(waits, key=WAIT_RANK.__getitem__) if waits else WAIT_NEXT_TICK
             if h is None and cg.wait is None and slot is None and lg.kind == "go":
-                # what dispatch() would return this tick — claims a slot, and for
-                # a local run the checkout, for the rest of the pass; never saved
+                # what dispatch() would return this tick — claims a slot and the
+                # checkout key for the rest of the pass; never saved
                 if sg is not None:
                     busy[agent.id] += 1
-                if not remote:
-                    live.setdefault(key, []).append(Assignment(
-                        task_id=t.slug, agent_id="", corr_id="", payload=t.payload))
+                live.setdefault(key, []).append(Assignment(
+                    task_id=t.slug, agent_id=agent.id if agent is not None else "",
+                    corr_id="", payload=t.payload))
             holder = cg.holder if wait == WAIT_CHECKOUT_BUSY else ""
             out.append({
                 "slug": t.slug,

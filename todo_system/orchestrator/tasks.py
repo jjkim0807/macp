@@ -209,9 +209,10 @@ def load_dispatchable(db_path: str | Path = DEFAULT_DB,
             raw_decision = raw_decision.split("#")[0]
         if _fm_bool(raw_decision) is True:
             payload["needs_decision"] = True
-        # Routing input (orchestrator.overflow_eligible): `local_only: true`
-        # keeps the task on the dispatching host even when its slot is full and
-        # a `general` remote idles. Only when true (byte-identical otherwise).
+        # Routing input (Orchestrator._route_decision, overflow_eligible):
+        # `local_only: true` keeps the task on the dispatching host, heavy or
+        # not, even when its slot is full. Only when true (byte-identical
+        # otherwise).
         if _fm_bool(fm.get("local_only")) is True:
             payload["local_only"] = True
         # Routing input (orchestrator.required_tools): host tools the run needs

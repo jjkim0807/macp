@@ -344,6 +344,11 @@ A vault task (no `repo`) is heavy only by rules 1–3. Only a task whose `for_pr
 is an **AI-local** agent is moved; a human-owned task, or one a remote owns by project
 (say a Windows-only project), keeps its owner.
 
+`local_only: true` in the frontmatter keeps a task on the dispatching host, heavy or not:
+it is neither sent to a heavy remote nor overflowed. The sub-tasks an automatic split
+writes carry it, because the parent's plan they build on is under `Worker/runs/`, which is
+not in git.
+
 The dispatcher sends a heavy task to the first `heavy` remote, in registry order, that is
 **online** — it has sent any message within 900 seconds
 (`orchestrator agents` shows the same liveness) — and has fewer runs in flight than its
@@ -399,8 +404,14 @@ stage can run for an hour without a progress message.
 
 With the git mailbox, messages and liveness arrive at the vault sync cadence (a few
 minutes). The 600 s / 900 s bounds leave room for that.
-`max_parallel_gradle_builds` (off by default) still counts
-heavy runs that went to a remote.
+
+**Same files, different machines.** A remote run works in its own clone and memory, so it
+neither obeys nor counts toward this host's caps (`max_parallel_per_repo`,
+`max_parallel_gradle_builds`). The merge is still shared: when two tasks of the same repo
+both declare `touches` and the lists overlap, the later one waits until the first run ends,
+whether the first, the second or both are on a remote. The queue view shows
+`checkout_busy` with the reason "touches overlap", from the same check the tick uses. With
+no overlap, or no `touches` on one side, a pair with a remote run in it goes out together.
 
 <a id="runner-tools"></a>
 **Heartbeats carry missing tools.** Every heartbeat also lists which of `git`, `gh`, `uv`,
