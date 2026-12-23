@@ -914,6 +914,9 @@ class Orchestrator:
         or — for an ordinary task — the owner is the `"*"` catch-all, it has no
         free slot, and an idle `general` remote does (_overflow_pick).
 
+        A task with `local_only: true` in its frontmatter is never moved to a
+        remote for either reason.
+
         One exception to "a human keeps its task": when the human matched the
         slug only by GLOB and the payload is a dispatchable, non-decision task
         (_worker_mode_beats_human_glob), the base becomes the most specific
@@ -930,6 +933,8 @@ class Orchestrator:
             if alt is not None and not alt.is_human:
                 base = alt
         if payload is None or base is None or base.is_human or base.is_remote:
+            return base, None, ""
+        if _payload_bool(payload.get("local_only")) is True:
             return base, None, ""
         repo_dir = self._heavy_repo_dir(payload)
         if not is_heavy(payload, repo_dir):

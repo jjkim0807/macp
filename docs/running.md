@@ -344,6 +344,11 @@ A vault task (no `repo`) is heavy only by rules 1–3. Only a task whose `for_pr
 is an **AI-local** agent is moved; a human-owned task, or one a remote owns by project
 (say a Windows-only project), keeps its owner.
 
+`local_only: true` in the frontmatter keeps a task on the dispatching host, heavy or not:
+it is neither sent to a heavy remote nor overflowed. The sub-tasks an automatic split
+writes carry it, because the parent's plan they build on is under `Worker/runs/`, which is
+not in git.
+
 The dispatcher sends a heavy task to the first `heavy` remote, in registry order, that is
 **online** — it has sent any message within 900 seconds
 (`orchestrator agents` shows the same liveness) — and has fewer runs in flight than its
