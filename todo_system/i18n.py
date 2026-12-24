@@ -659,6 +659,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "runner.merge_blocker.conflict": "PR 충돌 — 기본 브랜치와 겹쳐 머지 안 됨",
         "runner.merge_blocker.red_check": "검사 실패 — 실패한 검사가 있어 머지 안 됨",
         "runner.merge_blocker.perm": "권한 없음 — gh pr merge가 거부됨",
+        "runner.merge_blocker.older_pr": "머지된 PR이 이번 실행보다 오래됨 — 이번에 한 일은 아직 머지 안 됨",
         "runner.merge_blocker.unknown": "원인 미상(충돌·검사 실패·권한 중 무엇인지 기록 없음)",
         "runner.branch_not_on_origin": "브랜치가 원격에 없음 — 러너 push 실패",
         "runner.env_missing_tools": (
@@ -1406,6 +1407,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "runner.merge_blocker.conflict": "PR conflict — it overlaps the default branch and was not merged",
         "runner.merge_blocker.red_check": "check failed — a failing check kept it from merging",
         "runner.merge_blocker.perm": "no permission — gh pr merge was refused",
+        "runner.merge_blocker.older_pr": "the merged PR is older than this run — this run's work is not merged yet",
         "runner.merge_blocker.unknown": "cause unknown (nothing recorded whether a conflict, a failed check or permissions)",
         "runner.branch_not_on_origin": "branch is not on origin — the runner's push failed",
         "runner.env_missing_tools": (

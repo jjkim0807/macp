@@ -22,11 +22,13 @@ from pathlib import Path
 from unittest import mock
 
 from todo_system.orchestrator import assignment as A
+from todo_system.orchestrator import message as m
 from todo_system.orchestrator import stages, tasks
 from todo_system.orchestrator.assignment import Assignment, Ledger
 from todo_system.orchestrator.mailbox import FileMailbox
 from todo_system.orchestrator.orchestrator import _MERGED_BUT_BLOCKED, Orchestrator
 from todo_system.orchestrator.registry import Agent, Registry
+from todo_system.orchestrator.tests.test_resume import _HalfMergedLane
 
 
 class _ReconcileHarness:
@@ -201,6 +203,135 @@ class ReconcileMergedClosedSpellingTest(_ReconcileHarness, unittest.TestCase):
         self.assertEqual(blocked.state, A.AWAITING_HUMAN)
         self.assertTrue(any(h.get("type") == _MERGED_BUT_BLOCKED
                             for h in blocked.history))
+
+
+class ParkedOverAnOlderPrTest(_HalfMergedLane):
+    """The runner parked a re-run because the branch's merged PR was an earlier
+    run's. Nobody resumed or rejected the task, so the row has no restart record;
+    the sweep must not close it on the PR the runner had just ruled out."""
+
+    OLD = "2026-12-24T01:00:00Z"            # when the earlier run's PR merged
+
+    def _collect_result(self, **payload):
+        """A re-run of `t` ends the way the runner reports it, and one tick reads it."""
+        self._start()
+        self.merged, self.merged_at = True, self.OLD
+        self.mb.send(m.Envelope(
+            to=m.ORCHESTRATOR, type=m.RESULT, frm="w", task_id="t",
+            corr_id=self.ledger.load("t").corr_id,
+            payload={"summary": "staged pipeline complete (3 stages) — needs review",
+                     "branch": "worker/t", "review_required": True, **payload}))
+        return self._tick()
+
+    def _park(self):
+        self._collect_result(older_pr_merged_at=self.OLD)
+
+    # -- the reproduction ------------------------------------------------------
+    def test_the_old_pr_does_not_close_it_however_many_ticks_run(self):
+        with mock.patch.object(self.orch, "_notify_routed",
+                               wraps=self.orch._notify_routed) as alerts:
+            self._park()
+            self._assert_still_open()
+            row, sent = self.ledger.load("t"), alerts.call_count
+            self.assertEqual(row.state, A.AWAITING_HUMAN)
+            for _ in range(3):
+                self.assertEqual(self._tick()["reconciled"], [])
+                self._assert_still_open()
+            self.assertEqual(self.ledger.load("t"), row)    # no new record of any kind
+            self.assertEqual(alerts.call_count, sent)
+
+    def test_a_failed_reply_with_the_mark_stays_open_through_its_retry(self):
+        """A run whose report declares a failure carries the mark on a FAIL. The
+        retry's own replies have none, and neither does the next row."""
+        self._start()
+        self.merged, self.merged_at = True, self.OLD
+
+        def reply(kind, **payload):
+            self.mb.send(m.Envelope(to=m.ORCHESTRATOR, type=kind, frm="w", task_id="t",
+                                    corr_id=self.ledger.load("t").corr_id,
+                                    payload={"reason": "report declared the run failed",
+                                             **payload}))
+            return self._tick()
+
+        reply(m.FAIL, older_pr_merged_at=self.OLD)
+        while self.ledger.load("t").state != A.FAILED:
+            reply(m.ACCEPT)
+            reply(m.FAIL)
+            self._assert_still_open()
+        self._age_row(7)
+        self.assertEqual(len(self._tick()["dispatched"]), 1)    # a new row
+        reply(m.FAIL)
+        while self.ledger.load("t").state != A.FAILED:
+            reply(m.FAIL)
+        self._assert_still_open()
+
+    # -- what still closes it --------------------------------------------------
+    def test_only_a_pr_merged_later_closes_it(self):
+        for merged_at, closes in ((self.OLD, False),
+                                  ("2026-12-24T10:00:00+09:00", False),   # the same instant
+                                  ("2026-12-24T09:59:59+09:00", False),
+                                  ("2026-12-24T10:00:01+09:00", True),
+                                  ("2026-12-24T01:00:01Z", True)):
+            with self.subTest(merged_at=merged_at):
+                self.setUp()
+                self._park()
+                self.merged_at = merged_at
+                out = self._tick()
+                self.assertEqual([a.task_id for a in out["reconciled"]],
+                                 ["t"] if closes else [])
+                self.assertEqual(tasks.task_status("t"), "done" if closes else "open")
+                self.assertEqual(self._unblocked(), [("next", "auto")] if closes else [])
+
+    def test_a_task_a_person_closed_ends(self):
+        self._park()
+        self._edit("t", status="done")
+        self.assertEqual(self._sweep()[0], ["t"])
+        self.assertEqual(self.ledger.load("t").state, A.DONE)
+
+    def test_the_later_of_the_old_merge_and_a_resume_counts(self):
+        for resumed_ts, merged_at, closes in (
+                ("2026-12-24T12:00:00+09:00", "2026-12-24T02:00:00Z", False),
+                ("2026-12-24T12:00:00+09:00", "2026-12-24T03:00:01Z", True),
+                ("2026-12-23T12:00:00+09:00", "2026-12-24T00:30:00Z", False),
+                ("2026-12-23T12:00:00+09:00", "2026-12-24T01:00:01Z", True)):
+            with self.subTest(resumed_ts=resumed_ts, merged_at=merged_at):
+                self.setUp()
+                self._park()
+                row = self.ledger.load("t")
+                row.history.append({"ts": resumed_ts, "type": A.RESUMED_SCHEDULED})
+                self.ledger.save(row)
+                self.merged_at = merged_at
+                self.assertEqual(self._sweep()[0], ["t"] if closes else [])
+
+    # -- when a time cannot be read --------------------------------------------
+    def test_an_unknown_merge_time_waits_for_the_next_tick(self):
+        self._park()
+        for unknown in (None, "not a time"):
+            self.merged_at = unknown
+            self.assertEqual(self._sweep()[0], [])
+            self._assert_still_open()
+        self.merged_at = "2026-12-24T02:00:00Z"
+        self.assertEqual(self._sweep()[0], ["t"])
+
+    def test_an_unreadable_mark_never_counts_as_no_mark(self):
+        self._collect_result(older_pr_merged_at="not a time")
+        self._assert_still_open()
+
+    # -- what the mark leaves alone --------------------------------------------
+    def test_a_result_without_the_mark_closes_as_before(self):
+        """Also what a runner older than the mark sends."""
+        for extra in ({}, {"older_pr_merged_at": None}, {"older_pr_merged_at": ""}):
+            with self.subTest(extra=extra):
+                self.setUp()
+                with mock.patch.object(stages, "gh_pr_merged_at") as spare:
+                    spare.side_effect = AssertionError("an extra gh call")
+                    out = self._collect_result(**extra)
+                self.assertEqual([a.task_id for a in out["reconciled"]], ["t"])
+                self.assertEqual(tasks.task_status("t"), "done")
+
+    def test_an_unmarked_row_costs_no_merge_time_lookup(self):
+        self._row(A.AWAITING_HUMAN)
+        self.assertEqual(self._sweep(), (["t"], 0))
 
 
 if __name__ == "__main__":

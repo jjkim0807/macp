@@ -299,16 +299,50 @@ def test_rerun_with_a_failed_push_is_not_closed_by_the_old_pr(rerun):
     assert not rerun.on_origin()
     assert out.payload["review_required"] is True, out.summary
     assert stages.branch_not_on_origin_note() in out.summary
+    assert stages.merge_blocker_note(stages.MERGE_BLOCKER_OLDER_PR) not in out.summary
+    assert out.payload["older_pr_merged_at"] == OLD_MERGED_AT
     assert rerun.betas == []
 
 
-def test_rerun_pushed_without_a_new_pr_is_not_closed_by_the_old_pr(rerun):
+@pytest.mark.parametrize("lang, says", [
+    ("en", "the merged PR is older than this run"),
+    ("ko", "머지된 PR이 이번 실행보다 오래됨")])
+def test_rerun_pushed_without_a_new_pr_is_not_closed_by_the_old_pr(rerun, monkeypatch,
+                                                                   lang, says):
+    monkeypatch.setenv("MACP_LANGUAGE", lang)
     rerun.old_merged_pr()
     out = rerun.execute()
     assert rerun.on_origin()                 # the checkpoint push went through
     assert out.payload["review_required"] is True, out.summary
     assert stages.branch_not_on_origin_note() not in out.summary
+    assert says in out.summary
+    assert stages.merge_blocker_note(None) not in out.summary
+    assert out.payload["older_pr_merged_at"] == OLD_MERGED_AT
     assert rerun.betas == []
+
+
+@pytest.mark.parametrize("line, note", [
+    ("merge_blocker: perm", "no permission — gh pr merge was refused"),
+    ("rebase_conflict: true", "rebase 충돌"),
+    ("worker_mode_recommendation: review", "merge withheld for human review")])
+def test_a_cause_the_report_named_keeps_its_note_and_the_mark(rerun, monkeypatch, line, note):
+    monkeypatch.setenv("MACP_LANGUAGE", "en")
+    rerun.old_merged_pr()
+    rerun.artifacts["report"] = REPORT_NO_PR.replace("merged: no\n", f"merged: no\n{line}\n")
+    out = rerun.execute()
+    assert out.payload["review_required"] is True
+    assert note in out.summary
+    assert stages.merge_blocker_note(stages.MERGE_BLOCKER_OLDER_PR) not in out.summary
+    assert out.payload["older_pr_merged_at"] == OLD_MERGED_AT
+
+
+def test_a_report_that_failed_still_carries_the_mark(rerun):
+    rerun.old_merged_pr()
+    rerun.artifacts["report"] = REPORT_NO_PR.replace("overall_status: pass",
+                                                     "overall_status: fail")
+    out = rerun.execute()
+    assert not out.ok
+    assert out.payload["older_pr_merged_at"] == OLD_MERGED_AT
 
 
 @pytest.mark.parametrize("push_refused", [True, False])
@@ -334,6 +368,7 @@ def test_this_runs_own_merge_still_closes(rerun, had_old_pr):
     out = rerun.execute()
     assert out.ok and not rerun.on_origin()
     assert out.payload["review_required"] is False, out.summary
+    assert "older_pr_merged_at" not in out.payload
     assert rerun.betas == [BRANCH]
 
 
