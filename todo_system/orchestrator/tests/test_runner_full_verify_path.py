@@ -21,6 +21,7 @@ switched off for the test.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
 from pathlib import Path
@@ -199,3 +200,170 @@ def test_leftover_gate_config_keeps_full_verify_and_report_merge(box, tier):
     assert out.payload["pr_url"] == PR_URL
     # the RESULT carries no key of the deleted feature
     assert [k for k in out.payload if k.startswith("batch")] == []
+
+
+# -- a re-run whose branch still has an OLDER merged PR -----------------------
+#
+# `gh pr view <branch>` answers about the branch's latest PR, whatever run opened
+# it. A task run again after its PR merged reuses the branch name, so until the
+# new PR exists that answer is about the old one. These runs use the real
+# `merge_landed` and `branch_missing_on_origin`, and a fake `gh` on PATH.
+
+BRANCH = f"worker/{SLUG}"
+OLD_MERGED_AT = "2026-01-02T03:04:05Z"      # before every commit these tests make
+OLD_HEAD = "1" * 40                          # the old PR's head: not in this clone
+REPORT_NO_PR = "---\noverall_status: pass\nmerged: no\npr_url: null\n---\n\n# report\n"
+DELEGATE_PASS = "---\nstatus: pass\n---\n\n# delegate\n"
+
+# `pr view` prints the branch's PR if there is one. `pr create` and `pr merge`
+# fail. With $GH_DIR/no-head present, a query that asks for `headRefOid` fails
+# too: the hiccup that hits only the second question.
+FAKE_GH = """#!/bin/sh
+[ "$1 $2" = "pr view" ] || { echo "$1 $2: refused" >&2; exit 1; }
+case "$*" in *headRefOid*) [ -e "$GH_DIR/no-head" ] && exit 1 ;; esac
+cat "$GH_DIR/$(printf %s "$3" | tr / _).json" 2>/dev/null
+"""
+
+
+class _RerunBox(_Sandbox):
+    def __init__(self, tmp: Path, monkeypatch):
+        real_merge_landed = stages.merge_landed
+        super().__init__(tmp, monkeypatch)
+        monkeypatch.setattr(stages, "merge_landed", real_merge_landed)
+        self.gh = tmp / "gh"
+        (self.gh / "bin").mkdir(parents=True)
+        exe = self.gh / "bin" / "gh"
+        exe.write_text(FAKE_GH, encoding="utf-8")
+        exe.chmod(0o755)
+        monkeypatch.setenv("GH_DIR", str(self.gh))
+        monkeypatch.setenv("PATH", f"{self.gh / 'bin'}{os.pathsep}{os.environ['PATH']}")
+        self.betas: list[str] = []
+        monkeypatch.setattr(
+            StagedExecutor, "_publish_beta",
+            lambda _self, repo, repo_url, branch, *a, **k: self.betas.append(branch) or "")
+        self.artifacts.update(report=REPORT_NO_PR, delegate=DELEGATE_PASS)
+        self.report_merges = False           # the report stub pushes, merges, deletes
+        self.implement_rebases = False       # implement restarts its branch from main
+
+    def _pr_file(self, branch: str) -> Path:
+        return self.gh / (branch.replace("/", "_") + ".json")
+
+    def old_merged_pr(self) -> None:
+        self._pr_file(BRANCH).write_text(json.dumps(
+            {"state": "MERGED", "mergedAt": OLD_MERGED_AT, "headRefOid": OLD_HEAD}),
+            encoding="utf-8")
+
+    def refuse_branch_pushes(self) -> None:
+        hook = self.origin / "hooks" / "pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nwhile read old new ref; do\n"
+                        "  case $ref in refs/heads/worker/*) echo refused >&2; exit 1;; esac\n"
+                        "done\n", encoding="utf-8")
+        hook.chmod(0o755)
+
+    def on_origin(self) -> bool:
+        return bool(_git(self.clone, "ls-remote", "--heads", "origin", f"refs/heads/{BRANCH}"))
+
+    def _stub_argv(self, stage, **kw):
+        argv = super()._stub_argv(stage, **kw)
+        clone, branch = shlex.quote(str(self.clone)), shlex.quote(kw["branch"])
+        if stage == "implement" and self.implement_rebases:
+            argv[2] = f"git -C {clone} checkout -q -B {branch} origin/main && {argv[2]}"
+        elif stage == "delegate":
+            argv[2] = (f"printf work > {clone}/impl.txt && git -C {clone} add impl.txt "
+                       f"&& git -C {clone} commit -q -m delegate && {argv[2]}")
+        elif stage == "report" and self.report_merges:
+            # What `gh pr merge --squash --delete-branch` leaves behind.
+            pr = shlex.quote(str(self._pr_file(kw["branch"])))
+            shape = shlex.quote('{"state":"MERGED","mergedAt":"%s","headRefOid":"%s"}')
+            argv[2] = (
+                f"set -e; cd {clone}; git push -q origin {branch}; "
+                f"tree=$(git rev-parse {branch}:); "
+                "new=$(git commit-tree $tree -p origin/main -m squash); "
+                "git push -q origin $new:refs/heads/main; "
+                f"git -C {shlex.quote(str(self.origin))} update-ref -d refs/heads/{branch}; "
+                f"printf {shape} $(date -u +%Y-%m-%dT%H:%M:%SZ) $(git rev-parse {branch}) "
+                f"> {pr}; {argv[2]}")
+        return argv
+
+
+@pytest.fixture
+def rerun(tmp_path, monkeypatch) -> _RerunBox:
+    return _RerunBox(tmp_path, monkeypatch)
+
+
+def test_rerun_with_a_failed_push_is_not_closed_by_the_old_pr(rerun):
+    rerun.old_merged_pr()
+    rerun.refuse_branch_pushes()
+    out = rerun.execute()
+    assert not rerun.on_origin()
+    assert out.payload["review_required"] is True, out.summary
+    assert stages.branch_not_on_origin_note() in out.summary
+    assert rerun.betas == []
+
+
+def test_rerun_pushed_without_a_new_pr_is_not_closed_by_the_old_pr(rerun):
+    rerun.old_merged_pr()
+    out = rerun.execute()
+    assert rerun.on_origin()                 # the checkpoint push went through
+    assert out.payload["review_required"] is True, out.summary
+    assert stages.branch_not_on_origin_note() not in out.summary
+    assert rerun.betas == []
+
+
+@pytest.mark.parametrize("push_refused", [True, False])
+def test_delegate_rerun_is_not_closed_by_the_old_pr(rerun, push_refused):
+    """The runner pushes a delegate's branch itself; `gh pr create` fails here."""
+    rerun.old_merged_pr()
+    if push_refused:
+        rerun.refuse_branch_pushes()
+    out = rerun.execute(worker_mode="delegate")
+    assert rerun.stages_run() == ["delegate"]
+    assert rerun.on_origin() is not push_refused
+    assert out.payload["review_required"] is True, out.summary
+    assert (stages.branch_not_on_origin_note() in out.summary) is push_refused
+    assert rerun.betas == []
+
+
+@pytest.mark.parametrize("had_old_pr", [True, False])
+def test_this_runs_own_merge_still_closes(rerun, had_old_pr):
+    """Squash-merged with the remote branch deleted, first run or re-run."""
+    if had_old_pr:
+        rerun.old_merged_pr()
+    rerun.report_merges = True
+    out = rerun.execute()
+    assert out.ok and not rerun.on_origin()
+    assert out.payload["review_required"] is False, out.summary
+    assert rerun.betas == [BRANCH]
+
+
+def test_own_merge_of_a_renamed_branch_still_closes(rerun):
+    """origin/<branch> holds an older lineage, so the run moved to `-r2`."""
+    _git(rerun.seed, "checkout", "-q", "-b", BRANCH)
+    (rerun.seed / "old.txt").write_text("old run\n", encoding="utf-8")
+    _git(rerun.seed, "add", "-A")
+    _git(rerun.seed, "commit", "-q", "-m", "old run")
+    _git(rerun.seed, "push", "-q", "origin", BRANCH)
+    rerun.old_merged_pr()
+    rerun.implement_rebases = True
+    rerun.report_merges = True
+    out = rerun.execute()
+    assert out.payload["branch"] == f"{BRANCH}-r2"
+    assert out.payload["review_required"] is False, out.summary
+    assert rerun.betas == [f"{BRANCH}-r2"]
+
+
+def test_rerun_with_nothing_new_still_closes_on_the_old_pr(rerun):
+    rerun.old_merged_pr()
+    rerun.implement_commits = False
+    out = rerun.execute()
+    assert out.payload["review_required"] is False, out.summary
+    assert rerun.betas == [BRANCH]
+
+
+def test_unreadable_merge_details_keep_the_merged_answer(rerun):
+    rerun.old_merged_pr()
+    (rerun.gh / "no-head").touch()
+    out = rerun.execute()
+    assert out.payload["review_required"] is False, out.summary
+    assert rerun.betas == [BRANCH]

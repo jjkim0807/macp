@@ -3368,6 +3368,99 @@ class GhPrMergedAtTest(unittest.TestCase):
         self.assertIsNone(stages._iso_to_epoch("not-a-date"))
 
 
+class MergedPrPredatesWorkTest(unittest.TestCase):
+    """`merged_pr_predates_work`: is the branch's MERGED PR an earlier run's?
+    Real git with pinned commit dates; only the `gh` answer is a stand-in."""
+
+    MERGED = "2026-08-10T00:00:00Z"
+    OTHER_HEAD = "1" * 40       # a PR head this clone does not have
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        origin = self.tmp / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        self.clone = self.tmp / "clone"
+        subprocess.run(["git", "clone", "-q", str(origin), str(self.clone)],
+                       check=True, capture_output=True)
+        self._git("config", "user.email", "t@t")
+        self._git("config", "user.name", "t")
+        self._commit("2026-08-01T00:00:00+00:00")
+        self._git("push", "-q", "origin", "HEAD:main")
+        self._git("checkout", "-q", "-b", "worker/x")
+
+    def _git(self, *args, **env):
+        return subprocess.run(["git", "-C", str(self.clone), *args], check=True, text=True,
+                              capture_output=True, env={**os.environ, **env}).stdout.strip()
+
+    def _commit(self, when):
+        self._git("commit", "-q", "--allow-empty", "-m", when,
+                  GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+        return self._git("rev-parse", "HEAD")
+
+    def _ask(self, head=OTHER_HEAD, merged=MERGED):
+        with mock.patch.object(stages, "_gh_pr_merge_point", return_value=(merged, head)):
+            return stages.merged_pr_predates_work(self.clone, "worker/x", "o/r")
+
+    def test_offsets_are_compared_as_instants(self):
+        # 08:00+09:00 reads later than 00:00Z but is an hour EARLIER.
+        self._commit("2026-08-10T08:00:00+09:00")
+        self.assertIs(self._ask(), False)
+        # 09:30+09:00 is 00:30Z: half an hour after the merge.
+        self._commit("2026-08-10T09:30:00+09:00")
+        self.assertIs(self._ask(), True)
+        self.assertIs(self._ask(merged="2026-08-10T09:45:00+09:00"), False)
+
+    def test_an_old_commit_on_top_does_not_hide_a_new_one(self):
+        self._commit("2026-08-20T00:00:00+00:00")
+        self._commit("2026-08-05T00:00:00+00:00")
+        self.assertIs(self._ask(), True)
+
+    def test_a_tip_in_the_pr_head_landed_whatever_the_clock_says(self):
+        tip = self._commit("2026-08-20T00:00:00+00:00")
+        self.assertIs(self._ask(head=tip), False)
+        self._commit("2026-08-21T00:00:00+00:00")       # one more, not in the PR
+        self.assertIs(self._ask(head=tip), True)
+
+    def test_no_commits_of_its_own_asks_nothing(self):
+        with mock.patch.object(stages, "_gh_pr_merge_point") as gh:
+            self.assertIs(stages.merged_pr_predates_work(self.clone, "worker/x"), False)
+        gh.assert_not_called()
+
+    def test_unknowns_are_false(self):
+        self._commit("2026-08-20T00:00:00+00:00")
+        self.assertIs(self._ask(merged="not-a-date"), False)
+        for kw in ({"return_value": None}, {"side_effect": RuntimeError("boom")}):
+            with mock.patch.object(stages, "_gh_pr_merge_point", **kw):
+                self.assertIs(stages.merged_pr_predates_work(self.clone, "worker/x"), False)
+        with mock.patch.object(stages, "_gh_pr_merge_point",
+                               return_value=(self.MERGED, self.OTHER_HEAD)):
+            self.assertIs(stages.merged_pr_predates_work(self.clone, "worker/gone"), False)
+
+    def test_merge_point_needs_a_merged_pr_and_both_fields(self):
+        full = '{"mergedAt":"2026-08-10T00:00:00Z","headRefOid":"abc"}'
+        for rc, text, want in ((0, full, (self.MERGED, "abc")), (1, full, None),
+                               (0, '{"mergedAt":null,"headRefOid":"abc"}', None),
+                               (0, '{"mergedAt":"2026-08-10T00:00:00Z"}', None),
+                               (0, "not json", None), (0, "[1]", None)):
+            with self.subTest(rc=rc, text=text), mock.patch.object(
+                    stages.subprocess, "run",
+                    return_value=subprocess.CompletedProcess(["gh"], rc, text, "")) as run:
+                self.assertEqual(stages._gh_pr_merge_point("worker/x", "o/r", cwd="/c"), want)
+                self.assertEqual(run.call_args.kwargs["cwd"], "/c")
+        with mock.patch.object(stages.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertIsNone(stages._gh_pr_merge_point("worker/x"))
+
+    def test_branch_missing_on_origin_is_not_excused_by_an_older_pr(self):
+        self._commit("2026-08-20T00:00:00+00:00")
+        with mock.patch.object(stages, "gh_pr_state", return_value="MERGED"):
+            for merged, missing in ((self.MERGED, True), ("2026-08-21T00:00:00Z", False)):
+                with self.subTest(merged=merged), mock.patch.object(
+                        stages, "_gh_pr_merge_point", return_value=(merged, self.OTHER_HEAD)):
+                    self.assertIs(stages.branch_missing_on_origin(
+                        "worker/x", repo_dir=self.clone, gh_repo="o/r"), missing)
+
+
 if __name__ == "__main__":
     unittest.main()
 
