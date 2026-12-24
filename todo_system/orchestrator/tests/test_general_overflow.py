@@ -16,13 +16,16 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import shutil
+import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from todo_system.orchestrator import agent_mode
+from todo_system.orchestrator import agent_mode, orchestrator
 from todo_system.orchestrator import assignment as A
 from todo_system.orchestrator import message as m
 from todo_system.orchestrator import repos, tasks
@@ -254,6 +257,196 @@ class RepoLocalOnlyTest(_Base):
         root = Path(__file__).resolve().parents[3]
         self.assertTrue((root / "pyproject.toml").is_file(), root)
         self.assertTrue((root / ".macp" / "local_only").is_file())
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "-c", "commit.gpgsign=false", *args],
+        check=True, capture_output=True, text=True).stdout
+
+
+class StaleSharedCloneTest(_Base):
+    """The shared clone's working tree is behind origin/main (per-run worktrees
+    never move it): what counts is the declaration on origin's default branch.
+
+    2026-12-24: the engine's clone sat 416 commits behind, its tree had no
+    `.macp/`, and engine tasks overflowed to macbook. A real clone, the real tick."""
+
+    REMOTE_CAPS = ["general", "heavy"]
+
+    def setUp(self):
+        super().setUp()
+        self.upstream = self.tmp / "upstream"
+        self.upstream.mkdir()
+        _git(self.upstream, "init", "-q", "-b", "main")
+        (self.upstream / "README.md").write_text("r\n", encoding="utf-8")
+
+    def commit(self, **files: str | None) -> None:
+        """One upstream commit; `files` = name under `.macp/` → text (None = delete)."""
+        for name, text in files.items():
+            f = self.upstream / ".macp" / name
+            if text is None:
+                f.unlink()
+            else:
+                f.parent.mkdir(exist_ok=True)
+                f.write_text(text, encoding="utf-8")
+        _git(self.upstream, "add", "-A")
+        _git(self.upstream, "commit", "-q", "--allow-empty", "-m", "c")
+
+    def clone_then(self, **files: str | None) -> None:
+        """Clone now, commit `files` upstream, fetch: the tree stays behind."""
+        self.clone.rmdir()
+        _git(self.tmp, "clone", "-q", str(self.upstream), str(self.clone))
+        self.commit(**files)
+        _git(self.clone, "fetch", "-q", "origin")
+        self.assertNotEqual(_git(self.clone, "rev-parse", "HEAD"),
+                            _git(self.clone, "rev-parse", "origin/main"))
+
+    def missing_tools(self, *tools: str) -> None:
+        self.mb.send(m.Envelope(to=m.ORCHESTRATOR, type=m.HEARTBEAT, frm=REMOTE,
+                                payload={"slots": {"max": 1, "used": 0},
+                                         "missing_tools": list(tools)}))
+        self.orch.collect()
+
+    def ready(self) -> None:
+        self.hq_full()
+        self.seen(REMOTE, 60)
+
+    def assert_waits_for_hq(self, t: Task) -> None:
+        res = _tick(self.orch, [t])
+        self.assertEqual([a.agent_id for a in res["dispatched"]], [])
+        self.assertEqual(self.assign_envs(REMOTE), [])
+        self.assertEqual(self.wait_row([t], t.slug)["wait"], "no_slot")
+
+    def assert_overflows(self, t: Task) -> None:
+        _tick(self.orch, [t])
+        self.assertEqual([e.task_id for e in self.assign_envs(REMOTE)], [t.slug])
+
+    def test_local_only_on_origin_main_waits_for_hq(self):
+        self.commit()
+        self.clone_then(local_only="# engine\n")
+        self.assertFalse((self.clone / ".macp").exists())
+        head = _git(self.clone, "rev-parse", "HEAD")
+        self.ready()
+        t = self.task()
+        self.assert_waits_for_hq(t)
+        self.hq_free()
+        _tick(self.orch, [t])
+        self.assertEqual(self.ledger.load("plain").agent_id, DEFAULT)
+        # Routing only looked: the shared clone is where it was.
+        self.assertEqual(_git(self.clone, "rev-parse", "HEAD"), head)
+        self.assertEqual(_git(self.clone, "status", "--porcelain"), "")
+
+    def test_requires_tools_on_origin_main_skips_the_remote(self):
+        self.commit()
+        self.clone_then(requires_tools="# smoke tests\nzsh\n")
+        self.ready()
+        self.missing_tools("zsh")
+        self.assert_waits_for_hq(self.task())
+        self.missing_tools()                      # zsh installed → it goes
+        self.assert_overflows(self.task())
+
+    def test_requires_tools_on_origin_main_counts_for_a_heavy_task(self):
+        self.commit()
+        self.clone_then(requires_tools="zsh\n")
+        self.seen(REMOTE, 60)
+        self.missing_tools("zsh")
+        _tick(self.orch, [self.task("hv", heavy=True)])
+        self.assertEqual(self.ledger.load("hv").agent_id, DEFAULT)
+
+    def test_heavy_task_of_a_local_only_repo_still_goes_remote(self):
+        self.commit()
+        self.clone_then(local_only="")
+        self.seen(REMOTE, 60)
+        _tick(self.orch, [self.task("hv", heavy=True)])
+        [env] = self.assign_envs(REMOTE)
+        self.assertEqual(env.payload["requires"], ["heavy"])
+
+    def test_files_deleted_on_origin_main_declare_nothing(self):
+        self.commit(local_only="", requires_tools="zsh\n")
+        self.clone_then(local_only=None, requires_tools=None)
+        self.assertTrue((self.clone / ".macp" / "local_only").is_file())
+        self.ready()
+        self.missing_tools("zsh")
+        self.assert_overflows(self.task())
+
+    def test_default_branch_other_than_main(self):
+        _git(self.upstream, "checkout", "-q", "-b", "trunk")
+        self.commit()
+        self.clone.rmdir()
+        _git(self.tmp, "clone", "-q", str(self.upstream), str(self.clone))
+        self.commit(local_only="")
+        _git(self.clone, "fetch", "-q", "origin")
+        self.ready()
+        self.assert_waits_for_hq(self.task())
+
+    def test_no_origin_head_reads_origin_main(self):
+        self.commit()
+        self.clone_then(local_only="")
+        _git(self.clone, "remote", "set-head", "origin", "--delete")
+        self.ready()
+        self.assert_waits_for_hq(self.task())
+
+    def test_repo_without_origin_reads_its_working_tree(self):
+        _git(self.clone, "init", "-q", "-b", "main")
+        (self.clone / ".macp").mkdir()
+        (self.clone / ".macp" / "local_only").write_text("", encoding="utf-8")
+        self.ready()
+        self.assert_waits_for_hq(self.task())
+
+    def _fake_git(self, body: str) -> None:
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        (bindir / "git").write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (bindir / "git").chmod(0o755)
+        p = mock.patch.dict(os.environ, {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_failing_git_falls_back_to_the_working_tree(self):
+        self.commit(local_only="")
+        self.clone_then(local_only=None)          # tree: declared, origin: not
+        self.ready()
+        self._fake_git("exit 128")
+        self.assert_waits_for_hq(self.task())
+
+    def test_hung_git_falls_back_within_one_short_timeout(self):
+        self.commit(local_only="")
+        self.clone_then(local_only=None)
+        self.ready()
+        self._fake_git("exec sleep 60")
+        self.assertLessEqual(orchestrator.ROUTING_GIT_TIMEOUT_S, 5)
+        with mock.patch.object(orchestrator, "ROUTING_GIT_TIMEOUT_S", 0.3):
+            t0 = time.monotonic()
+            res = _tick(self.orch, [self.task("a1"), self.task("a2"), self.task("a3")])
+        self.assertLess(time.monotonic() - t0, 10)
+        self.assertEqual(res["dispatched"], [])
+
+    def test_one_read_per_repo_and_tick_and_no_network(self):
+        self.commit()
+        self.clone_then(requires_tools="zsh\n")
+        self.ready()
+        self.missing_tools("zsh")
+        calls: list[list[str]] = []
+        real = subprocess.run
+
+        def spy(args, *a, **kw):
+            if args[0] == "git" and str(self.clone) in args:
+                calls.append(list(args))
+            return real(args, *a, **kw)
+
+        ts = [self.task(f"t{i}") for i in range(4)]
+        with mock.patch.object(orchestrator.subprocess, "run", spy):
+            _tick(self.orch, ts)
+            self.assertEqual([c[3] for c in calls], ["ls-tree", "cat-file"])
+            # The next tick reads again: a fetch in between must count.
+            self.commit(requires_tools=None)
+            _git(self.clone, "fetch", "-q", "origin")
+            calls.clear()
+            res = _tick(self.orch, ts)
+        self.assertEqual([c[3] for c in calls], ["ls-tree"])
+        self.assertEqual([a.agent_id for a in res["dispatched"]], [REMOTE])
 
 
 class OverflowFallbackTest(_Base):
