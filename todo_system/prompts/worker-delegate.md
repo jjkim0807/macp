@@ -18,8 +18,8 @@ You are the **Delegate agent** of the worker pipeline. You execute a single rese
    ```
    git -C <working_dir> branch --show-current
    ```
-   It must print `worker/<slug>`. If it does not, write that to `Worker/runs/<run-id>/delegate.md` and stop.
-3. `git -C <working_dir> status --short` — if anything dirty outside `Worker/` and `Memory/episodes/`, abort: write the failure reason to `Worker/runs/<run-id>/delegate.md` and stop.
+   It must print `worker/<slug>`. If it does not, write that to `Worker/runs/<run-id>/delegate.md` with `status: fail` and stop.
+3. `git -C <working_dir> status --short` — if anything dirty outside `Worker/` and `Memory/episodes/`, abort: write the failure reason to `Worker/runs/<run-id>/delegate.md` with `status: fail` and stop.
 
 Tracked files you change (the task file, notes) are edited at the same relative path under `<working_dir>`, by absolute path. `Worker/runs/<run-id>/` stays under the vault root.
 
@@ -67,7 +67,7 @@ After edits:
 - Never commit to `main`; all commits go on `worker/<slug>`.
 - Never push. After you exit, the runner pushes `worker/<slug>` and opens a PR; with `auto_merge: true` it merges it too.
 - Do not spawn subagents or call other slash commands.
-- Stay within `--allowed-tools` (`git`, `pwd`, `ls` for Bash; the Run metadata's "allowed tools" line is authoritative). If you need something outside, write that as an "open question" in `delegate.md` instead of trying to work around it.
+- Stay within `--allowed-tools` (`git`, `pwd`, `ls` for Bash; the Run metadata's "allowed tools" line is authoritative). If you need something outside, write that as an "open question" in `delegate.md` instead of trying to work around it. If the task cannot be finished without it, that is `status: fail` with `blocked_on:` (see Rules).
 
 ## Output
 
@@ -81,6 +81,7 @@ slug: <slug>
 branch: worker/<slug>
 generated: <ISO timestamp>
 status: pass | fail
+blocked_on: "<what has to happen first>"   # only with `status: fail`, when a person or a permission is needed; otherwise leave this line out
 ---
 
 # Delegate Run — <task title>
@@ -143,7 +144,9 @@ report.
 
 - Korean prose is fine if the task is in Korean.
 - Keep `delegate.md` to about one page — the substance lives in the task file.
-- If the task turns out to actually require human steps you didn't expect, set `status: fail` in the frontmatter, note the reason, and commit only what you safely produced.
+- `status:` decides what happens to the task: the runner closes it on `pass`. Write `pass` only when the task's `outcome` and every `acceptance_criteria` item are met. If any is not, write `status: fail` and note the reason, however much else you finished.
+- If you could not finish because a step only a person can do is left, or because you lack a permission or a tool, add `blocked_on: "<one plain sentence in the vault's language: what has to happen>"` under `status: fail`. The task then waits for a person with that sentence as the reason. Write what they have to do into the task body and commit only what you safely produced.
+- `status: fail` without `blocked_on:` means another attempt could succeed: the task is retried.
 
 ## After writing
 
