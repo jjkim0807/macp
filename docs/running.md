@@ -366,11 +366,21 @@ The ledger keeps `fallback_agent`, so the task comes back exactly like a heavy o
 below). Some tasks are never overflowed and wait for the dispatching host instead:
 vault tasks (no `repo`), tasks with a `long_job:` (the job's data cache lives on the
 dispatching host), tasks with `local_only: true` in their frontmatter, tasks of a repo
-whose shared clone has a `.macp/local_only` file (the engine repo has one: its full test
+that has a `.macp/local_only` file (the engine repo has one: its full test
 suite overran a slower remote's tool cap, so those runs could not verify and parked),
 decision tasks, and tasks a remote has REJECTed. `.macp/local_only` stops overflow only;
 a `heavy` task of that repo still goes to a heavy remote. The queue view (`cli queue`, dashboard) shows a task about
 to overflow as going to that remote on the next tick, not as `no_slot worker-default`.
+
+<a id="repo-routing-files"></a>
+**Where the repo's files are read.** `.macp/local_only` and `.macp/requires_tools`
+([below](#runner-tools)) are read from origin's default branch as the shared clone last
+fetched it (`origin/HEAD`, else `origin/main`), not from the clone's working tree: tasks
+run in their own worktrees, so that tree can be far behind. Commit the file and merge it;
+it counts from the next fetch, which every run of that repo on the dispatching host does.
+Routing itself never fetches and never moves the clone. When that branch cannot be read
+(not a git clone, no `origin`, git fails or takes over 3 seconds) the working tree's
+files are used.
 
 **Coming back.** At the start of every tick the dispatcher moves a heavy task back to its
 owner when its remote:
@@ -419,10 +429,11 @@ no overlap, or no `touches` on one side, a pair with a remote run in it goes out
 space-separated) its host's `PATH` lacks, as `missing_tools`. The dispatcher keeps the
 last report in `Worker/_state/agent_slots.json`, so installing a tool shows on the next
 heartbeat without a restart. A task needs a tool when its frontmatter lists it in
-`requires_tools:` or its repo's shared clone has it in `.macp/requires_tools` (one per
-line, `#` comments). A remote missing a needed tool is skipped, for heavy tasks and
-overflow alike; the dispatcher logs `remote routing: skipping <agent> — runner lacks
-<tool>` once. A task that declares nothing is routed as before.
+`requires_tools:` or its repo has it in `.macp/requires_tools` (one per line, `#`
+comments; read from [origin's default branch](#repo-routing-files)). A remote missing a
+needed tool is skipped, for heavy tasks and overflow alike; the dispatcher logs `remote
+routing: skipping <agent> — runner lacks <tool>` once. A task that declares nothing is
+routed as before.
 
 **Why a remote run parked.** When a remote runner's RESULT parks for review, the
 dispatcher checks two things the runner's own note cannot show and puts them first in
