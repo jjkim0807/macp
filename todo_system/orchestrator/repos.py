@@ -192,13 +192,8 @@ def read_task_model_tier(md_path: str | Path) -> str | None:
     return task_model_tier_from_fm(_frontmatter(md_path))
 
 
-def task_max_turns_from_fm(fm: dict) -> int | None:
-    """A task's `max_turns:` as a positive int, else None. The legacy worker
-    honoured it as a per-task turn budget (worker.py); the staged pipeline
-    dropped it until 2026-11-17 (dripcoffee-dial-1 hit plan 40 / verify 50
-    with `max_turns: 150` written). Garbage and non-positive values are None so
-    the stage defaults apply."""
-    v = fm.get("max_turns")
+def _positive_int(v) -> int | None:
+    """A frontmatter number, bare or quoted, as a positive int; else None."""
     if isinstance(v, bool):
         return None
     try:
@@ -206,6 +201,23 @@ def task_max_turns_from_fm(fm: dict) -> int | None:
     except (TypeError, ValueError):
         return None
     return n if n > 0 else None
+
+
+def task_max_turns_from_fm(fm: dict) -> int | None:
+    """A task's `max_turns:` as a positive int, else None. The legacy worker
+    honoured it as a per-task turn budget (worker.py); the staged pipeline
+    dropped it until 2026-11-17 (dripcoffee-dial-1 hit plan 40 / verify 50
+    with `max_turns: 150` written). Garbage and non-positive values are None so
+    the stage defaults apply."""
+    return _positive_int(fm.get("max_turns"))
+
+
+def task_stage_timeout_min_from_fm(fm: dict) -> int | None:
+    """A task's `stage_timeout_min:` (minutes, per stage) as a positive int,
+    else None so the tier's default applies (stages.stage_timeout_for). The
+    loader dropped the field until 2026-12-24: a task written with 250 was cut
+    at the heavy tier's 180. task_validate warns through this same reader."""
+    return _positive_int(fm.get("stage_timeout_min"))
 
 
 def task_estimate_p90_from_fm(fm: dict) -> str | None:

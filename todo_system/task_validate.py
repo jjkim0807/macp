@@ -417,6 +417,38 @@ def _check_status_and_dates(fm: dict, contaminated: set[str]) -> list[Issue]:
     return issues
 
 
+def _check_stage_timeout(fm: dict) -> list[Issue]:
+    """`stage_timeout_min` values the engine drops, or that outlast the heartbeat.
+
+    Judged by the loader's own reader, so a value warned about as unusable is
+    exactly one the payload does not carry. The upper bound is the invariant
+    stages.STAGE_TIMEOUTS documents: a stage plus REAP_MARGIN must stay below
+    worker.RUNNER_HEARTBEAT_STALE_S, or a runner still inside that stage reads
+    as dead."""
+    raw = fm.get("stage_timeout_min")
+    if raw is None:
+        return []
+    # Lazy for the same cycle reason as task_deps above.
+    from .orchestrator import repos, stages
+
+    minutes = repos.task_stage_timeout_min_from_fm(fm)
+    if minutes is None:
+        message = (
+            f"not a positive integer: {raw!r}; the engine ignores it and uses the "
+            "model tier's default. Write whole minutes, e.g. `240`."
+        )
+    elif minutes * 60 + stages.REAP_MARGIN >= _worker.RUNNER_HEARTBEAT_STALE_S:
+        longest = (_worker.RUNNER_HEARTBEAT_STALE_S - stages.REAP_MARGIN - 1) // 60
+        message = (
+            f"{minutes} minutes is too long: a runner still working on the stage can "
+            f"be taken for dead and restarted. Use at most {longest}, or `long_job` "
+            "for a command that needs more."
+        )
+    else:
+        return []
+    return [Issue(WARN, "stage_timeout_min", message)]
+
+
 _TEMPLATE_FIELDS = ("outcome", "next_action", "if_then")
 
 
@@ -727,6 +759,7 @@ def validate_frontmatter(fm: dict, body: str = "") -> list[Issue]:
     issues.extend(_check_human_time_block(fm))
     issues.extend(_check_person_steps(fm, body))
     issues.extend(_check_location(fm))
+    issues.extend(_check_stage_timeout(fm))
 
     for numeric in ("max_turns", "priority"):
         value = fm.get(numeric)

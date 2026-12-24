@@ -10,7 +10,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from todo_system.orchestrator import tasks
+from todo_system.orchestrator import stages, tasks
+from todo_system.orchestrator.assignment import Assignment, Ledger
+from todo_system.orchestrator.mailbox import FileMailbox
+from todo_system.orchestrator.orchestrator import Orchestrator
+from todo_system.orchestrator.registry import Registry
 
 _COLS = "slug, title, path, outcome, next_action, tags, worker_mode, status, is_parent"
 
@@ -206,6 +210,38 @@ class LoadDispatchableTest(unittest.TestCase):
         self._insert_md("nostatus", "worker_mode: auto")
         slugs = {t.slug for t in tasks.load_dispatchable(self.db)}
         self.assertIn("nostatus", slugs)
+
+    def _loaded(self, slug: str, frontmatter: str) -> dict:
+        self._insert_md(slug, f"status: open\nworker_mode: auto\n{frontmatter}")
+        return {t.slug: t.payload for t in tasks.load_dispatchable(self.db)}[slug]
+
+    def test_stage_timeout_min_reaches_the_runner_and_the_reaper(self):
+        # End-to-end seam: md -> payload -> stage_timeout_for / _stale_bound_for.
+        # Until 2026-12-24 the loader dropped the field, so a heavy task written
+        # with 250 minutes was still cut at the tier's 10800s. The payload here is
+        # the loader's own; a hand-built one is what hid the gap.
+        payload = self._loaded("long", "model_tier: heavy\nstage_timeout_min: 250")
+        self.assertEqual(stages.stage_timeout_for(payload), 15000)
+
+        orch = Orchestrator(FileMailbox(self.tmp / "agents"), Registry([]),
+                            Ledger(self.tmp / "assignments"),
+                            notify=lambda *a, **k: None)
+        a = Assignment(task_id="long", agent_id="w", corr_id="c", payload=payload)
+        self.assertGreaterEqual(orch._stale_bound_for(a), 15000 + stages.REAP_MARGIN)
+
+    def test_quoted_stage_timeout_min_is_read(self):
+        payload = self._loaded("quoted", 'stage_timeout_min: "250"')
+        self.assertEqual(payload["stage_timeout_min"], 250)
+
+    def test_absent_or_unusable_stage_timeout_min_keeps_the_tier_default(self):
+        self.assertNotIn("stage_timeout_min", self._loaded("none", "model_tier: heavy"))
+        for i, bad in enumerate(("long", "0", "-5", "true", "false", '"-"', "2.5", "[250]")):
+            with self.subTest(value=bad):
+                payload = self._loaded(
+                    f"bad-{i}", f"model_tier: heavy\nstage_timeout_min: {bad}")
+                self.assertNotIn("stage_timeout_min", payload)
+                self.assertEqual(stages.stage_timeout_for(payload),
+                                 stages.STAGE_TIMEOUTS["heavy"])
 
 
 class MarkDoneTest(unittest.TestCase):

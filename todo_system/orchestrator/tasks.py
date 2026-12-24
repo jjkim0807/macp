@@ -241,6 +241,12 @@ def load_dispatchable(db_path: str | Path = DEFAULT_DB,
         max_turns = repos.task_max_turns_from_fm(fm)
         if max_turns:
             payload["max_turns"] = max_turns
+        # Per-stage time limit in minutes, over the tier's default. Read by the
+        # runner and by the stale-reaper, both through stages.stage_timeout_for.
+        # Only when present (byte-identical payload otherwise).
+        stage_timeout_min = repos.task_stage_timeout_min_from_fm(fm)
+        if stage_timeout_min:
+            payload["stage_timeout_min"] = stage_timeout_min
         p90 = repos.task_estimate_p90_from_fm(fm)
         if p90:
             payload["estimate_p90"] = p90

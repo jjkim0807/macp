@@ -76,6 +76,38 @@ def test_non_integer_max_turns_warns():
     assert tv.validate_frontmatter({"max_turns": 200}) == []
 
 
+def test_unusable_stage_timeout_min_warns():
+    for bad in ("many", "2.5", "0", 0, "-5", -5, True, "true", "-"):
+        issues = tv.validate_frontmatter({"stage_timeout_min": bad})
+        assert _levels(issues, "stage_timeout_min") == [tv.WARN], bad
+
+
+def test_stage_timeout_min_warns_from_the_heartbeat_bound():
+    for ok in (250, "250", 254):
+        assert tv.validate_frontmatter({"stage_timeout_min": ok}) == [], ok
+    for over in (255, "255", 600):
+        issues = tv.validate_frontmatter({"stage_timeout_min": over})
+        assert _levels(issues, "stage_timeout_min") == [tv.WARN], over
+        assert "at most 254" in issues[0].message
+
+
+def test_stage_timeout_min_bound_follows_the_constants(monkeypatch):
+    monkeypatch.setattr(W, "RUNNER_HEARTBEAT_STALE_S", W.RUNNER_HEARTBEAT_STALE_S + 60)
+    assert tv.validate_frontmatter({"stage_timeout_min": 255}) == []
+    issues = tv.validate_frontmatter({"stage_timeout_min": 256})
+    assert _levels(issues, "stage_timeout_min") == [tv.WARN]
+
+
+def test_validate_file_reports_stage_timeout_min(tmp_path):
+    """Through the file path `cli validate` takes, not a hand-built dict."""
+    path = tmp_path / "t.md"
+    for value, levels in (("254", []), ('"254"', []), ("255", [tv.WARN]),
+                          ("true", [tv.WARN]), ("soon", [tv.WARN])):
+        path.write_text(f"---\nstatus: open\nstage_timeout_min: {value}\n---\n# t\n",
+                        encoding="utf-8")
+        assert _levels(tv.validate_file(path), "stage_timeout_min") == levels, value
+
+
 def test_absent_fields_are_not_invented():
     """A task with no worker fields at all is a human task, not an error."""
     assert tv.validate_frontmatter({"status": "open", "tags": ["todo"]}) == []
