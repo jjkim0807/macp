@@ -37,12 +37,13 @@ from unittest import mock
 
 from todo_system import cli, notify_format
 from todo_system.orchestrator import message as m
-from todo_system.orchestrator import resume, stages, tasks
+from todo_system.orchestrator import human, resume, stages, tasks
 from todo_system.orchestrator.mailbox import FileMailbox
 from todo_system.orchestrator.orchestrator import Orchestrator, Task, _parse_ts
 from todo_system.orchestrator.registry import Registry
 from todo_system.orchestrator.assignment import (
     AWAITING_HUMAN,
+    DISPATCHED,
     DONE,
     FAILED,
     IN_PROGRESS,
@@ -50,6 +51,7 @@ from todo_system.orchestrator.assignment import (
     RESUMED_SCHEDULED,
     Assignment,
     Ledger,
+    is_resume_pending,
 )
 from todo_system.orchestrator.tests.test_runner_delegate_verdict import (
     BLOCKER,
@@ -826,14 +828,14 @@ class OrchestratorHookTest(VaultFixture):
         self.assertEqual(self.ledger.load("lowturnover").state, FAILED)
 
 
-class ResumedAfterMergeTest(_Lane):
-    """A resumed task is not closed by the PR that merged before the resume.
+class _HalfMergedLane(_Lane):
+    """A task whose first half merged, then a person has it run again.
 
     `_Lane` drives the real path (dispatch, runner, collect) for a vault delegate
     task `t` with `next` waiting for it. The first run does half the work: its PR
-    merges and it stops with a blocker. The resume clears the blocker, so the merged
-    PR used to be all `reconcile_merged` looked at. Only the agent, git and GitHub
-    are faked; `merged_at` is what GitHub says about the branch's latest PR.
+    merges and it stops with a blocker. Running it again clears the blocker, so the
+    merged PR used to be all `reconcile_merged` looked at. Only the agent, git and
+    GitHub are faked; `merged_at` is what GitHub says about the branch's latest PR.
     """
 
     PAYLOAD = {"summary": "t", "branch": "worker/t", "task_path": "",
@@ -902,6 +904,10 @@ class ResumedAfterMergeTest(_Lane):
         """reconcile_merged once: (closed slugs, merge-time lookups it made)."""
         with self._github() as at:
             return [a.task_id for a in self.orch.reconcile_merged()], at.call_count
+
+
+class ResumedAfterMergeTest(_HalfMergedLane):
+    """A resumed task is not closed by the PR that merged before the resume."""
 
     # -- the two reproductions -------------------------------------------------
     def test_a_resume_held_by_usage_stays_open(self):
@@ -1023,6 +1029,153 @@ class ResumedAfterMergeTest(_Lane):
                 self._row(FAILED, resumed_ts=resumed_ts, blocked_on=BLOCKER)
                 self.assertEqual(self._sweep(), ([], 0))
                 self.assertEqual(self.ledger.load("t").state, AWAITING_HUMAN)
+
+
+class RejectedAfterMergeTest(_HalfMergedLane):
+    """`human reply --status reject` on a parked task ("run it again") follows the
+    same rule as `cli resume`: a PR that merged before the answer closes nothing."""
+
+    ANSWERED = "2026-12-24T10:00:00+09:00"
+    NOTHING = {"commits": 0, "pushed": False, "pr_url": None, "note": "no commits"}
+
+    def _reject(self, agent: str = "w"):
+        """What `human reply --agent <agent> --task t --status reject` sends."""
+        return human.reply(self.mb, agent, "t", "reject", "Re-run with the new spec",
+                           self.ledger.load("t").corr_id)
+
+    def _reject_and_dispatch(self):
+        """The answered task runs again. GitHub cannot be read until it does, so what
+        happens next depends on the new row alone, not on the wait before it."""
+        self._park_with_merged_pr()
+        self._reject()
+        with mock.patch.object(self, "merged", None):
+            self._tick()
+            self._age_row(1)                # past the first cooldown
+            self.assertEqual(len(self._tick()["dispatched"]), 1)
+
+    def _answered_row(self, *, state: str = AWAITING_HUMAN, ts=ANSWERED, **kwargs):
+        """`t` with a merged PR in `state`, then a REJECT stamped `ts` collected."""
+        self._row(state, **kwargs)
+        self.mb.send(m.Envelope(to=m.ORCHESTRATOR, type=m.REJECT, frm="w",
+                                task_id="t", corr_id="c", ts=ts))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.orch.collect()
+        row = self.ledger.load("t")
+        self.assertEqual((row.state, row.history[-1]["type"]), (REJECTED, m.REJECT))
+
+    # -- the two reproductions -------------------------------------------------
+    def test_a_rejected_task_not_dispatched_yet_stays_open(self):
+        for agent in ("w", "alice"):        # the docs' command names the worker
+            with self.subTest(agent=agent):
+                self.setUp()
+                self._park_with_merged_pr()
+                self._reject(agent)
+                out = self._tick()
+                self.assertEqual(([a.task_id for a in out["updated"]], out["dispatched"]),
+                                 (["t"], []))
+                self._assert_still_open()
+                row = self.ledger.load("t")
+                # shown as before: a rejected row, not one waiting for a resume
+                self.assertEqual((row.state, row.display_state, row.blocked_on),
+                                 (REJECTED, REJECTED, ""))
+                self.assertFalse(is_resume_pending(row))
+                self._age_row(1)
+                self.assertEqual(len(self._tick()["dispatched"]), 1)
+
+    def test_a_rerun_that_fails_without_new_commits_stays_open(self):
+        self._reject_and_dispatch()
+        for _ in range(self.orch.max_attempts):
+            with mock.patch.object(self, "_publish", return_value=self.NOTHING):
+                self.assertEqual(self._run(delegate_md("fail")).type, "FAIL")
+            self._tick()
+            self._assert_still_open()
+        self.assertEqual(self.ledger.load("t").state, FAILED)
+        self._age_row(7)
+        self.assertEqual(len(self._tick()["dispatched"]), 1)    # and once more after it
+        for _ in range(self.orch.max_attempts):
+            self._run(delegate_md("fail"))
+            self._tick()
+            self._assert_still_open()
+
+    # -- what still closes it --------------------------------------------------
+    def test_a_pr_merged_after_the_answer_closes_it(self):
+        self._reject_and_dispatch()
+        self.merged_at = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)
+                          ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for _ in range(self.orch.max_attempts):
+            self._run(delegate_md("fail"))
+            out = self._tick()
+        self.assertEqual([a.task_id for a in out["reconciled"]], ["t"])
+        self.assertEqual(tasks.task_status("t"), "done")
+        self.assertEqual(self._unblocked(), [("next", "auto")])
+
+    def test_a_rerun_with_nothing_left_to_do_closes_it_once(self):
+        self._reject_and_dispatch()
+        with mock.patch.object(self, "_publish", return_value=self.NOTHING):
+            end = self._run(delegate_md("pass"))
+        self.assertEqual(end.type, "RESULT", end.payload)
+        self._tick()
+        self.assertEqual((self.ledger.load("t").state, tasks.task_status("t")),
+                         (DONE, "done"))
+        for hours in (7, 48):
+            self._age_row(hours)
+            self.assertEqual(self._tick()["dispatched"], [])
+
+    def test_the_time_of_the_answer_counts_not_the_tick_that_read_it(self):
+        for merged_at, closes in (("2026-12-24T00:59:59Z", False),
+                                  ("2026-12-24T01:00:00Z", False),
+                                  ("2026-12-24T01:00:01Z", True)):
+            with self.subTest(merged_at=merged_at):
+                self.setUp()
+                self._answered_row()
+                self.merged_at = merged_at
+                self.assertEqual(self._sweep()[0], ["t"] if closes else [])
+                self.assertEqual(tasks.task_status("t"), "done" if closes else "open")
+
+    def test_an_unknown_time_waits_for_the_next_tick(self):
+        self._answered_row()
+        for unknown in (None, "not a time"):
+            self.merged_at = unknown
+            self.assertEqual(self._sweep()[0], [])
+        self.merged_at = "2026-12-24T02:00:00Z"
+        self.assertEqual(self._sweep()[0], ["t"])
+        for ts in ("not a time", None):
+            with self.subTest(ts=ts):
+                self.setUp()
+                self._answered_row(ts="not a time")
+                row = self.ledger.load("t")
+                row.history[-1]["answered_ts"] = ts
+                self.ledger.save(row)
+                self.merged_at = "2026-12-24T02:00:00Z"
+                self.assertEqual(self._sweep()[0], [])
+                self.assertEqual(tasks.task_status("t"), "open")
+
+    def test_the_later_of_a_resume_and_an_answer_counts(self):
+        self._answered_row(resumed_ts="2026-12-23T10:00:00+09:00")
+        self.merged_at = "2026-12-23T12:00:00Z"         # after the resume only
+        self.assertEqual(self._sweep()[0], [])
+        row = self.ledger.load("t")
+        row.history.append({"ts": "2026-12-25T10:00:00+09:00", "type": RESUMED_SCHEDULED})
+        self.ledger.save(row)
+        self.merged_at = "2026-12-24T12:00:00Z"         # after the answer only
+        self.assertEqual(self._sweep()[0], [])
+
+    def test_a_task_a_person_closed_ends_even_after_an_answer(self):
+        self._answered_row()
+        self._edit("t", status="done")
+        self.assertEqual(self._sweep()[0], ["t"])
+        self.assertEqual(self.ledger.load("t").state, DONE)
+
+    # -- a reject from a running agent -----------------------------------------
+    def test_an_agents_own_reject_closes_on_its_merged_pr_as_before(self):
+        for state in (DISPATCHED, IN_PROGRESS):
+            with self.subTest(state):
+                self.setUp()
+                self._answered_row(state=state)
+                row = self.ledger.load("t")
+                self.assertEqual(set(row.history[-1]), {"ts", "type", "from"})
+                self.assertEqual(self._sweep(), (["t"], 0))
+                self.assertEqual(tasks.task_status("t"), "done")
 
 
 class CliResumeTest(VaultFixture):

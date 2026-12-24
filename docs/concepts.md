@@ -233,7 +233,9 @@ uv run --project ~/macp python -m todo_system.orchestrator.human reply \
     --agent worker-default --task <slug> --status reject --note "Re-run with the new spec"
 ```
 
-Statuses: `done`, `progress`, `needs-input`, `accept`, `reject`. To change a parked
+Statuses: `done`, `progress`, `needs-input`, `accept`, `reject`. After a `reject` on a
+parked task, only a PR merged later than your answer closes the task; one that had
+already merged does not. To change a parked
 task's instructions, edit its markdown, commit, and run
 `cli resume <slug> --after-commit <sha>`. The task is dispatched again once the vault
 contains that commit. If a vault sync rebase rewrites that commit's sha, the
