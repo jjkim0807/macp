@@ -543,6 +543,9 @@ USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens",
               "cache_read_input_tokens", "num_turns", "duration_ms", "model",
               "session_id", "total_cost_usd")
 USAGE_TOKEN_KEYS = USAGE_KEYS[:4]
+# Beside `"unavailable": "timeout"` only: the USAGE_KEYS up to the kill. Nested,
+# so a reader of the top level still sees a record without token counts.
+USAGE_LOWER_BOUND = "lower_bound"
 SESSION_ID_FLAG = "--session-id"
 
 
@@ -3172,10 +3175,32 @@ def transcript_usage(lines, *, model_hint: str | None = None) -> dict | None:
     return out
 
 
+def _usage_until_kill(argv, sid: str, *, env: dict | None,
+                      duration_ms: int | None) -> dict | None:
+    """The USAGE_KEYS of a stage killed at its time limit, summed over what its
+    transcript holds — a lower bound. None when there is no such transcript, it
+    has no API message, its last line was cut short, or reading it raised."""
+    try:
+        path = transcript_path(sid, env)
+        if path is None:
+            return None
+        with path.open(encoding="utf-8", errors="replace") as f:
+            lines = [ln for ln in f if ln.strip()]
+        got = transcript_usage(lines, model_hint=_argv_value(argv, "--model"))
+        if got is None:
+            return None
+        json.loads(lines[-1])       # raises when the kill cut the last line short
+        got.update(duration_ms=duration_ms, session_id=sid)
+        return {k: got.get(k) for k in USAGE_KEYS}
+    except Exception:       # noqa: BLE001 - the bare timeout record stands
+        return None
+
+
 def stage_usage(argv, *, env: dict | None = None, returncode: int | None = None,
                 duration_ms: int | None = None, timed_out: bool = False) -> dict | None:
     """One stage invocation's stages.json record: the USAGE_KEYS, or
-    {"unavailable": "<why>"}. None — record nothing — when `argv` carries no
+    {"unavailable": "<why>"} — for a timeout with USAGE_LOWER_BOUND beside it when
+    the transcript could be read. None — record nothing — when `argv` carries no
     session id (a stub argv). `duration_ms` is the runner's
     own wall clock for the subprocess."""
     sid = argv_session_id(argv)
@@ -3183,8 +3208,14 @@ def stage_usage(argv, *, env: dict | None = None, returncode: int | None = None,
         return None
     if timed_out:
         # Killed mid-stage: the transcript stops wherever the kill landed, and a
-        # sum over it would be an undercount dressed up as the stage's figure.
-        return {"unavailable": "timeout"}
+        # sum over it would be an undercount dressed up as the stage's figure. So
+        # the record stays unavailable and the sum is kept apart, named for what
+        # it is.
+        rec: dict = {"unavailable": "timeout"}
+        low = _usage_until_kill(argv, sid, env=env, duration_ms=duration_ms)
+        if low is not None:
+            rec[USAGE_LOWER_BOUND] = low
+        return rec
     failed = returncode not in (0, None)
     path = transcript_path(sid, env)
     if path is None:

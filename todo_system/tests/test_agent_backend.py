@@ -159,6 +159,11 @@ def test_report_usage_timeout_path(monkeypatch, tmp_path):
     out = ab.ClaudeAgentBackend().report_usage("implement", tmp_path, ["a"], timed_out=True)
     assert out is None
     assert calls[0]["timed_out"] is True
+    # what the runner's timeout arm passes: the stage env and the elapsed time
+    ab.ClaudeAgentBackend().report_usage("implement", tmp_path, ["a"], env={"E": "1"},
+                                         duration_ms=42, timed_out=True)
+    assert calls[1] == {"env": {"E": "1"}, "returncode": None, "duration_ms": 42,
+                        "timed_out": True}
 
 
 def test_report_usage_returns_none_for_stub_argv_without_session_id(tmp_path):
