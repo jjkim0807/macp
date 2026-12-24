@@ -1582,6 +1582,9 @@ class StagedExecutor(ClaudeCodeExecutor):
         # timeout/park. Declared before the `try` so the `finally` never sees it
         # unbound on an exception that escapes mid-pipeline.
         run_ok = False
+        # Set when a stage's FAIL names an external blocker, so the row parks with
+        # `blocked_on`. The `finally` may still merge such a vault delegate run.
+        run_blocked = False
         # Set when the orchestrator CANCELs this run (it rerouted the task to
         # another agent): the loop stops at the next stage boundary and NOTHING is
         # pushed — no checkpoint, no report stage (no PR), no delegate publish.
@@ -2030,18 +2033,18 @@ class StagedExecutor(ClaudeCodeExecutor):
                     # first-match-only read can't be flipped by it.
                     self._app_screen_check(repo, payload, run_dir, progress,
                                            branch=branch)
-                if stage in ("verify", "quick", "discover"):
-                    # all declare overall_status in frontmatter; the quick stage
-                    # self-verifies + self-merges, so honor its verdict too, and
-                    # a discover run that could not clone/run is a FAIL, not done.
+                if stage in ("verify", "quick", "discover", "delegate"):
+                    # all declare a verdict in frontmatter; the quick stage
+                    # self-verifies + self-merges, so honor its verdict too,
+                    # a discover run that could not clone/run is a FAIL, not done,
+                    # and so is a delegate run that says it did not finish.
                     text = artifact.read_text(encoding="utf-8")
-                    verdict = stages.parse_verify_verdict(text)
+                    verdict, blocker = stages.parse_stage_verdict(stage, text)
                     progress(f"{stage} verdict: {verdict}")
                     if verdict == "FAIL":
                         # A FAIL that names an external blocker is not a defect to
                         # fix-forward — retrying just re-buys the pipeline against
                         # the same unmet precondition. Surface it instead.
-                        blocker = stages.parse_blocked_on(text)
                         if blocker:
                             # A ```decision block beside the blocker says what the
                             # person is asked. Decision 2026-11-20: only an
@@ -2062,6 +2065,7 @@ class StagedExecutor(ClaudeCodeExecutor):
                                      "verify": "FAIL", "stages": completed,
                                      "decided": decided})
                             progress(f"blocked on {blocker}")
+                            run_blocked = True
                             park = {"branch": branch, "run_dir": str(run_dir),
                                     "verify": "FAIL", "stages": completed,
                                     "blocked_on": blocker}
@@ -2283,9 +2287,19 @@ class StagedExecutor(ClaudeCodeExecutor):
                     # opened a 'Not auto-merged' PR and left `review` False, so an
                     # auto_merge:true delegate closed `done` without a merge and
                     # auto-unblocked its downstream (the 2026-10-12 incident).
-                    want_merge = self._payload_auto_merge(payload)
+                    #
+                    # Only a run that finished, or one that parks on a named
+                    # blocker, is merged. Any other failed run (`status: fail`, a
+                    # timeout, no delegate.md) leaves its PR open: once merged,
+                    # reconcile_merged would close the FAILED row `done`. A row
+                    # with `blocked_on` it keeps parked, and the merge puts what
+                    # the run wrote for the person on main.
+                    may_merge = run_ok or run_blocked
+                    want_merge = may_merge and self._payload_auto_merge(payload)
                     body = (f"Delegate run for `{msg.task_id}`.\n\n"
-                            "Opened by the worker so the run's commits are not "
+                            + ("" if may_merge else
+                               f"{i18n.t('runner.failed_pr_lead')} ")
+                            + "Opened by the worker so the run's commits are not "
                             "stranded on a local branch. ") + (
                         "Auto-merge was attempted (task `auto_merge: true`); if it "
                         "did not land (conflict/perm), the task parks for a human."
@@ -2338,7 +2352,9 @@ class StagedExecutor(ClaudeCodeExecutor):
                                 progress(f"rebuild: {rb['note']}")
                             merged = bool(rb.get("merged"))
                             park_reason = rb.get("note") or park_reason
-                        if not merged:
+                        # A blocked run parks already, and its blocker is the reason
+                        # the person needs; the refused merge is in the log above.
+                        if not merged and run_ok:
                             # Not confirmed merged (md-only conflict, perm, no gh).
                             # Park — closing `done` on a still-open PR is the very
                             # bug this fixes. Same out-of-band sink channel; this

@@ -994,6 +994,22 @@ def parse_blocked_on(verify_md_text: str) -> str | None:
     return v or None
 
 
+def parse_stage_verdict(stage: str, text: str) -> tuple[str | None, str | None]:
+    """(verdict, blocked_on) a stage's artifact declares for its own run.
+
+    delegate.md says `status: pass | fail`, not `overall_status:`, and is read
+    from its leading frontmatter only: a delegate writes about other tasks, so its
+    body often quotes their `status:` and `blocked_on:` lines. No frontmatter or no
+    value is (None, None), which the runner treats like a pass."""
+    if stage != "delegate":
+        return parse_verify_verdict(text), parse_blocked_on(text)
+    text = text or ""
+    end = text.find("\n---", 3) if text.startswith("---") else -1
+    head = text[:end] if end != -1 else ""
+    m = re.search(r"^status:[ \t]*[\"']?(pass|fail)(?:ed)?\b", head, re.I | re.M)
+    return (m.group(1).upper() if m else None), parse_blocked_on(head)
+
+
 # --- decision requests (a choice a stage leaves for the engine to route) -------------
 #
 # A stage that meets a choice the plan did not settle writes ONE fenced block
