@@ -13,7 +13,9 @@ orchestrators running at once (cloud-ready seam).
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import json
+import os
 import re
 import subprocess
 import sys
@@ -464,24 +466,111 @@ def is_heavy(payload: dict | None, repo_dir: Path | None) -> bool:
 # A repo whose tasks must never overflow to a remote declares it with this
 # file at its root (its content is comments only; presence is the signal).
 REPO_LOCAL_ONLY_FILE = ".macp/local_only"
+# A repo declares the host tools its build/tests need, one per line (`#`
+# comments allowed), so every task on it inherits them without frontmatter.
+REPO_REQUIRES_TOOLS_FILE = ".macp/requires_tools"
+_REPO_ROUTING_FILES = (REPO_LOCAL_ONLY_FILE, REPO_REQUIRES_TOOLS_FILE)
+
+# Bound on each local git read below. A hung one ends the attempt, so a repo
+# costs routing at most this long before its working tree is read instead.
+ROUTING_GIT_TIMEOUT_S = 3
 
 
-def repo_local_only(repo_dir: Path | None) -> bool:
-    """Does the repo's shared clone (`repo_dir`) declare `.macp/local_only`?
+def _routing_files_at_origin(clone: Path) -> dict[str, str] | None:
+    """{path: text} of the routing files on origin's default branch, as last
+    fetched — or None when that branch is unknown (not a git clone, no origin).
+
+    Reads refs and objects only: no fetch, and nothing in the clone moves. May
+    raise (git missing, timeout, unreadable object); the caller falls back."""
+    # Without its own `.git`, git would answer for a repository further up.
+    if not (clone / ".git").exists():
+        return None
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", "-C", str(clone), *args], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=ROUTING_GIT_TIMEOUT_S,
+            # a partial clone must not download a missing object from here
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"})
+
+    # origin/HEAD, else main — the rule of stages.default_branch.
+    for ref in ("refs/remotes/origin/HEAD", "refs/remotes/origin/main"):
+        tree = git("ls-tree", ref, "--", *_REPO_ROUTING_FILES)
+        if tree.returncode == 0:
+            break
+    else:
+        return None
+    found: dict[str, str] = {}
+    for line in tree.stdout.splitlines():        # <mode> <type> <sha>\t<path>
+        meta, _, path = line.partition("\t")
+        _mode, kind, sha = meta.split()
+        if kind != "blob":
+            continue
+        found[path] = ""                         # local_only: presence is all
+        if path == REPO_REQUIRES_TOOLS_FILE:
+            blob = git("cat-file", "blob", sha)
+            blob.check_returncode()
+            found[path] = blob.stdout
+    return found
+
+
+def _routing_files_in_tree(clone: Path) -> dict[str, str]:
+    """The same files as they are in the clone's working tree. Never raises."""
+    found: dict[str, str] = {}
+    for path in _REPO_ROUTING_FILES:
+        try:
+            f = clone / path
+            if f.is_file():
+                found[path] = ""
+                found[path] = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            pass
+    return found
+
+
+def repo_routing_files(repo_dir: Path | None,
+                       cache: dict[str, dict[str, str]] | None = None) -> dict[str, str]:
+    """{path: text} of the `.macp/` files that steer routing, for the repo whose
+    shared clone is `repo_dir` (None: a vault task → {}).
+
+    Read from origin's default branch, not from the clone's working tree: tasks
+    run in worktrees of their own, so nothing keeps that tree current. The
+    engine's sat 416 commits behind (2026-12-24), before `.macp/local_only`
+    existed, and its tasks went to remotes that cannot run its suite. The
+    working tree answers only when origin's branch cannot be read. `cache` holds
+    the answer per clone for one routing pass. Never raises."""
+    if repo_dir is None:
+        return {}
+    key = str(repo_dir)
+    if cache is not None and key in cache:
+        return cache[key]
+    clone = Path(repo_dir)
+    try:
+        found = _routing_files_at_origin(clone)
+    except Exception:  # noqa: BLE001 - git failed or hung: the tree, as before
+        found = None
+    if found is None:
+        found = _routing_files_in_tree(clone)
+    if cache is not None:
+        cache[key] = found
+    return found
+
+
+def repo_local_only(repo_dir: Path | None,
+                    cache: dict[str, dict[str, str]] | None = None) -> bool:
+    """Does the repo (shared clone `repo_dir`) declare `.macp/local_only`?
+    (repo_routing_files says where that is read, and what `cache` is.)
 
     The engine repo does: its full test suite runs 11~20 minutes on the
     dispatching host but overran a slower remote's 25-minute tool cap, so the
     run could not verify and parked for a person (#288 on macbook, 2026-12-13).
-    None (a vault task, a clone not on disk) or any error → False, which keeps
-    today's routing."""
-    try:
-        return repo_dir is not None and (Path(repo_dir) / REPO_LOCAL_ONLY_FILE).is_file()
-    except Exception:  # noqa: BLE001 - an unreadable clone declares nothing
-        return False
+    None (a vault task) or a clone not on disk → False."""
+    return REPO_LOCAL_ONLY_FILE in repo_routing_files(repo_dir, cache)
 
 
 def overflow_eligible(payload: dict | None, existing: Assignment | None = None,
-                      repo_dir: Path | None = None) -> bool:
+                      repo_dir: Path | None = None,
+                      cache: dict[str, dict[str, str]] | None = None) -> bool:
     """May this (non-heavy) task go to an idle `general` remote when its
     catch-all owner on the dispatching host is full? (Orchestrator._overflow_pick)
 
@@ -490,8 +579,8 @@ def overflow_eligible(payload: dict | None, existing: Assignment | None = None,
     - a `long_job` task: the job's real data cache lives on the dispatching host
       only (2026-12-08 an ai-stock long_job on desktop-wsl skipped its 12
       real-cache tests and failed);
-    - `local_only: true` in the frontmatter, or a repo whose shared clone
-      (`repo_dir`) declares `.macp/local_only` (repo_local_only);
+    - `local_only: true` in the frontmatter, or a repo (shared clone
+      `repo_dir`) that declares `.macp/local_only` (repo_local_only);
     - a task a person must decide (`decision` tag / `needs_decision: true`);
     - a task a remote REJECTed (its latest reroute, or any reroute in its
       history, was `rejected`).
@@ -501,7 +590,7 @@ def overflow_eligible(payload: dict | None, existing: Assignment | None = None,
         p = payload or {}
         if not p.get("repo") or p.get("long_job"):
             return False
-        if _payload_bool(p.get("local_only")) is True or repo_local_only(repo_dir):
+        if _payload_bool(p.get("local_only")) is True or repo_local_only(repo_dir, cache):
             return False
         from .. import task_deps
         raw_tags = p.get("tags") or []
@@ -569,11 +658,6 @@ def needs_device(payload: dict | None, repo_dir: Path | None,
         return True
 
 
-# A repo declares the host tools its build/tests need, one per line (`#`
-# comments allowed), so every task on it inherits them without frontmatter.
-REPO_REQUIRES_TOOLS_FILE = ".macp/requires_tools"
-
-
 def _tool_names(raw) -> set[str]:
     """`requires_tools` as written — a list, or a comma/space-separated string."""
     if isinstance(raw, str):
@@ -583,26 +667,39 @@ def _tool_names(raw) -> set[str]:
     return {str(t).strip() for t in raw if str(t).strip()}
 
 
-def required_tools(payload: dict | None, repo_dir: Path | None) -> set[str]:
+def required_tools(payload: dict | None, repo_dir: Path | None,
+                   cache: dict[str, dict[str, str]] | None = None) -> set[str]:
     """Host tools this task's run needs: the task's `requires_tools` plus the
-    repo's `.macp/requires_tools` at its shared clone (`repo_dir`; None for a
-    vault task or a clone not on disk). Compared with a runner's reported
+    repo's `.macp/requires_tools` (repo_routing_files; `repo_dir` is its shared
+    clone, None for a vault task). Compared with a runner's reported
     `missing_tools` in _pick_remote. Never raises; an unreadable declaration
     adds nothing, which keeps today's routing."""
     try:
         need = _tool_names((payload or {}).get("requires_tools"))
-        if repo_dir is not None:
-            f = Path(repo_dir) / REPO_REQUIRES_TOOLS_FILE
-            if f.is_file():
-                lines = (ln.split("#", 1)[0] for ln in
-                         f.read_text(encoding="utf-8", errors="replace").splitlines())
-                need |= _tool_names(" ".join(lines))
-        return need
+        text = repo_routing_files(repo_dir, cache).get(REPO_REQUIRES_TOOLS_FILE, "")
+        return need | _tool_names(" ".join(ln.split("#", 1)[0] for ln in text.splitlines()))
     except Exception:  # noqa: BLE001 - an unreadable declaration requires nothing
         return set()
 
 
+def _reads_routing_files_once(method):
+    """Orchestrator method decorator: one pass over many tasks reads each repo's
+    routing files once (repo_routing_files `cache`). Dropped when the pass ends,
+    so the next tick sees what was fetched in between."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        self._routing_files = {}
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self._routing_files = None
+    return wrapper
+
+
 class Orchestrator:
+    # repo_routing_files cache of the pass under way; None outside one.
+    _routing_files: dict[str, dict[str, str]] | None = None
+
     def __init__(self, mailbox: Mailbox, registry: Registry, ledger: Ledger,
                  notify: human.Notifier = human.default_notifier, max_attempts: int = 2,
                  fail_cooldown_s: float = 6 * 3600, stale_timeout_s: float = 3600,
@@ -982,7 +1079,8 @@ class Orchestrator:
         `.macp/local_only` (the engine repo) never overflows; heavy routing in
         _route_decision does not read that file, so its heavy tasks go as before."""
         if "*" not in (base.projects or []) or not overflow_eligible(
-                payload, existing, repo_dir=self._heavy_repo_dir(payload)):
+                payload, existing, repo_dir=self._heavy_repo_dir(payload),
+                cache=self._routing_files):
             return None
         if self._slot_gate(base, payload, busy).free > 0:
             return None
@@ -1038,8 +1136,9 @@ class Orchestrator:
         remotes = self.reg.remotes_with(capability)
         if not remotes:
             return None
-        needed = required_tools(payload, self._heavy_repo_dir(payload)) \
-            if payload is not None else set()
+        needed = (required_tools(payload, self._heavy_repo_dir(payload),
+                                 self._routing_files)
+                  if payload is not None else set())
         liveness = self.agent_liveness(stale_after_s=REMOTE_ONLINE_S, now=now)
         modes = self.agent_modes()
         rr = (getattr(existing, "rerouted_from", None) or {}) if existing else {}
@@ -1522,6 +1621,7 @@ class Orchestrator:
         return (f"global gradle-build cap {self.max_parallel_gradle_builds} reached "
                 f"({cg.gradle_runs} live{', beta sweep included' if cg.sweep else ''})")
 
+    @_reads_routing_files_once
     def _dispatch_serial_per_checkout(self, runnable: list[Task]) -> list[Assignment]:
         """Dispatch, but never put two tasks in one checkout at the same time.
 
@@ -1610,6 +1710,7 @@ class Orchestrator:
         return i18n.t("wait.no_slot", agent=agent_id, used=sg.used, cap=sg.cap)
 
     # -- Queue view (read-only) -------------------------------------------
+    @_reads_routing_files_once
     def queue_snapshot(self, tasks: list[Task], *, now: float | None = None,
                        paused: bool = False, usage_hold: str | None = None,
                        budget_exceeded: bool = False) -> list[dict]:
@@ -4226,8 +4327,6 @@ def _pull_main(root: Path, _run=None, *, attempts: int = 3, _sleep=None) -> None
         aborting it anyway is how log line 74483 read "There is no merge to
         abort".
     """
-    import os
-
     run = _run or subprocess.run
     sleep = _sleep or time.sleep
     # The refusal text is parsed (_merge_refused_dirty), so pin git to its
