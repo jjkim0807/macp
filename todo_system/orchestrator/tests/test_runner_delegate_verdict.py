@@ -304,5 +304,32 @@ class UnchangedSuccess(_Lane):
                 self.assertEqual(tasks.task_status("t"), "done")
 
 
+class ReadingDelegateMd(unittest.TestCase):
+    def test_how_the_status_line_may_be_written(self):
+        for value, want in (("fail", "FAIL"), ('"fail"', "FAIL"), ("FAILED", "FAIL"),
+                            ("fail  # why", "FAIL"), ("pass", "PASS"), ("", None),
+                            ("failure-prone", None)):
+            with self.subTest(value=value):
+                self.assertEqual(stages.parse_stage_verdict("delegate", delegate_md(value))[0], want)
+
+    def test_only_the_leading_frontmatter_counts(self):
+        for text in ("status: fail\nblocked_on: x\n", "# t\n\n---\nstatus: fail\n---\n",
+                     "---\nstatus: fail\n(never closed)", ""):
+            with self.subTest(text=text):
+                self.assertEqual(stages.parse_stage_verdict("delegate", text), (None, None))
+
+    def test_other_stages_read_overall_status_as_before(self):
+        text = "---\nstatus: fail\noverall_status: pass\n---\n"
+        self.assertEqual(stages.parse_stage_verdict("verify", text), ("PASS", None))
+
+    def test_the_prompt_teaches_the_fields_the_engine_reads(self):
+        text = (stages.COMMANDS_DIR / "worker-delegate.md").read_text(encoding="utf-8")
+        template = text.split("```markdown\n", 1)[1].split("```", 1)[0]
+        filled = template.replace("pass | fail", "fail")
+        verdict, blocker = stages.parse_stage_verdict("delegate", filled)
+        self.assertEqual(verdict, "FAIL")
+        self.assertIn("<what has to happen first>", blocker)
+
+
 if __name__ == "__main__":
     unittest.main()

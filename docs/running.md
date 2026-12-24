@@ -470,6 +470,19 @@ it is and the refusal is logged. The runner never force-pushes. A run with no co
 pushes nothing. A cancelled or superseded run pushes nothing, the same as a vault
 delegate run.
 
+A delegate run reports its result as `status: pass | fail` in the frontmatter of
+`delegate.md` (no value counts as `pass`):
+
+| delegate.md | the task | the PR of a vault run (`auto_merge: true`) |
+| --- | --- | --- |
+| `status: pass` | closed as done | merged |
+| `status: fail` with `blocked_on:` | waits for a person (`awaiting_human`) with that reason, and stays open after its PR merges | merged, so the instructions the run wrote reach the default branch |
+| `status: fail` | retried up to the usual limits | opened, not merged |
+
+Tasks that `depends_on` it stay blocked in both fail cases. A `decision` block beside
+`blocked_on:` follows the same rules as in verify.md. A vault run that times out or
+writes no `delegate.md` also leaves its PR unmerged.
+
 #### Game mode (pause a heavy remote)
 
 A heavy remote is often someone's own desktop. When its owner wants the machine back (say,
