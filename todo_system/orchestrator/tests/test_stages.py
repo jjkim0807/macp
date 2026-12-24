@@ -4203,6 +4203,24 @@ class StageSubprocessGroupKillTest(unittest.TestCase):
                 f"printf %s \"$!\" > '{self.marker}'; "
                 f"printf 'stage started\\n'; sleep {seconds}"]
 
+    @contextlib.contextmanager
+    def _timeout_starts_after(self, ready: Path):
+        """Hold `Popen` until the child has written `ready`, so that a short
+        `timeout=` never races the child's startup on a loaded host. Still a real
+        process; `subprocess.run` goes through the same `Popen`."""
+        def written() -> bool:
+            return ready.exists() and ready.stat().st_size > 0
+
+        class ReadyPopen(subprocess.Popen):
+            def __init__(proc, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                if not _wait(written, timeout=30.0):
+                    proc.kill()
+                    self.fail(f"the child never wrote {ready.name}")
+
+        with mock.patch.object(subprocess, "Popen", ReadyPopen):
+            yield
+
     def _grandchild_pid(self) -> int:
         def written() -> bool:
             try:
@@ -4223,7 +4241,8 @@ class StageSubprocessGroupKillTest(unittest.TestCase):
     def test_control_plain_subprocess_run_leaves_the_grandchild_alive(self):
         """RED control. This is what the runner did until this leaf, and the test
         below is vacuous unless this one holds."""
-        with self.assertRaises(subprocess.TimeoutExpired):
+        with self._timeout_starts_after(self.marker), \
+                self.assertRaises(subprocess.TimeoutExpired):
             subprocess.run(self._argv(), capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=0.5)
         pid = self._grandchild_pid()
@@ -4235,7 +4254,8 @@ class StageSubprocessGroupKillTest(unittest.TestCase):
                          "nothing")
 
     def test_grandchild_does_not_survive_the_timeout(self):
-        with self.assertRaises(subprocess.TimeoutExpired):
+        with self._timeout_starts_after(self.marker), \
+                self.assertRaises(subprocess.TimeoutExpired):
             stages.run_stage_subprocess(self._argv(), timeout=0.5, grace=0.5)
         pid = self._grandchild_pid()
         self.addCleanup(self._reap, pid)
@@ -4281,10 +4301,13 @@ class StageSubprocessGroupKillTest(unittest.TestCase):
     def test_timeout_expired_carries_the_partial_output(self):
         # run.log's `=== <stage> (timeout after Ns) ===\n{partial[-2000:]}` is
         # the only record of what a killed stage had said. It hangs off this.
+        ready = self.tmp / "printed"
         argv = [sys.executable, "-c",
                 "import sys, time; sys.stdout.write('halfway\\n'); "
-                "sys.stdout.flush(); time.sleep(30)"]
-        with self.assertRaises(subprocess.TimeoutExpired) as cm:
+                "sys.stdout.flush(); open(sys.argv[1], 'w').write('1'); "
+                "time.sleep(30)", str(ready)]
+        with self._timeout_starts_after(ready), \
+                self.assertRaises(subprocess.TimeoutExpired) as cm:
             stages.run_stage_subprocess(argv, timeout=0.5, grace=0.5)
         self.assertIn("halfway", stages._git_stream(cm.exception.stdout))
         self.assertEqual(cm.exception.timeout, 0.5)
