@@ -70,3 +70,8 @@ When that file is missing or its `repos` map is empty, the sweep returns before
 any progress line or state write — a checkout with no apps to publish prints
 nothing each tick. With a non-empty config the sweep runs as before (min-poll,
 HEAD-on-main and already-running gates follow).
+
+Before it builds, the sweep asks the same limits the dispatcher does: the Gradle cap, free
+memory, and whether a person is using the host (docs/configuration.md, "Holding heavy
+builds while the host is busy"). A held build is logged in `Worker/_state/beta_sweep.log`,
+sends no alert, records no failure, and is tried again on the next tick.

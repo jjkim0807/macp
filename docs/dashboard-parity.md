@@ -225,7 +225,7 @@ order.
 | key | type | render as |
 |---|---|---|
 | `slug`, `title`, `project`, `group` | string | The row's label, as in `queue`. |
-| `wait` | string | Do not branch the layout on it. A stable id for a badge: `assigned`, or one of the queue's verdicts (`next_tick`, `no_slot`, `checkout_busy`, `gradle_cap`, `usage_hold`, `paused`, `budget`, `cooldown`, `capacity`). The list can grow, so handle an unknown value like any other. |
+| `wait` | string | Do not branch the layout on it. A stable id for a badge: `assigned`, or one of the queue's verdicts (`next_tick`, `no_slot`, `checkout_busy`, `gradle_cap`, `usage_hold`, `paused`, `budget`, `cooldown`, `capacity`, `low_memory`, `host_in_use`). The list can grow, so handle an unknown value like any other. |
 | `reason` | string | One line: why the task is not running yet. Always present. |
 | `agent` | string | The worker an `assigned` row was given to; `""` for a queued row (it goes to whichever worker has room). |
 | `since` | string | When the wait began (ISO date or date-time), or `""`. |
