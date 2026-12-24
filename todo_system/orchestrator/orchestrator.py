@@ -247,6 +247,19 @@ def _last_restart(a: Assignment | None) -> dict | None:
                  and (h.get("type") == RESUMED_SCHEDULED or _ANSWERED_TS in h)), None)
 
 
+# History entry for a runner's finding that the branch's merged PR is an earlier
+# run's (reply payload `older_pr_merged_at`); `merged_at` is when that PR merged.
+# Wire format (git-tracked ledger JSON).
+_OLDER_PR = "older-pr-merged"
+
+
+def _last_older_pr(a: Assignment | None) -> dict | None:
+    """The row's latest `_OLDER_PR` entry, or None. dispatch() carries it onto the
+    next row."""
+    return next((h for h in reversed(getattr(a, "history", None) or [])
+                 if isinstance(h, dict) and h.get("type") == _OLDER_PR), None)
+
+
 def _local_iso(ts) -> str:
     """A ledger timestamp as local naive ISO to the second; "" if unparseable."""
     epoch = _parse_ts(ts)
@@ -1256,11 +1269,11 @@ class Orchestrator:
             # REJECTED this task from being picked again (_pick_remote,
             # overflow_eligible).
             a.rerouted_from = dict(existing.rerouted_from)
-        restart = _last_restart(existing)
-        if restart is not None:
-            # A new row starts with an empty history. Keep when a person had the
-            # task run again: reconcile_merged must not close it on an older PR.
-            a.history.append(dict(restart))
+        # A new row starts with an empty history. Keep when a person had the task run
+        # again, and which merged PR was an earlier run's: reconcile_merged must not
+        # close it on an older PR.
+        a.history += [dict(h) for h in (_last_restart(existing), _last_older_pr(existing))
+                      if h is not None]
         if existing and existing.state in (FAILED, REJECTED):
             # carry the accumulated count forward; only a real failure escalates it
             # (a capacity limit preserves it but doesn't count against the task).
@@ -1857,6 +1870,10 @@ class Orchestrator:
                         # PR merged between the answer and this tick still counts.
                         a.history[-1][_ANSWERED_TS] = msg.ts
                     self._adopt_renamed_branch(a, msg)
+                    older = (msg.payload or {}).get("older_pr_merged_at")
+                    if older:       # a runner older than this key sends none
+                        a.history.append({"ts": m.now_iso(), "type": _OLDER_PR,
+                                          "from": msg.frm, "merged_at": str(older)})
                     # Before the outcome is routed: a FAIL that carries a pick
                     # retries below and a RESULT closes, and both need the line
                     # already in the md (the retry reads it; a close samples the
@@ -3189,7 +3206,11 @@ class Orchestrator:
         half that had already landed; closing on it dropped the rest before the new
         run started (a cooldown, a hold, no free slot) or after it failed. When
         either time cannot be read the row stays as it is and the next tick asks
-        again. A running agent's own REJECT is not such an answer."""
+        again. A running agent's own REJECT is not such an answer.
+
+        The same holds without a restart when the runner reported that the merged PR
+        is an earlier run's (_last_older_pr): only a PR merged after that one is
+        evidence. With both records, the later time counts."""
         reconciled: list[Assignment] = []
         skips = _SkipTally("reconcile_merged")
         try:
@@ -3260,17 +3281,26 @@ class Orchestrator:
                             continue     # updated_ts kept: the park time stays the park time
                         note = ("reconciled: todo already closed — PR merged; the blocked_on "
                                 "step was finished by a human")
-                    elif (restart := _last_restart(a)) is not None:
-                        # Merged, but was it before the restart (see the docstring)?
-                        # Only a restarted row pays for the second gh call.
-                        if tasks.is_closed(tasks.task_status(a.task_id)):
-                            note = "reconciled: todo already closed — task had been restarted"
-                        else:
+                    else:
+                        # Merged, but is it a PR this task had already left behind
+                        # (see the docstring)? Only a row with such a record pays for
+                        # the second gh call.
+                        restart, older = _last_restart(a), _last_older_pr(a)
+                        after = []
+                        if restart is not None:
+                            after.append(restart.get(_ANSWERED_TS, restart.get("ts")))
+                        if older is not None:
+                            after.append(older.get("merged_at"))
+                        if after and tasks.is_closed(tasks.task_status(a.task_id)):
+                            note = ("reconciled: todo already closed — task had been restarted"
+                                    if restart is not None else
+                                    "reconciled: todo already closed — its merged PR was an "
+                                    "earlier run's")
+                        elif after:
                             merged_at = stages._iso_to_epoch(stages.gh_pr_merged_at(branch, repo))
-                            restarted_at = stages._iso_to_epoch(
-                                restart.get(_ANSWERED_TS, restart.get("ts")))
-                            if merged_at is None or restarted_at is None \
-                                    or merged_at <= restarted_at:
+                            floors = [stages._iso_to_epoch(ts) for ts in after]
+                            if merged_at is None or None in floors \
+                                    or merged_at <= max(floors):
                                 continue
                     # BEFORE the mutations below, deliberately: the episode quotes
                     # the parked-time last_note/updated_ts, which they overwrite.

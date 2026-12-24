@@ -2097,6 +2097,10 @@ class StagedExecutor(ClaudeCodeExecutor):
             # Initialised here so the merged-is-True and vault/no-repo paths — which
             # never reach the no-op check below — leave it False.
             no_op_close = False
+            # When the branch's merged PR turned out to be an earlier run's: the
+            # time it merged. Rides the payload so reconcile_merged, which may have
+            # no clone to compare commits in, does not close the task on that PR.
+            older_pr_merged_at = None
             # #4 (vault half — deliberately NOT gated here, by design): vault
             # tasks (no repo_url) skip the landed-check on purpose. Their merge
             # semantics are unlike a PR — work can land as direct commits to main
@@ -2114,8 +2118,9 @@ class StagedExecutor(ClaudeCodeExecutor):
                 last_stage = completed[-1] if completed else "report"
                 merged = stages.merge_landed(run_dir, last_stage,
                                              branch=branch, repo=repo_url)
-                if merged is True and stages.merged_pr_predates_work(
-                        repo, branch, repo_url):
+                if merged is True:
+                    older_pr_merged_at = stages.older_pr_merged_at(repo, branch, repo_url)
+                if older_pr_merged_at:
                     # A re-run: the merged PR is an earlier run's, and this run's
                     # commits are not in it. Not landed, so no beta and no close.
                     progress(f"landed gate: the merged PR of {branch} is older than "
@@ -2164,6 +2169,8 @@ class StagedExecutor(ClaudeCodeExecutor):
                             # whose checks never finished in time is not a
                             # conflict, a red check or a permission problem.
                             cause = stages.merge_blocker(run_dir, last_stage)
+                            if cause is None and older_pr_merged_at:
+                                cause = stages.MERGE_BLOCKER_OLDER_PR
                             why = stages.merge_blocker_note(cause)
                             merge_note = f" — auto_merge did NOT land: {why}; needs review"
                 else:
@@ -2214,6 +2221,8 @@ class StagedExecutor(ClaudeCodeExecutor):
                 # review_required is already False for a no-op; this tells the
                 # orchestrator's RESULT close path to stamp the Progress-Log note.
                 extra["no_op"] = True
+            if older_pr_merged_at:
+                extra["older_pr_merged_at"] = older_pr_merged_at
             if acct:
                 extra["account"] = acct     # the claude account this run spent on
             if pr_url:

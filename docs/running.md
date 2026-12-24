@@ -455,7 +455,11 @@ cause, after `auto_merge did NOT land:`:
 | conflict | `merge_blocker: conflict` | `PR conflict — …` |
 | red check | `merge_blocker: red_check`, or report.md `overall_status: ci_failed` | `check failed — …` |
 | permission | `merge_blocker: perm` | `no permission — gh pr merge was refused` |
+| older PR | none of the above, and the branch's merged PR is older than this run's commits | `the merged PR is older than this run — …` |
 | none of these | — | `cause unknown (…)` |
+
+A run held over an older PR also reports when that PR merged. The dispatcher keeps the
+time in the ledger, and only a PR merged later closes the task.
 
 These notes, like the rest of the engine's human-facing text, follow the UI language
 (`language` in `.macp/config.toml` or `MACP_LANGUAGE`; the quotes above are `en`). The

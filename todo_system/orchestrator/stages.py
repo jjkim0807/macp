@@ -1207,13 +1207,15 @@ MERGE_BLOCKER_RED_CHECK = "red_check"
 MERGE_BLOCKER_PERM = "perm"
 MERGE_BLOCKER_CAUSES = (MERGE_BLOCKER_TIMEOUT, MERGE_BLOCKER_CONFLICT,
                         MERGE_BLOCKER_RED_CHECK, MERGE_BLOCKER_PERM)
+# The runner's own finding (`older_pr_merged_at`), never a `merge_blocker:` line.
+MERGE_BLOCKER_OLDER_PR = "older_pr"
 
 
 def merge_blocker_note(cause: str | None) -> str:
-    """The park note for a `merge_blocker` cause (one of MERGE_BLOCKER_CAUSES),
-    or the cause-unknown note for anything else, in the UI language at call time
-    (i18n `runner.merge_blocker.*`). The cause codes themselves never change."""
-    if cause in MERGE_BLOCKER_CAUSES:
+    """The park note for a `merge_blocker` cause (one of MERGE_BLOCKER_CAUSES) or
+    MERGE_BLOCKER_OLDER_PR, else the cause-unknown note, in the UI language at call
+    time (i18n `runner.merge_blocker.*`). The cause codes themselves never change."""
+    if cause in (*MERGE_BLOCKER_CAUSES, MERGE_BLOCKER_OLDER_PR):
         return i18n.t(f"runner.merge_blocker.{cause}")
     return i18n.t("runner.merge_blocker.unknown")
 
@@ -1377,7 +1379,7 @@ def merge_landed(run_dir: Path, last_stage: str,
     awaiting_human (5e-1 #11, 5e-3 #12: 'gate-bypass false-negative').
 
     True is about the branch's latest PR, which on a re-run can be an earlier
-    run's: the runner checks a True with `merged_pr_predates_work`.
+    run's: the runner checks a True with `older_pr_merged_at`.
 
     The artifact varies by pipeline (report.md for auto, quick.md for quick,
     delegate.md for delegate) — read the RIGHT one via STAGE_ARTIFACT."""
@@ -1413,7 +1415,14 @@ def _gh_pr_merge_point(branch: str, repo: str | None = None,
 
 def merged_pr_predates_work(repo_dir: Path, branch: str,
                             repo: str | None = None) -> bool:
-    """True when `branch`'s merged PR provably does not hold its newest commits.
+    """`older_pr_merged_at` as a yes/no: is the branch's merged PR an earlier run's?"""
+    return older_pr_merged_at(repo_dir, branch, repo) is not None
+
+
+def older_pr_merged_at(repo_dir: Path, branch: str,
+                       repo: str | None = None) -> str | None:
+    """`mergedAt` of `branch`'s merged PR when that PR provably does not hold the
+    branch's newest commits, else None.
 
     `gh pr view <branch>` answers with the branch's latest PR, whichever run
     opened it. A task run again after its PR merged reuses the name, so if the
@@ -1426,27 +1435,28 @@ def merged_pr_predates_work(repo_dir: Path, branch: str,
     contains did land, whatever the clocks say (a runner clock ahead of GitHub's
     must not park a merged run).
 
-    Only a proof is True. No commits beyond origin/<default>, or anything that
-    cannot be read, is False, and the caller's answer stands: a `gh` hiccup must
-    not send a merged PR to a human. Never raises."""
+    Only a proof gives a time. No commits beyond origin/<default>, or anything
+    that cannot be read, is None, and the caller's answer stands: a `gh` hiccup
+    must not send a merged PR to a human. Never raises."""
     try:
         made = _git(repo_dir, "log", "--format=%cI",
                     f"origin/{default_branch(repo_dir)}..refs/heads/{branch}")
         if made.returncode != 0 or not (made.stdout or "").split():
-            return False                    # unknown, or nothing new to lose
+            return None                     # unknown, or nothing new to lose
         point = _gh_pr_merge_point(branch, repo, cwd=repo_dir)
         if point is None:
-            return False
+            return None
         merged_epoch = _iso_to_epoch(point[0])
         dates = [_iso_to_epoch(d) for d in made.stdout.split()]
         if merged_epoch is None or None in dates or max(dates) <= merged_epoch:
-            return False
+            return None
         # rc 1 = not contained; 128 = a head this clone never had, which cannot
         # contain commits made after it merged either.
-        return _git(repo_dir, "merge-base", "--is-ancestor",
-                    f"refs/heads/{branch}", point[1]).returncode in (1, 128)
+        contained = _git(repo_dir, "merge-base", "--is-ancestor",
+                         f"refs/heads/{branch}", point[1]).returncode
+        return point[0] if contained in (1, 128) else None
     except Exception:       # noqa: BLE001 — unproven, never a reason to fail a run
-        return False
+        return None
 
 
 # Every git call gets a wall-clock ceiling. On 2026-09-25 the runner's cgroup went
