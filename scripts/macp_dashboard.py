@@ -1794,6 +1794,7 @@ def _compute_queue(*, db: Path, assign: Path, registry: Path, now: float,
                    usage: dict | None) -> dict:
     """The three queue lists. Every wait verdict comes from the orchestrator's own
     gates (`Orchestrator.queue_snapshot`); this only assembles contract rows."""
+    from todo_system.orchestrator import build_guard
     from todo_system.orchestrator import tasks as T
     from todo_system.orchestrator.assignment import Ledger
     from todo_system.orchestrator.orchestrator import Orchestrator, resolve_dispatch_limits
@@ -1803,7 +1804,8 @@ def _compute_queue(*, db: Path, assign: Path, registry: Path, now: float,
     orch = Orchestrator(None, load_registry(registry), Ledger(assign),
                         notify=lambda *a, **k: None, daily_run_budget=budget,
                         max_parallel_per_repo=max(1, int(cap)),
-                        max_parallel_gradle_builds=max(0, int(gradle_cap)))
+                        max_parallel_gradle_builds=max(0, int(gradle_cap)),
+                        host_guard=build_guard.for_dispatch(Path(assign).parent / "_state"))
     snap = orch.queue_snapshot(T.load_dispatchable(db), now=now,
                                paused=orch.paused(), usage_hold=_usage_hold_of(usage),
                                budget_exceeded=orch.budget_exceeded())
@@ -2751,7 +2753,7 @@ function decClick(btn){
 
 // @@dash.html.queue@@ (docs/dashboard-parity.md "@@dash.html.queue@@"): the server judges `wait`; rows render in the
 // order received (tick order). Existing badge classes only — no new colours.
-const QW={assigned:['@@dash.js.qw_assigned@@','b-run'],next_tick:['@@dash.js.qw_next_tick@@','b-run'],no_slot:['@@dash.js.qw_no_slot@@','b-def'],checkout_busy:['@@dash.js.qw_checkout_busy@@','b-def'],gradle_cap:['@@dash.js.qw_gradle_cap@@','b-def'],usage_hold:['HOLD','b-wait'],paused:['PAUSED','b-wait'],budget:['@@dash.js.qw_budget@@','b-wait'],cooldown:['@@dash.js.qw_retry@@','b-gray'],capacity:['@@dash.js.qw_retry@@','b-gray']};
+const QW={assigned:['@@dash.js.qw_assigned@@','b-run'],next_tick:['@@dash.js.qw_next_tick@@','b-run'],no_slot:['@@dash.js.qw_no_slot@@','b-def'],checkout_busy:['@@dash.js.qw_checkout_busy@@','b-def'],gradle_cap:['@@dash.js.qw_gradle_cap@@','b-def'],low_memory:['@@dash.js.qw_low_memory@@','b-wait'],host_in_use:['@@dash.js.qw_host_in_use@@','b-wait'],usage_hold:['HOLD','b-wait'],paused:['PAUSED','b-wait'],budget:['@@dash.js.qw_budget@@','b-wait'],cooldown:['@@dash.js.qw_retry@@','b-gray'],capacity:['@@dash.js.qw_retry@@','b-gray']};
 const qwBadge=w=>{const m=QW[w]||[w||'?','b-gray'];return `<span class="badge ${m[1]}">${esc(m[0])}</span>`};
 // One row of `waiting` (server-worded `reason`); an older server's `queue` row carries wait_text/holder instead.
 const queueRow=(r,i)=>{const why=r.reason||r.wait_text||'';return `<div class="row clk" data-open="task:${esca(r.slug)}"><div class="main"><div><span class="age mono">${i+1}</span> ${tlabel(r.slug,r.title,r.project)}</div><div class="note">${[esc(why),r.holder&&!why.includes(r.holder)?'← '+esc(r.holder):'',r.since?esc(md(String(r.since).slice(0,16)))+'@@dash.js.from@@':''].filter(Boolean).join(' · ')||'—'}</div></div><div class="rmeta">${qwBadge(r.wait)}</div></div>`};

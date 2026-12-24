@@ -2586,7 +2586,8 @@ class QueueCollectTests(unittest.TestCase):
         self.assertNotIn("foldFill('queue'", html)
         self.assertIn('data-open="task:${esca(r.slug)}"', html)
         for w in ("next_tick", "checkout_busy", "gradle_cap", "usage_hold", "paused",
-                  "budget", "cooldown", "capacity", "no_slot", "assigned"):
+                  "budget", "cooldown", "capacity", "no_slot", "assigned",
+                  "low_memory", "host_in_use"):
             self.assertIn(w + ":[", html, w)                          # one badge per wait
         self.assertNotIn("https://", html)
         self.assertNotIn("http://", html)
@@ -3015,8 +3016,10 @@ class StatusBackgroundRefreshTests(unittest.TestCase):
 # "done" button on the task screen; ctxCard and tlabelCp gone; lists, status and queue unchanged.
 # 2026-12-22 (later): +137 bytes = a waiting task's prerequisites take the place of 내가 할 일,
 # and 기술 정보 leaves next_action out when the screen already says what the person does.
-_KO_HTML_SHA256 = "5e70b0ebc0862e2780e9ed83cdd2c7a35f8741bf08398fe2eee112655ea82e9b"
-_KO_HTML_LEN = 67151
+# 2026-12-24: +87 bytes = two QW badges, low_memory and host_in_use (two new i18n keys),
+# for a heavy build this host puts off; the rest of the page is byte-identical.
+_KO_HTML_SHA256 = "24606e0a9d040ff167c1c6e46c2267cde6b43b048167de905ab03ae307f910c2"
+_KO_HTML_LEN = 67238
 _HANGUL = re.compile("[가-힣]")
 
 

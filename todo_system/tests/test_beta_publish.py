@@ -967,7 +967,7 @@ def test_spawn_detached_falls_back_on_oserror(monkeypatch, tmp_path):
 
 
 def test_main_logs_start_notes_and_end(monkeypatch, capsys):
-    def fake_sweep(*, progress):
+    def fake_sweep(*, progress, gate):
         progress("p1")
         return ["note1"]
 
@@ -1033,7 +1033,7 @@ class _SweepRig:
                 return subprocess.CompletedProcess(argv, 0, "", "")
             return fake(argv, cwd=cwd, env=env)
 
-        def sweep(*, progress):
+        def sweep(*, progress, gate):        # gate reads this host's profile: dropped
             return real_sweep(
                 config_path=env.config_path, watermark_path=env.watermark_path,
                 lock_dir=env.lock_dir, state_path=self.state_path,

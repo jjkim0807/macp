@@ -36,6 +36,7 @@ from .. import paths
 from .. import worker as _worker
 from . import background
 from . import beta_publish
+from . import build_guard
 from . import claims as claims_mod
 from . import disk_guard
 from . import followups
@@ -50,6 +51,7 @@ from . import superseded as superseded_mod
 from . import vault_pr_rebuild
 from . import worktree_sweep
 from .assignment import ASSIGN_TTL_S, DONE, Ledger
+from .build_guard import mem_available_mb as _mem_available_mb
 from .mailbox import DEFAULT_ROOT, Mailbox, open_mailbox
 from .registry import Agent, KIND_AI_LOCAL, load_registry
 from .state_store import open_state_store
@@ -1027,7 +1029,8 @@ class StagedExecutor(ClaudeCodeExecutor):
                 pass
             note = beta_publish.publish_merge_in_worktree(
                 repos.repo_name(repo_url), repo, merge_sha, notes_payload,
-                progress=progress, notes_dir=run_dir, task_path=task_md)
+                progress=progress, notes_dir=run_dir, task_path=task_md,
+                guard=build_guard.for_sweep(beta_publish.SWEEP_STATE_PATH))
             return f" — {note}" if note else ""
         except Exception as e:      # noqa: BLE001 — publish must not flip the merge outcome
             warn = f"beta publish failed for {repo_url}: {type(e).__name__}: {e}"
@@ -2442,17 +2445,6 @@ def _checkout_key(payload: dict | None, slug: str | None = None) -> str:
     if not repo:
         return "<vault>"
     return str(repos.worktree_path(repo, slug or ""))
-
-
-def _mem_available_mb() -> float | None:
-    try:
-        with open("/proc/meminfo", encoding="ascii") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) / 1024.0
-    except (OSError, ValueError, IndexError):
-        return None
-    return None
 
 
 # Carries the account `poll_parallel` assigned a run to, across the thread
