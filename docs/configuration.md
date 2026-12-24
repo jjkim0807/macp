@@ -57,7 +57,38 @@ report one, the event carries no zone and Google applies the calendar's own.
 
 The per-repository run cap and the global Gradle-build cap are the profile fields
 `max_parallel_per_repo` (default 2; `1` forces serial) and `max_parallel_gradle_builds`
-(default 0 = no cap).
+(default 0 = no cap). The Gradle cap counts this host's runs on a repository with a
+`gradlew` and the beta sweep's build together. A sweep that finds the cap full is not a
+failure: it tries again on the next tick, and after an hour of waiting the next free place
+is kept for it.
+
+### Holding heavy builds while the host is busy
+
+Two more profile checks run just before a heavy build **starts** on this host — a task on a
+repository with a `gradlew`, a task with `heavy: true`, or an app beta. They never stop a
+running build, and both are off until you set them:
+
+```toml
+# ~/.macp/profiles/<name>/config.toml — above the first [[account]]
+max_parallel_gradle_builds = 1
+build_min_free_memory_mb = 3000               # wait while less memory than this is free
+build_in_use_paths = ["~/my-service/data.db"] # files that change while a person uses this host
+build_in_use_minutes = 10                     # "in use" = changed within this many minutes
+build_in_use_max_wait_minutes = 120           # then the build starts anyway
+```
+
+| field | default | effect |
+| --- | --- | --- |
+| `build_min_free_memory_mb` | 0 (off) | a build waits until the host has this much memory available (Linux `MemAvailable`; not checked on other systems). There is no time limit, so set it below what the idle host has free |
+| `build_in_use_paths` | none (off) | a database or log a service on this host writes while someone uses it. SQLite's `-wal` and `-journal` files beside it count too |
+| `build_in_use_minutes` | 10 | how recent a change counts as use |
+| `build_in_use_max_wait_minutes` | 120 | the longest one task or one app's beta waits for this reason |
+
+Pick a file that stays quiet when nobody is there: one a background job writes every few
+minutes makes every build wait the full time. Held tasks stay in the queue with the reason
+(`low_memory`, `host_in_use`) in the dashboard, `cli queue` and the orchestrator log; a held
+beta says so in `Worker/_state/beta_sweep.log`. A beta held right after a merge is left to
+the sweep. Tasks that run on a remote are not held by this host's checks.
 
 ### Heavy tasks
 

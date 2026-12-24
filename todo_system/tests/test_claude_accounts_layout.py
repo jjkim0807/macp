@@ -559,7 +559,8 @@ def test_profile_schema_roundtrip_and_default_output_unchanged(roots):
          "key_file", "models"]
     assert [f.name for f in dataclasses.fields(C.Profile)] == \
         ["name", "vault", "daily_run_budget", "max_parallel_per_repo", "model", "accounts",
-         "active_account", "max_parallel_gradle_builds"]
+         "active_account", "max_parallel_gradle_builds", "build_min_free_memory_mb",
+         "build_in_use_paths", "build_in_use_minutes", "build_in_use_max_wait_minutes"]
     assert C.Account("pos").claude_config_dir == ACC.LEGACY_CONFIG_DIR
 
     # non-default values round-trip through the documented keys

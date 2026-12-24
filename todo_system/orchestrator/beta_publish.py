@@ -72,6 +72,7 @@ from .. import paths
 from ..notify_format import compose_alert
 from .. import worker as _worker
 from . import beta_smoke
+from . import build_guard
 from . import jobs
 
 # Engine root — paths.engine_root(): the repo root in a development checkout,
@@ -117,6 +118,9 @@ SMOKE_ALERT_PATH = _SCRATCH_ROOT / "Worker" / "_state" / "beta_smoke_alerts.json
 SWEEP_MIN_INTERVAL_S = 900
 SWEEP_FAIL_BACKOFF_S = 6 * 3600
 SWEEP_TIMEOUT_BACKOFF_S = 3600
+# A sweep held by the Gradle cap this long gets the next free place: dispatch runs
+# first in every tick, so a steady queue of app tasks would otherwise always win.
+SWEEP_CAP_RESERVE_S = 3600
 
 # Prepended as the release-note first line when the merge carries a DB
 # migration, per beta-publish-standing-approval (kept as the exception even after
@@ -1022,6 +1026,52 @@ def _record_repo_state(path: Path | str, repo_name: str, entry: dict | None) -> 
     _save_sweep_state(path, state)
 
 
+def _set_sweep_field(path: Path | str, field: str, value: dict | None) -> None:
+    """Set (``None`` = clear) one top-level sweep field, re-reading the file first
+    for the reason :func:`_record_repo_state` gives."""
+    state = _load_sweep_state(path)
+    if value is None:
+        if state.pop(field, None) is None:
+            return
+    else:
+        state[field] = value
+    _save_sweep_state(path, state)
+
+
+@contextlib.contextmanager
+def _building(state_path: Path | str, repo_name: str) -> Iterator[None]:
+    """Mark the sweep's build in its state file while it runs, so the dispatcher
+    counts it (:func:`sweep_build_slots`)."""
+    _set_sweep_field(state_path, "building",
+                     {"repo": repo_name, "pid": os.getpid(), "ts": time.time()})
+    try:
+        yield
+    finally:
+        _set_sweep_field(state_path, "building", None)
+
+
+def sweep_build_slots(state_path: Path | str = SWEEP_STATE_PATH, *,
+                      now: float | None = None,
+                      is_alive: Callable[[int], bool] | None = None) -> int:
+    """How many places of the Gradle cap the sweep takes: 1 while it builds, or once
+    it has waited ``SWEEP_CAP_RESERVE_S`` for one. The dispatcher adds this to the
+    worker runs it counts. A record whose process died, or that is older than a whole
+    build, counts as nothing."""
+    now = time.time() if now is None else now
+    state = _load_sweep_state(state_path)
+    building, wait = state.get("building"), state.get("cap_wait")
+    try:
+        if (building and float(building["ts"]) + _BUILD_TIMEOUT + 600 > now
+                and (is_alive or _pid_alive)(building["pid"])):
+            return 1
+        if (wait and float(wait["since"]) + SWEEP_CAP_RESERVE_S <= now
+                and float(wait["last"]) + 2 * SWEEP_MIN_INTERVAL_S > now):
+            return 1
+    except (TypeError, ValueError, KeyError):
+        pass
+    return 0
+
+
 def _note_build_timeout(state_path: Path | str, repo_name: str, sha: str, started: float,
                         *, notify: Callable[[str], None],
                         progress: Callable[[str], None]) -> None:
@@ -1188,6 +1238,7 @@ def publish_merge_in_worktree(
     state_path: Path | str = SWEEP_STATE_PATH,
     run: Runner = _run,
     publish: Callable[..., str | None] = maybe_publish,
+    guard: build_guard.HostGuard | None = None,
     **publish_kw,
 ) -> str | None:
     """Merge-time publish, built from a worktree pinned to ``merge_sha``.
@@ -1199,8 +1250,17 @@ def publish_merge_in_worktree(
     launcher-icon fix → AAPT ``mipmap/ic_launcher not found``).
 
     A build that runs out of time returns ``None`` instead of raising: it is put in
-    the sweep's state, and the sweep builds the sha again.
+    the sweep's state, and the sweep builds the sha again. So does a build ``guard``
+    holds (little memory, or the host in use): it is not started here, and the sweep
+    publishes the sha once the host is free. The Gradle cap is not asked — the worker
+    run this is part of already holds a place in it.
     """
+    hold = guard.check(repo_name) if guard is not None else None
+    if hold is not None:
+        publish_kw.get("progress", lambda _m: None)(
+            f"beta-publish: {repo_name} main {merge_sha[:9]} left to the sweep — "
+            f"{hold.describe()}")
+        return None
     publish_kw.setdefault("run", run)
     started = time.time()
     try:
@@ -1229,6 +1289,7 @@ def sweep_unpublished(
     progress: Callable[[str], None] = lambda _m: None,
     now: float | None = None,
     max_publishes: int = 1,
+    gate: build_guard.SweepGate | None = None,
 ) -> list[str]:
     """Publish every configured repo whose main was never published — capped.
 
@@ -1242,6 +1303,10 @@ def sweep_unpublished(
 
     ``max_publishes`` is an ATTEMPT cap, not a success cap: the cost being
     rationed is the gradle build, which a failure spends just as fully.
+
+    ``gate`` (:func:`_host_build_gate`; None = no check) is asked before each build.
+    A build it holds is not an attempt: no failure record, no alert, and the next
+    tick starts a new sweep instead of waiting out the min-poll interval.
     """
     now = time.time() if now is None else now
     # Resolve the clone root once per sweep (was an import-frozen default arg),
@@ -1261,6 +1326,7 @@ def sweep_unpublished(
     repo_state: dict = _load_sweep_state(state_path).get("repos") or {}
     published: list[str] = []
     attempts = 0
+    held: list[str] = []                         # why, one per candidate held back
 
     for cand in candidates:
         name, sha = cand["repo"], cand["sha"]
@@ -1278,7 +1344,16 @@ def sweep_unpublished(
                      f"(the sweep never clones)")
             continue
 
+        hold = gate.check(name, now) if gate is not None else None
+        if hold is not None:
+            held.append(hold.reason)
+            progress(f"beta-sweep: {name} main {sha[:9]} deferred to the next tick — "
+                     f"{hold.describe()}")
+            continue
+
         attempts += 1
+        if gate is not None:
+            gate.started(name)
         # Record the attempt as failed BEFORE it starts; only success clears it. A
         # sweep that dies mid-build (SIGTERM's SystemExit, which the except below
         # does not catch, or a SIGKILL, which runs no code at all) then still
@@ -1293,11 +1368,12 @@ def sweep_unpublished(
         _record_repo_state(state_path, name,
                            {**record, "timeouts": timeouts} if timeouts else record)
         try:
-            note = _publish_in_worktree(
-                cand, checkout, worktree_root=worktree_root, run=run, publish=publish,
-                publish_kw={"progress": progress, "config_path": config_path,
-                            "watermark_path": watermark_path, "lock_dir": lock_dir,
-                            "run": run, "notify": notify, "cumulative_notes": True})
+            with _building(state_path, name):
+                note = _publish_in_worktree(
+                    cand, checkout, worktree_root=worktree_root, run=run, publish=publish,
+                    publish_kw={"progress": progress, "config_path": config_path,
+                                "watermark_path": watermark_path, "lock_dir": lock_dir,
+                                "run": run, "notify": notify, "cumulative_notes": True})
         except BetaBuildTimeout:
             _note_build_timeout(state_path, name, sha, now, notify=notify, progress=progress)
             continue
@@ -1319,6 +1395,13 @@ def sweep_unpublished(
     state = _load_sweep_state(state_path)
     state["last_sweep_ts"] = now                 # informational; the gate's timer
                                                  # is last_tick_ts, set at spawn
+    if held and not attempts:
+        state.pop("last_tick_ts", None)          # due again on the next tick
+    if build_guard.GRADLE_CAP in held and not attempts:
+        since = (state.get("cap_wait") or {}).get("since", now)
+        state["cap_wait"] = {"since": since, "last": now}
+    else:
+        state.pop("cap_wait", None)
     if state.get("pid") == os.getpid():          # this process is done; free the gate
         state.pop("pid", None)
         state.pop("pid_ts", None)
@@ -1508,6 +1591,16 @@ def spawn_sweep_if_due(
     return True
 
 
+def _host_build_gate() -> build_guard.SweepGate:
+    """The real gate of the detached sweep: this host's checks, plus the worker runs
+    in the vault's ledger counted against the same ``max_parallel_gradle_builds``."""
+    from . import orchestrator                   # it imports this module lazily too
+    _budget, _per_repo, cap = orchestrator.resolve_dispatch_limits()
+    return build_guard.SweepGate(
+        build_guard.for_sweep(SWEEP_STATE_PATH), int(cap),
+        lambda: orchestrator.local_gradle_runs(_VAULT_DATA_ROOT))
+
+
 def _log(msg: str) -> None:
     """One timestamped, flushed line — a killed child keeps everything said so far."""
     print(f"[{dt.datetime.now().astimezone().isoformat(timespec='seconds')}] {msg}",
@@ -1549,7 +1642,7 @@ def main(argv: list[str] | None = None, *, handle_signals: bool | None = None) -
     t0 = time.time()
     rc = 0
     try:
-        for note in sweep_unpublished(progress=_log):
+        for note in sweep_unpublished(progress=_log, gate=_host_build_gate()):
             _log(note)
     except Exception:                            # noqa: BLE001 — logged, then exit 1
         _log("beta-sweep: crashed\n" + traceback.format_exc().rstrip())

@@ -32,6 +32,7 @@ from .assignment import (
     ACCEPTED, ASSIGN_TTL_S, AWAITING_HUMAN, DISPATCHED, DONE, FAILED, IN_PROGRESS,
     REJECTED, REQUEUED, Assignment, Ledger, is_requeued,
 )
+from . import build_guard
 from .lease import Lease
 
 from .mailbox import DEFAULT_ROOT, Mailbox, open_mailbox
@@ -52,6 +53,8 @@ WAIT_BUDGET = "budget"
 WAIT_COOLDOWN = "cooldown"
 WAIT_CAPACITY = "capacity"
 WAIT_NO_SLOT = "no_slot"          # its worker has no free slot right now
+WAIT_LOW_MEMORY = build_guard.LOW_MEMORY      # "low_memory": too little for a build
+WAIT_HOST_IN_USE = build_guard.HOST_IN_USE    # "host_in_use": a person is using it
 # Outermost gate wins when several apply (lower rank = further out). Display
 # priority only — tick() still evaluates the gates in its own order.
 WAIT_RANK = {
@@ -59,6 +62,7 @@ WAIT_RANK = {
     WAIT_USAGE_HOLD: 1, WAIT_BUDGET: 1,
     WAIT_COOLDOWN: 2, WAIT_CAPACITY: 2,
     WAIT_NO_SLOT: 3, WAIT_CHECKOUT_BUSY: 3, WAIT_GRADLE_CAP: 3,
+    WAIT_LOW_MEMORY: 3, WAIT_HOST_IN_USE: 3,
     WAIT_NEXT_TICK: 4,
 }
 
@@ -127,14 +131,17 @@ class LedgerGate(NamedTuple):
 class CheckoutGate(NamedTuple):
     """_dispatch_serial_per_checkout's verdict for one task against `live`.
 
-    wait: WAIT_CHECKOUT_BUSY | WAIT_GRADLE_CAP | None (free). holder = slug of the
-    first in-flight sibling for checkout_busy; reason = `_hold_reason` text;
-    gradle_runs = live gradle-run count for gradle_cap.
+    wait: WAIT_CHECKOUT_BUSY | WAIT_GRADLE_CAP | WAIT_LOW_MEMORY | WAIT_HOST_IN_USE
+    | None (free). holder = slug of the first in-flight sibling for checkout_busy;
+    reason = `_hold_reason` text; gradle_runs = the count for gradle_cap, `sweep` =
+    the beta sweep is one of them; hold = build_guard's verdict for the last two.
     """
     wait: str | None
     holder: str = ""
     reason: str = ""
     gradle_runs: int = 0
+    sweep: bool = False
+    hold: build_guard.Hold | None = None
 
 
 class SlotGate(NamedTuple):
@@ -609,7 +616,9 @@ class Orchestrator:
                  default_uri: str = f"git://{DEFAULT_ROOT}",
                  mailbox_base: Path | None = None,
                  alert_route=None,
-                 assign_timeout_s: float = ASSIGN_TTL_S):
+                 assign_timeout_s: float = ASSIGN_TTL_S,
+                 host_guard: build_guard.HostGuard | None = None,
+                 sweep_state_path: Path | None = None):
         self.mb = mailbox                 # default; used for collect (pulls replies)
         self.reg = registry
         self.ledger = ledger
@@ -638,6 +647,10 @@ class Orchestrator:
         # quota slot and the per-repo cap, and does not double-count (counts only
         # gradle runs). Default is 0, so today's behavior is unchanged.
         self.max_parallel_gradle_builds = max_parallel_gradle_builds
+        # Memory / host-in-use checks before a heavy build (None = none), and where
+        # the beta sweep records its own build (None = beta_publish's default).
+        self.host_guard = host_guard
+        self.sweep_state_path = sweep_state_path
         self._unpublishable_logged: set[tuple[str, str]] = set()
         self.capacity_cooldown_s = capacity_cooldown_s  # re-check delay after a
                                                         # usage/rate limit (no refail)
@@ -847,12 +860,20 @@ class Orchestrator:
         """May `payload` be sent to `agent` right now? The one judgment every
         assignment passes: this tick's holds (pause, usage, daily budget —
         `bypass_guard` passes the cost holds, a long_job's start or poll the
-        usage hold) and a free slot on that worker. `skip` is the task's own id:
-        its row is left out of the busy count, and its long_job state is read."""
+        usage hold), this host's room for a heavy build (`_build_gate`, a local
+        agent only) and a free slot on that worker. `skip` is the task's own id:
+        its row is left out of the counts, and its long_job state is read."""
         job_state = self._job_state(skip, payload)
         if hold_wait(payload, **self._hold, job_state=job_state) is not None:
             return False
-        return agent.is_human or self._slot_gate(
+        if agent.is_human:
+            return True
+        if not agent.is_remote:
+            bg = self._build_gate(skip or "", payload, self._checkout_inflight())
+            if bg.wait is not None:
+                print(f"[orchestrator] {skip}: not re-sent — {self._build_hold_log(bg)}")
+                return False
+        return self._slot_gate(
             agent, payload, self._busy_by_agent(skip), job_state=job_state).free > 0
 
     def _fail_cooldown(self, refail_count: int) -> float:
@@ -1412,10 +1433,13 @@ class Orchestrator:
         self.ledger.save(a)
 
     def _checkout_gate(self, t: Task, key: str, live: dict[str, list[Assignment]],
-                       cap: int, *, remote: bool = False) -> CheckoutGate:
+                       cap: int, *, remote: bool = False,
+                       record: bool = False) -> CheckoutGate:
         """May `t` start given the in-flight rows in `live`? Pure read (no ledger
         write, no print) — the serial dispatch loop and the queue view share it.
-        Per-repo cap / touches overlap first, then the global gradle cap.
+        Per-repo cap / touches overlap first, then `_build_gate` (host checks and
+        the global gradle cap). Only the dispatch loop passes `record=True`, which
+        starts the task's host-in-use wait clock.
 
         `remote`: `t` is bound for a remote agent. A remote run works in its own
         clone and memory, so it neither obeys nor fills this host's two caps; a
@@ -1436,6 +1460,26 @@ class Orchestrator:
                 return CheckoutGate(WAIT_CHECKOUT_BUSY, o.task_id, i18n.t("hold.overlap"))
         if remote:
             return CheckoutGate(None)
+        return self._build_gate(t.slug, t.payload, live, record=record)
+
+    def _build_gate(self, slug: str, payload: dict | None,
+                    live: dict[str, list[Assignment]], *,
+                    record: bool = False) -> CheckoutGate:
+        """Has THIS host room for one more heavy build? Asked for a run on a gradle
+        checkout or with `heavy: true`: the host checks (build_guard), then for a
+        gradle checkout the global cap. Every local assignment passes it — the
+        dispatch loop through _checkout_gate, a retry or a reroute through
+        _assignable. A check on a long_job that is already running starts no build,
+        so the host checks let it through."""
+        if self.host_guard is None and self.max_parallel_gradle_builds <= 0:
+            return CheckoutGate(None)
+        gradle = self._is_gradle_checkout(self._checkout_key(payload))
+        if not gradle and _payload_bool((payload or {}).get("heavy")) is not True:
+            return CheckoutGate(None)
+        if self.host_guard is not None and self._job_state(slug, payload) != "running":
+            hold = self.host_guard.check(slug, record=record)
+            if hold is not None:
+                return CheckoutGate(hold.reason, hold=hold)
         # Global gradle-build ceiling (AC b): a dispatch-time cap on concurrent
         # gradle-capable runs across ALL checkouts — a memory guard (8GB;
         # [[runner-cgroup-memhigh-freeze-orphan-gradle]]) layered BELOW the
@@ -1444,13 +1488,39 @@ class Orchestrator:
         # default 0 (= unlimited); enforced only when > 0, so cap-1 behaviour is
         # bit-for-bit (AC4). `live` already carries this tick's earlier
         # dispatches, so the count holds across several gradle repos in one tick.
-        if self.max_parallel_gradle_builds > 0 and self._is_gradle_checkout(key):
-            gradle_runs = sum(
-                sum(not self._is_remote_agent(o.agent_id) for o in rows)
-                for k, rows in live.items() if self._is_gradle_checkout(k))
-            if gradle_runs >= self.max_parallel_gradle_builds:
-                return CheckoutGate(WAIT_GRADLE_CAP, gradle_runs=gradle_runs)
+        # The detached beta sweep builds here too but has no ledger row, so its place
+        # is added; the sweep counts these runs in return (_host_build_gate).
+        if gradle and self.max_parallel_gradle_builds > 0:
+            sweep = self._sweep_build_slots()
+            n = self.local_gradle_runs(live, skip=slug) + sweep
+            if n >= self.max_parallel_gradle_builds:
+                return CheckoutGate(WAIT_GRADLE_CAP, gradle_runs=n, sweep=bool(sweep))
         return CheckoutGate(None)
+
+    def local_gradle_runs(self, live: dict[str, list[Assignment]] | None = None,
+                          skip: str = "") -> int:
+        """In-flight runs on this host's gradle checkouts (`skip` = a task left out)."""
+        live = self._checkout_inflight() if live is None else live
+        return sum(sum(o.task_id != skip and not self._is_remote_agent(o.agent_id)
+                       for o in rows)
+                   for k, rows in live.items() if self._is_gradle_checkout(k))
+
+    def _sweep_build_slots(self) -> int:
+        """Places of the gradle cap the beta sweep takes (0 when unreadable)."""
+        try:
+            from . import beta_publish
+            return beta_publish.sweep_build_slots(
+                self.sweep_state_path or beta_publish.SWEEP_STATE_PATH)
+        except Exception as e:  # noqa: BLE001 - the sweep must not stop dispatch
+            print(f"[orchestrator] beta sweep not counted (fail-open): {e}")
+            return 0
+
+    def _build_hold_log(self, cg: CheckoutGate) -> str:
+        """The log text of a _build_gate hold."""
+        if cg.hold is not None:
+            return cg.hold.describe()
+        return (f"global gradle-build cap {self.max_parallel_gradle_builds} reached "
+                f"({cg.gradle_runs} live{', beta sweep included' if cg.sweep else ''})")
 
     def _dispatch_serial_per_checkout(self, runnable: list[Task]) -> list[Assignment]:
         """Dispatch, but never put two tasks in one checkout at the same time.
@@ -1497,7 +1567,7 @@ class Orchestrator:
             agent = self._route_for(t, busy)
             remote = agent is not None and agent.is_remote
             key = self._checkout_key(t.payload)
-            cg = self._checkout_gate(t, key, live, cap, remote=remote)
+            cg = self._checkout_gate(t, key, live, cap, remote=remote, record=True)
             if cg.wait == WAIT_CHECKOUT_BUSY:
                 print(f"[orchestrator] {t.slug}: deferred — checkout "
                       f"{key} is busy (serial per repo; {cg.reason})")
@@ -1506,10 +1576,8 @@ class Orchestrator:
                 except OSError:
                     pass      # a cosmetic note must never break the dispatch loop
                 continue
-            if cg.wait == WAIT_GRADLE_CAP:
-                print(f"[orchestrator] {t.slug}: deferred — global gradle-build "
-                      f"cap {self.max_parallel_gradle_builds} reached "
-                      f"({cg.gradle_runs} live)")
+            if cg.wait is not None:
+                print(f"[orchestrator] {t.slug}: deferred — {self._build_hold_log(cg)}")
                 continue
             # Only a row dispatch() would send needs a slot; anything else (in
             # flight, cooling down, poison to quarantine) is dispatch()'s to refuse.
@@ -1523,6 +1591,8 @@ class Orchestrator:
             a = self.dispatch(t)
             if a is None:
                 continue          # dedup/cooldown/unroutable: claims nothing
+            if self.host_guard is not None:
+                self.host_guard.started(t.slug)
             dispatched.append(a)
             busy[a.agent_id] += 1
             live.setdefault(key, []).append(a)
@@ -1630,8 +1700,13 @@ class Orchestrator:
             return i18n.t("wait.checkout_busy", label=self._checkout_label(key),
                           holder=cg.holder, reason=cg.reason)
         if wait == WAIT_GRADLE_CAP:
-            return i18n.t("wait.gradle_cap", cap=self.max_parallel_gradle_builds,
-                          n=cg.gradle_runs)
+            return i18n.t("wait.gradle_cap_sweep" if cg.sweep else "wait.gradle_cap",
+                          cap=self.max_parallel_gradle_builds, n=cg.gradle_runs)
+        if wait == WAIT_LOW_MEMORY:
+            return i18n.t("wait.low_memory", free=cg.hold.free_mb, floor=cg.hold.min_mb)
+        if wait == WAIT_HOST_IN_USE:
+            return i18n.t("wait.host_in_use", minutes=cg.hold.idle_min,
+                          clock=_clock(cg.hold.until, now))
         return i18n.t("wait.next_tick")
 
     # -- Tracker ----------------------------------------------------------
@@ -4322,6 +4397,14 @@ def resolve_dispatch_limits() -> tuple:
     return budget, cap, gradle_cap
 
 
+def local_gradle_runs(vault_root: Path) -> int:
+    """Worker runs building with gradle on this host right now, read from the
+    vault's ledger — for a process that is not the orchestrator (the beta sweep)."""
+    return Orchestrator(None, load_registry(None, base=vault_root),
+                        open_state_store(vault_root).ledger(),
+                        notify=lambda *a, **k: None).local_gradle_runs()
+
+
 def _cmd_agent_mode(orch: Orchestrator, agent_id: str, mode: str | None,
                     reason: str) -> int:
     """`agent-mode <id> [game|work] [--reason …]` — one output line. rc 2 for an
@@ -4471,7 +4554,9 @@ def _main(argv: list[str] | None = None) -> int:
                         ledger, daily_run_budget=budget,
                         max_parallel_per_repo=max(1, int(cap)),
                         max_parallel_gradle_builds=max(0, int(gradle_cap)),
-                        default_uri=args.uri, mailbox_base=base)
+                        default_uri=args.uri, mailbox_base=base,
+                        host_guard=build_guard.for_dispatch(
+                            Path(ledger.root).parent / "_state"))
 
     if args.cmd == "dispatch":
         a = orch.dispatch(Task(args.task, json.loads(args.payload)))

@@ -174,7 +174,7 @@ class QueueSnapshotTest(unittest.TestCase):
         self.assertIsNone(hold_wait({}, paused=False, usage_hold=None, budget_exceeded=False))
         self.assertEqual(sorted(WAIT_RANK), sorted([
             "next_tick", "checkout_busy", "gradle_cap", "usage_hold", "paused",
-            "budget", "cooldown", "capacity", "no_slot"]))
+            "budget", "cooldown", "capacity", "no_slot", "low_memory", "host_in_use"]))
 
     def test_no_slot_names_the_worker_and_its_slots(self):
         self.reg.get("w").concurrency = 1

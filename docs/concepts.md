@@ -163,7 +163,9 @@ the full table.
 branch while it runs ([where a run works](running.md#where-a-run-works)). Two tasks on the same repository run at the same time only when both
 declare `touches` lists that do not overlap. When one of them runs on a remote, only an
 overlap both sides declared holds the later one back. Global caps are the profile fields
-`max_parallel_per_repo` (default 2) and `max_parallel_gradle_builds`.
+`max_parallel_per_repo` (default 2) and `max_parallel_gradle_builds`, which app betas count
+toward as well. Heavy builds can also wait for free memory, or while a person is using the
+host ([Configuration](configuration.md#holding-heavy-builds-while-the-host-is-busy)).
 
 **Usage pacing.** The usage guard reads your Claude subscription's 5-hour and weekly
 utilization. It holds new dispatch (`USAGE-HOLD`) when automation runs ahead of the
