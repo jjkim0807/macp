@@ -732,9 +732,14 @@ class RequiredToolsTest(unittest.TestCase):
 
     def test_this_repo_declares_zsh(self):
         # The engine's own suite needs zsh (#285); the tracked declaration says so.
+        # Copied out of the checkout: there the answer would be origin/main's file,
+        # not the one this branch carries.
         root = Path(__file__).resolve().parents[3]
-        self.assertTrue((root / ".macp" / "requires_tools").is_file())
-        self.assertEqual(required_tools({}, root), {"zsh"})
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / ".macp").mkdir()
+        shutil.copy(root / ".macp" / "requires_tools", tmp / ".macp")
+        self.assertEqual(required_tools({}, tmp), {"zsh"})
 
     def test_loader_carries_requires_tools_only_when_present(self):
         tmp = Path(tempfile.mkdtemp())
