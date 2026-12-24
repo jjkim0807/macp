@@ -131,6 +131,15 @@ def _usage_counted(rec) -> bool:
                     for k in stages.USAGE_TOKEN_KEYS))
 
 
+def _timeout_lower_bound(rec) -> dict | None:
+    """What a timed-out stage had spent when it was killed, if its record kept
+    it (stages.USAGE_LOWER_BOUND). Never part of a sum over counted records."""
+    if not isinstance(rec, dict) or rec.get("unavailable") != "timeout":
+        return None
+    low = rec.get(stages.USAGE_LOWER_BOUND)
+    return low if _usage_counted(low) else None
+
+
 def _stage_usage(rows: dict, unavailable: Counter, runs_with_usage: int) -> dict:
     """Per stage: N counted records, how many were unavailable, Σ and median of
     the four token counters plus quota_tokens (input + cache_creation + output —
@@ -168,7 +177,9 @@ def pipeline_breakdown(runs: str | Path | None = None,
       - verify_verdicts: parse_verify_verdict tally (PASS/FAIL/SKIP/UNSTATED)
       - redispatch: run_dir count grouped by slug → tasks that ran >1x
       - stage_usage: stages.json `usage` per stage (N / unavailable / Σ / median
-        / cost) over the runs_with_usage run_dirs that carry it
+        / cost) over the runs_with_usage run_dirs that carry it. Its
+        `timeout_lower_bound` ({stage: {n, output_tokens}}) is there only when a
+        timed-out stage kept one, and is in none of the figures above
     ledger_n and run_dirs_n are both returned because they are DIFFERENT
     populations (the ledger is durable; Worker/runs/ is gitignored + ephemeral)."""
     runs = Path(runs) if runs is not None else RUNS
@@ -214,6 +225,7 @@ def pipeline_breakdown(runs: str | Path | None = None,
     slug_runs: Counter = Counter()
     usage_rows: dict = defaultdict(list)
     usage_unavailable: Counter = Counter()
+    lower_bounds: dict = {}
     runs_with_usage = 0
     for d in run_dirs:
         for st in _run_stage_calls(d):
@@ -226,6 +238,11 @@ def pipeline_breakdown(runs: str | Path | None = None,
                     usage_rows[str(st)].append(rec)
                 else:
                     usage_unavailable[str(st)] += 1
+                    low = _timeout_lower_bound(rec)
+                    if low is not None:
+                        lb = lower_bounds.setdefault(str(st), {"n": 0, "output_tokens": 0})
+                        lb["n"] += 1
+                        lb["output_tokens"] += low["output_tokens"]
         for st, art in stages.STAGE_ARTIFACT.items():
             p = d / art
             if p.exists():
@@ -236,6 +253,9 @@ def pipeline_breakdown(runs: str | Path | None = None,
             verify_verdicts[verdict or "UNSTATED"] += 1
         slug_runs[_slug_of(d.name)] += 1
     multi = {s: n for s, n in slug_runs.items() if n > 1}
+    stage_usage = _stage_usage(usage_rows, usage_unavailable, runs_with_usage)
+    if lower_bounds:
+        stage_usage["timeout_lower_bound"] = lower_bounds
 
     return {
         "ledger_n": len(led),
@@ -250,7 +270,7 @@ def pipeline_breakdown(runs: str | Path | None = None,
         "verify_verdicts": dict(verify_verdicts),
         "redispatch": {"run_dirs": len(run_dirs), "distinct_slugs": len(slug_runs),
                        "redispatched_slugs": len(multi), "multi": multi},
-        "stage_usage": _stage_usage(usage_rows, usage_unavailable, runs_with_usage),
+        "stage_usage": stage_usage,
     }
 
 
@@ -552,6 +572,13 @@ def _usage_lines(bd: dict, order: list[str]) -> list[str]:
             if r.get("cost_n", r["n"]) < r["n"]:
                 cost += f" ({r['cost_n']}/{r['n']})"
         lines.append(f"| {st} | {r['n']} | {r['unavailable']} | {' | '.join(cells)} | {cost} |")
+    low = su.get("timeout_lower_bound") or {}
+    if low:
+        by_stage = ", ".join(f"{st} {low[st]['n']}건 {_num(low[st]['output_tokens'])}"
+                             for st in order + sorted(set(low) - set(order)) if st in low)
+        lines += ["", f"- 시간 초과로 끊긴 스테이지의 최소값(위 표의 합계·중앙값에 없음): "
+                      f"{sum(v['n'] for v in low.values())}건 · output 최소 "
+                      f"{_num(sum(v['output_tokens'] for v in low.values()))} ({by_stage})"]
     return lines + [""]
 
 
