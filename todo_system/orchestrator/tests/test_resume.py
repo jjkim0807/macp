@@ -36,17 +36,25 @@ from pathlib import Path
 from unittest import mock
 
 from todo_system import cli, notify_format
-from todo_system.orchestrator import resume
+from todo_system.orchestrator import message as m
+from todo_system.orchestrator import resume, stages, tasks
 from todo_system.orchestrator.mailbox import FileMailbox
-from todo_system.orchestrator.orchestrator import Orchestrator, _parse_ts
+from todo_system.orchestrator.orchestrator import Orchestrator, Task, _parse_ts
 from todo_system.orchestrator.registry import Registry
 from todo_system.orchestrator.assignment import (
     AWAITING_HUMAN,
     DONE,
     FAILED,
     IN_PROGRESS,
+    REJECTED,
+    RESUMED_SCHEDULED,
     Assignment,
     Ledger,
+)
+from todo_system.orchestrator.tests.test_runner_delegate_verdict import (
+    BLOCKER,
+    _Lane,
+    delegate_md,
 )
 
 NOW = dt.datetime(2026, 9, 25, 21, 0, 0, tzinfo=dt.timezone.utc)
@@ -816,6 +824,205 @@ class OrchestratorHookTest(VaultFixture):
         self.assertEqual(out["resumed"], ["lowturnover"])
         self.assertEqual(order, ["resumes", "dispatch"])
         self.assertEqual(self.ledger.load("lowturnover").state, FAILED)
+
+
+class ResumedAfterMergeTest(_Lane):
+    """A resumed task is not closed by the PR that merged before the resume.
+
+    `_Lane` drives the real path (dispatch, runner, collect) for a vault delegate
+    task `t` with `next` waiting for it. The first run does half the work: its PR
+    merges and it stops with a blocker. The resume clears the blocker, so the merged
+    PR used to be all `reconcile_merged` looked at. Only the agent, git and GitHub
+    are faked; `merged_at` is what GitHub says about the branch's latest PR.
+    """
+
+    PAYLOAD = {"summary": "t", "branch": "worker/t", "task_path": "",
+               "worker_mode": "delegate", "auto_merge": True}
+
+    def setUp(self):
+        super().setUp()
+        self.merged_at: str | None = "2026-01-01T00:00:00Z"
+
+    @contextlib.contextmanager
+    def _github(self):
+        with mock.patch.object(stages, "gh_pr_merged",
+                               side_effect=lambda *a, **k: self.merged), \
+                mock.patch.object(stages, "gh_pr_merged_at",
+                                  side_effect=lambda *a, **k: self.merged_at) as at, \
+                mock.patch.object(stages, "gh_pr_state",
+                                  side_effect=lambda *a, **k: "MERGED" if self.merged else "OPEN"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            yield at
+
+    def _tick(self, *, hold: str | None = None) -> dict:
+        with self._github(), \
+                mock.patch.object(resume, "current_branch", return_value="main"), \
+                mock.patch.object(self.orch, "usage_hold", return_value=hold), \
+                mock.patch.object(self.orch, "_beta_sweep_tick"), \
+                mock.patch.object(self.orch, "_server_deploy_watch_tick", return_value=[]):
+            return self.orch.tick([Task("t", dict(self.PAYLOAD))])
+
+    def _age_row(self, hours: float):
+        """Make `t`'s row this old, past any cooldown."""
+        row = self.ledger.load("t")
+        row.updated_ts = (dt.datetime.now().astimezone()
+                          - dt.timedelta(hours=hours)).isoformat()
+        self.ledger.save(row)
+
+    def _slots(self, n: int):
+        self.mb.send(m.Envelope(to=m.ORCHESTRATOR, type=m.HEARTBEAT, frm="w",
+                                payload={"slots": {"max": n, "used": 0}}))
+
+    def _park_with_merged_pr(self):
+        self._start()
+        self._run(delegate_md("fail", BLOCKER))
+        self._tick()
+        row = self.ledger.load("t")
+        self.assertEqual((row.state, row.blocked_on, self.merged),
+                         (AWAITING_HUMAN, BLOCKER, True))
+
+    def _resume_and_dispatch(self):
+        self._park_with_merged_pr()
+        resume.schedule(self.tmp, "t")
+        out = self._tick()
+        self.assertEqual((out["resumed"], len(out["dispatched"])), (["t"], 1))
+
+    def _row(self, state: str, *, resumed_ts=None, **kwargs):
+        """`t` with a merged PR, resumed at `resumed_ts` (None = never)."""
+        self._p("t")
+        self.merged = True
+        history = [] if resumed_ts is None else [
+            {"ts": resumed_ts, "type": RESUMED_SCHEDULED, "from": "orchestrator"},
+            {"ts": resumed_ts, "type": "FAIL", "from": "w"}]
+        self.ledger.save(Assignment(
+            task_id="t", agent_id="w", corr_id="c", kind="ai-local", state=state,
+            payload=dict(self.PAYLOAD), history=history, **kwargs))
+
+    def _sweep(self) -> tuple[list[str], int]:
+        """reconcile_merged once: (closed slugs, merge-time lookups it made)."""
+        with self._github() as at:
+            return [a.task_id for a in self.orch.reconcile_merged()], at.call_count
+
+    # -- the two reproductions -------------------------------------------------
+    def test_a_resume_held_by_usage_stays_open(self):
+        self._park_with_merged_pr()
+        resume.schedule(self.tmp, "t")
+        out = self._tick(hold="5h window")
+        self.assertEqual((out["resumed"], out["dispatched"]), (["t"], []))
+        self._assert_still_open()
+        self.assertEqual(self.ledger.load("t").state, FAILED)
+        self.assertEqual(len(self._tick()["dispatched"]), 1)    # hold over: it runs
+
+    def test_a_resume_without_a_free_slot_stays_open(self):
+        self._park_with_merged_pr()
+        resume.schedule(self.tmp, "t")
+        self._slots(0)
+        out = self._tick()
+        self.assertEqual((out["resumed"], out["dispatched"]), (["t"], []))
+        self._assert_still_open()
+        self.assertEqual(self.ledger.load("t").state, FAILED)
+        self._slots(1)
+        self.assertEqual(len(self._tick()["dispatched"]), 1)
+
+    def test_a_resumed_run_that_fails_is_retried_up_to_the_usual_limits(self):
+        self._resume_and_dispatch()
+        limit = self.orch.poison_threshold * self.orch.max_attempts
+        runs = 0
+        while self.ledger.load("t").state != AWAITING_HUMAN and runs <= limit:
+            self.assertEqual(self._run(delegate_md("fail")).type, "FAIL")
+            runs += 1
+            self._tick()                    # an in-place retry, a cooldown or the quarantine
+            self._assert_still_open()
+            if self.ledger.load("t").state == FAILED:
+                self._age_row(7)            # past the longest cooldown
+                self._tick()
+                self._assert_still_open()
+        self.assertEqual(runs, limit)
+        self.assertEqual(self.ledger.load("t").history[-1]["type"], "quarantined-poison")
+        self._tick()
+        self._assert_still_open()
+
+    # -- what still closes a resumed task --------------------------------------
+    def test_a_pr_merged_after_the_resume_closes_it(self):
+        self._resume_and_dispatch()
+        self.merged_at = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)
+                          ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for _ in range(self.orch.max_attempts):
+            self._run(delegate_md("fail"))
+            out = self._tick()
+        self.assertEqual([a.task_id for a in out["reconciled"]], ["t"])
+        self.assertEqual(tasks.task_status("t"), "done")
+        self.assertEqual(self._unblocked(), [("next", "auto")])
+
+    def test_a_resumed_run_with_nothing_left_to_do_closes_it_once(self):
+        self._resume_and_dispatch()
+        nothing = {"commits": 0, "pushed": False, "pr_url": None, "note": "no commits"}
+        with mock.patch.object(self, "_publish", return_value=nothing):
+            end = self._run(delegate_md("pass"))
+        self.assertEqual(end.type, "RESULT", end.payload)
+        self.assertFalse(end.payload.get("review_required"), end.payload)
+        self._tick()
+        self.assertEqual((self.ledger.load("t").state, tasks.task_status("t")),
+                         (DONE, "done"))
+        for hours in (7, 48):
+            self._age_row(hours)
+            self.assertEqual(self._tick()["dispatched"], [])
+
+    def test_the_merge_and_resume_times_are_compared_across_zones(self):
+        for merged_at, closes in (("2026-12-24T00:59:59Z", False),
+                                  ("2026-12-24T01:00:00Z", False),
+                                  ("2026-12-24T01:00:01Z", True),
+                                  ("2026-12-24T09:59:59+09:00", False),
+                                  ("2026-12-24T10:00:01+09:00", True)):
+            with self.subTest(merged_at=merged_at):
+                self.setUp()
+                self._row(FAILED, resumed_ts="2026-12-24T10:00:00+09:00")
+                self.merged_at = merged_at
+                self.assertEqual(self._sweep()[0], ["t"] if closes else [])
+                self.assertEqual(tasks.task_status("t"), "done" if closes else "open")
+
+    def test_the_latest_resume_counts(self):
+        self._row(FAILED, resumed_ts="2026-12-24T10:00:00+09:00")
+        row = self.ledger.load("t")
+        row.history.append({"ts": "2026-12-25T10:00:00+09:00", "type": RESUMED_SCHEDULED})
+        self.ledger.save(row)
+        self.merged_at = "2026-12-24T12:00:00Z"
+        self.assertEqual(self._sweep()[0], [])
+
+    def test_an_unknown_merge_time_waits_for_the_next_tick(self):
+        self._row(FAILED, resumed_ts="2026-12-24T10:00:00+09:00")
+        for unknown in (None, "not a time"):
+            self.merged_at = unknown
+            self.assertEqual(self._sweep()[0], [])
+            self.assertEqual(tasks.task_status("t"), "open")
+        self.merged_at = "2026-12-24T02:00:00Z"
+        self.assertEqual(self._sweep()[0], ["t"])
+
+    def test_a_task_a_person_closed_ends_even_after_a_resume(self):
+        for state in (FAILED, REJECTED, AWAITING_HUMAN):
+            with self.subTest(state):
+                self.setUp()
+                self._row(state, resumed_ts="2026-12-24T10:00:00+09:00")
+                self._edit("t", status="done")
+                self.assertEqual(self._sweep()[0], ["t"])
+                self.assertEqual(self.ledger.load("t").state, DONE)
+
+    # -- what the resume rule leaves alone -------------------------------------
+    def test_a_row_never_resumed_closes_as_before_without_another_gh_call(self):
+        for state in (FAILED, REJECTED, AWAITING_HUMAN):
+            with self.subTest(state):
+                self.setUp()
+                self._row(state)
+                self.assertEqual(self._sweep(), (["t"], 0))
+                self.assertEqual(tasks.task_status("t"), "done")
+
+    def test_a_blocker_still_parks_the_row(self):
+        for resumed_ts in (None, "2026-12-24T10:00:00+09:00"):
+            with self.subTest(resumed_ts=resumed_ts):
+                self.setUp()
+                self._row(FAILED, resumed_ts=resumed_ts, blocked_on=BLOCKER)
+                self.assertEqual(self._sweep(), ([], 0))
+                self.assertEqual(self.ledger.load("t").state, AWAITING_HUMAN)
 
 
 class CliResumeTest(VaultFixture):
