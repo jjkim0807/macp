@@ -232,11 +232,19 @@ def _parse_ts(ts) -> float:
         return 0.0
 
 
-def _last_resume(a: Assignment | None) -> dict | None:
-    """The row's latest `resumed-scheduled` history entry (resume.consume), or
-    None for a task never resumed. dispatch() carries it onto the next row."""
+# Key on the REJECT history entry of a person's "run it again" (`human reply
+# --status reject` on a parked row): when they answered. collect() adds it; an
+# agent's own REJECT has none. Wire format (git-tracked ledger JSON).
+_ANSWERED_TS = "answered_ts"
+
+
+def _last_restart(a: Assignment | None) -> dict | None:
+    """The history entry of the last time a person had this task run again: a
+    `resumed-scheduled` (resume.consume) or a REJECT with `_ANSWERED_TS`. None if
+    nobody did. dispatch() carries it onto the next row."""
     return next((h for h in reversed(getattr(a, "history", None) or [])
-                 if isinstance(h, dict) and h.get("type") == RESUMED_SCHEDULED), None)
+                 if isinstance(h, dict)
+                 and (h.get("type") == RESUMED_SCHEDULED or _ANSWERED_TS in h)), None)
 
 
 def _local_iso(ts) -> str:
@@ -1248,11 +1256,11 @@ class Orchestrator:
             # REJECTED this task from being picked again (_pick_remote,
             # overflow_eligible).
             a.rerouted_from = dict(existing.rerouted_from)
-        resumed = _last_resume(existing)
-        if resumed is not None:
-            # A new row starts with an empty history. Keep when the task was
-            # resumed: reconcile_merged must not close it on an older PR.
-            a.history.append(dict(resumed))
+        restart = _last_restart(existing)
+        if restart is not None:
+            # A new row starts with an empty history. Keep when a person had the
+            # task run again: reconcile_merged must not close it on an older PR.
+            a.history.append(dict(restart))
         if existing and existing.state in (FAILED, REJECTED):
             # carry the accumulated count forward; only a real failure escalates it
             # (a capacity limit preserves it but doesn't count against the task).
@@ -1840,7 +1848,14 @@ class Orchestrator:
                 continue
             a = self.ledger.load(msg.task_id)
             if a and (not a.corr_id or a.corr_id == msg.corr_id):
+                parked = a.state == AWAITING_HUMAN
                 if a.apply_reply(msg):
+                    if parked and msg.type == m.REJECT:
+                        # "Run it again" from a person. Told apart by the row's
+                        # state, not the sender: the documented command answers as
+                        # `--agent worker-default`. The envelope's own time, so a
+                        # PR merged between the answer and this tick still counts.
+                        a.history[-1][_ANSWERED_TS] = msg.ts
                     self._adopt_renamed_branch(a, msg)
                     # Before the outcome is routed: a FAIL that carries a pick
                     # retries below and a RESULT closes, and both need the line
@@ -3168,11 +3183,13 @@ class Orchestrator:
         blocker) instead of closed; once the human closes the md, the "todo
         already closed" path below ends it.
 
-        A resume (`cli resume`) clears that blocker to get the rest done, so for a
-        resumed row only a PR merged AFTER the resume is evidence. The older one is
-        the half that had already landed; closing on it dropped the rest before the
-        new run started (a hold, no free slot) or after it failed. When the merge
-        time cannot be read the row stays as it is and the next tick asks again."""
+        A resume (`cli resume`) or a person's `human reply --status reject` clears
+        that blocker to get the rest done, so for such a row (_last_restart) only a
+        PR merged AFTER the resume or the answer is evidence. The older one is the
+        half that had already landed; closing on it dropped the rest before the new
+        run started (a cooldown, a hold, no free slot) or after it failed. When
+        either time cannot be read the row stays as it is and the next tick asks
+        again. A running agent's own REJECT is not such an answer."""
         reconciled: list[Assignment] = []
         skips = _SkipTally("reconcile_merged")
         try:
@@ -3243,16 +3260,17 @@ class Orchestrator:
                             continue     # updated_ts kept: the park time stays the park time
                         note = ("reconciled: todo already closed — PR merged; the blocked_on "
                                 "step was finished by a human")
-                    elif (resumed := _last_resume(a)) is not None:
-                        # Merged, but was it before the resume (see the docstring)?
-                        # Only a resumed row pays for the second gh call.
+                    elif (restart := _last_restart(a)) is not None:
+                        # Merged, but was it before the restart (see the docstring)?
+                        # Only a restarted row pays for the second gh call.
                         if tasks.is_closed(tasks.task_status(a.task_id)):
-                            note = "reconciled: todo already closed — task had been resumed"
+                            note = "reconciled: todo already closed — task had been restarted"
                         else:
                             merged_at = stages._iso_to_epoch(stages.gh_pr_merged_at(branch, repo))
-                            resumed_at = stages._iso_to_epoch(resumed.get("ts"))
-                            if merged_at is None or resumed_at is None \
-                                    or merged_at <= resumed_at:
+                            restarted_at = stages._iso_to_epoch(
+                                restart.get(_ANSWERED_TS, restart.get("ts")))
+                            if merged_at is None or restarted_at is None \
+                                    or merged_at <= restarted_at:
                                 continue
                     # BEFORE the mutations below, deliberately: the episode quotes
                     # the parked-time last_note/updated_ts, which they overwrite.
