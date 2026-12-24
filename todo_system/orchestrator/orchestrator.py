@@ -32,7 +32,7 @@ from .atomic_io import atomic_write_text
 from .dashboard import _MERGED_BUT_BLOCKED
 from .assignment import (
     ACCEPTED, ASSIGN_TTL_S, AWAITING_HUMAN, DISPATCHED, DONE, FAILED, IN_PROGRESS,
-    REJECTED, REQUEUED, Assignment, Ledger, is_requeued,
+    REJECTED, REQUEUED, RESUMED_SCHEDULED, Assignment, Ledger, is_requeued,
 )
 from . import build_guard
 from .lease import Lease
@@ -230,6 +230,13 @@ def _parse_ts(ts) -> float:
         return dt.datetime.fromisoformat(ts).timestamp()
     except (TypeError, ValueError):
         return 0.0
+
+
+def _last_resume(a: Assignment | None) -> dict | None:
+    """The row's latest `resumed-scheduled` history entry (resume.consume), or
+    None for a task never resumed. dispatch() carries it onto the next row."""
+    return next((h for h in reversed(getattr(a, "history", None) or [])
+                 if isinstance(h, dict) and h.get("type") == RESUMED_SCHEDULED), None)
 
 
 def _local_iso(ts) -> str:
@@ -1241,6 +1248,11 @@ class Orchestrator:
             # REJECTED this task from being picked again (_pick_remote,
             # overflow_eligible).
             a.rerouted_from = dict(existing.rerouted_from)
+        resumed = _last_resume(existing)
+        if resumed is not None:
+            # A new row starts with an empty history. Keep when the task was
+            # resumed: reconcile_merged must not close it on an older PR.
+            a.history.append(dict(resumed))
         if existing and existing.state in (FAILED, REJECTED):
             # carry the accumulated count forward; only a real failure escalates it
             # (a capacity limit preserves it but doesn't count against the task).
@@ -3154,7 +3166,13 @@ class Orchestrator:
         while the Funnel stayed off. So a merged row with a blocker whose todo is
         still open is parked (AWAITING_HUMAN, where Orchestrator.md shows the
         blocker) instead of closed; once the human closes the md, the "todo
-        already closed" path below ends it."""
+        already closed" path below ends it.
+
+        A resume (`cli resume`) clears that blocker to get the rest done, so for a
+        resumed row only a PR merged AFTER the resume is evidence. The older one is
+        the half that had already landed; closing on it dropped the rest before the
+        new run started (a hold, no free slot) or after it failed. When the merge
+        time cannot be read the row stays as it is and the next tick asks again."""
         reconciled: list[Assignment] = []
         skips = _SkipTally("reconcile_merged")
         try:
@@ -3225,6 +3243,17 @@ class Orchestrator:
                             continue     # updated_ts kept: the park time stays the park time
                         note = ("reconciled: todo already closed — PR merged; the blocked_on "
                                 "step was finished by a human")
+                    elif (resumed := _last_resume(a)) is not None:
+                        # Merged, but was it before the resume (see the docstring)?
+                        # Only a resumed row pays for the second gh call.
+                        if tasks.is_closed(tasks.task_status(a.task_id)):
+                            note = "reconciled: todo already closed — task had been resumed"
+                        else:
+                            merged_at = stages._iso_to_epoch(stages.gh_pr_merged_at(branch, repo))
+                            resumed_at = stages._iso_to_epoch(resumed.get("ts"))
+                            if merged_at is None or resumed_at is None \
+                                    or merged_at <= resumed_at:
+                                continue
                     # BEFORE the mutations below, deliberately: the episode quotes
                     # the parked-time last_note/updated_ts, which they overwrite.
                     self._record_false_alarm(a, note)
