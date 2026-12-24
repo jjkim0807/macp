@@ -127,6 +127,7 @@ A task with no `worker_mode` belongs to you.
 | `touches` | a **YAML list** of repo-relative paths or globs. Same-repo tasks run in parallel only when their lists do not overlap |
 | `acceptance_criteria` | list of checks verify must see pass |
 | `model_tier` | `heavy` · `standard` · `light`. Otherwise inferred (see [How it works](concepts.md#choosing-resources)) |
+| `stage_timeout_min` | time limit in whole minutes, applied to each stage separately, not to the whole run. Left out (or not a positive integer): the `model_tier` default — heavy 180, standard 120, light 60. The runner never goes below 60. Keep it at 254 or less: above that, a runner still working can be taken for dead and restarted, and `cli validate` warns. Work that needs more belongs in `long_job` |
 | `long_job` | a shell command that outlives a stage (data collection, a long benchmark). The runner starts it detached and resumes the task when it ends. Starting and checking the job continue through a usage hold |
 | `bypass_guard` | `true` lets this one task through a usage-pacing hold |
 | `requires_tools` | host tools the run needs, as a list or `"zsh, gh"`. A remote runner that reported one of them missing is not picked; the repo can declare the same for all its tasks in `.macp/requires_tools`. See [Running — Several machines](running.md#runner-tools) |
