@@ -2114,6 +2114,13 @@ class StagedExecutor(ClaudeCodeExecutor):
                 last_stage = completed[-1] if completed else "report"
                 merged = stages.merge_landed(run_dir, last_stage,
                                              branch=branch, repo=repo_url)
+                if merged is True and stages.merged_pr_predates_work(
+                        repo, branch, repo_url):
+                    # A re-run: the merged PR is an earlier run's, and this run's
+                    # commits are not in it. Not landed, so no beta and no close.
+                    progress(f"landed gate: the merged PR of {branch} is older than "
+                             "this run's commits — not counted as this run's merge")
+                    merged = False
                 if merged is not True:
                     # A PROVEN no-op is not a park. The agent declared
                     # `no_op: true` AND the branch carries 0 commits (no_op_run

@@ -1376,6 +1376,9 @@ def merge_landed(run_dir: Path, last_stage: str,
     Trusting the artifact alone is what parked already-merged PRs as
     awaiting_human (5e-1 #11, 5e-3 #12: 'gate-bypass false-negative').
 
+    True is about the branch's latest PR, which on a re-run can be an earlier
+    run's: the runner checks a True with `merged_pr_predates_work`.
+
     The artifact varies by pipeline (report.md for auto, quick.md for quick,
     delegate.md for delegate) — read the RIGHT one via STAGE_ARTIFACT."""
     if branch:
@@ -1385,6 +1388,65 @@ def merge_landed(run_dir: Path, last_stage: str,
     art = Path(run_dir) / STAGE_ARTIFACT.get(last_stage, "report.md")
     return parse_report_merged(art.read_text(encoding="utf-8", errors="replace")) \
         if art.exists() else None
+
+
+def _gh_pr_merge_point(branch: str, repo: str | None = None,
+                       cwd: Path | str | None = None) -> tuple[str, str] | None:
+    """`(mergedAt, headRefOid)` of the merged PR for `branch`, or None.
+
+    One query for both, so they are always about the same PR. None is UNKNOWN in
+    `gh_pr_merged_at`'s sense (which also explains `cwd`): any failure, or a PR
+    that has not merged."""
+    args = ["gh", "pr", "view", branch, "--json", "mergedAt,headRefOid"]
+    if repo:
+        args += ["--repo", repo]
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, cwd=cwd,
+                           encoding="utf-8", errors="replace", timeout=30)
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if not isinstance(data, dict) or not data.get("mergedAt") or not data.get("headRefOid"):
+        return None
+    return str(data["mergedAt"]), str(data["headRefOid"])
+
+
+def merged_pr_predates_work(repo_dir: Path, branch: str,
+                            repo: str | None = None) -> bool:
+    """True when `branch`'s merged PR provably does not hold its newest commits.
+
+    `gh pr view <branch>` answers with the branch's latest PR, whichever run
+    opened it. A task run again after its PR merged reuses the name, so if the
+    new push or the new PR fails, "MERGED" is about the OLD work: the run closed
+    as done and its commits stayed where nobody looks. Callers ask this after
+    GitHub said MERGED, before believing it for this run.
+
+    The rule is `_already_squash_merged`'s: a commit newer than `mergedAt` cannot
+    be in that PR. One exception decides first: a branch tip the PR's head
+    contains did land, whatever the clocks say (a runner clock ahead of GitHub's
+    must not park a merged run).
+
+    Only a proof is True. No commits beyond origin/<default>, or anything that
+    cannot be read, is False, and the caller's answer stands: a `gh` hiccup must
+    not send a merged PR to a human. Never raises."""
+    try:
+        made = _git(repo_dir, "log", "--format=%cI",
+                    f"origin/{default_branch(repo_dir)}..refs/heads/{branch}")
+        if made.returncode != 0 or not (made.stdout or "").split():
+            return False                    # unknown, or nothing new to lose
+        point = _gh_pr_merge_point(branch, repo, cwd=repo_dir)
+        if point is None:
+            return False
+        merged_epoch = _iso_to_epoch(point[0])
+        dates = [_iso_to_epoch(d) for d in made.stdout.split()]
+        if merged_epoch is None or None in dates or max(dates) <= merged_epoch:
+            return False
+        # rc 1 = not contained; 128 = a head this clone never had, which cannot
+        # contain commits made after it merged either.
+        return _git(repo_dir, "merge-base", "--is-ancestor",
+                    f"refs/heads/{branch}", point[1]).returncode in (1, 128)
+    except Exception:       # noqa: BLE001 — unproven, never a reason to fail a run
+        return False
 
 
 # Every git call gets a wall-clock ceiling. On 2026-09-25 the runner's cgroup went
@@ -2370,6 +2432,8 @@ def branch_missing_on_origin(branch: str, *, repo_dir: Path | None = None,
 
     The second half matters because a squash-merge with `--delete-branch` also
     leaves origin without the branch: that is a landed run, not a push failure.
+    With a checkout to ask (`repo_dir`), a MERGED PR older than the branch's
+    commits (`merged_pr_predates_work`) is an earlier run's and excuses nothing.
     Any unknown (ls-remote failed) answers False, so the caller keeps its
     existing note. Never raises."""
     try:
@@ -2381,8 +2445,10 @@ def branch_missing_on_origin(branch: str, *, repo_dir: Path | None = None,
                 return False    # nothing was committed, so nothing failed to push
         if remote_branch_state(branch, repo_dir=repo_dir, url=url) is not False:
             return False
-        return gh_pr_state(branch, repo=gh_repo or url,
-                           cwd=repo_dir) != "MERGED"
+        if gh_pr_state(branch, repo=gh_repo or url, cwd=repo_dir) != "MERGED":
+            return True
+        return repo_dir is not None and merged_pr_predates_work(
+            repo_dir, branch, gh_repo or url)
     except Exception:       # noqa: BLE001 — a diagnosis must never break a run
         return False
 
