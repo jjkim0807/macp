@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from todo_system import usage_value
 from todo_system.orchestrator import metrics, stages
 
 
@@ -306,6 +307,71 @@ class StageUsageBreakdownTest(unittest.TestCase):
         self.assertLess(md.index("## 스테이지별 분해 (pipeline breakdown)"),
                         md.index("### 스테이지별 토큰 usage"))
         self.assertIn("| research | 2 | 0 |", md)
+
+
+class TimeoutLowerBoundTest(unittest.TestCase):
+    """A timed-out stage's `lower_bound` shows on its own line and moves no
+    other figure. Each case is the same run dirs written with and without it."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.led = self.tmp / "led"
+        self.led.mkdir()
+
+    def _runs(self, name: str, *lows) -> Path:
+        """One run dir with a finished stage of each kind, then one timed-out
+        implement per item of `lows` (None = the bare record)."""
+        runs = self.tmp / name
+        runs.mkdir()
+        _run_usage_fixture(runs, "20261225T000000-ok", _full(
+            _usage(10, 20, 30, 40, 0.5), _usage(1, 2, 3, 4, 0.1)))
+        for i, low in enumerate(lows, 1):
+            rec = {"unavailable": "timeout"}
+            if low is not None:
+                rec[stages.USAGE_LOWER_BOUND] = low
+            _run_usage_fixture(runs, f"20261225T00000{i}-cut{i}",
+                               _full(_usage(5, 5, 5, 5, 0.2), _usage(1, 1, 1, 1, 0.1))
+                               | {"implement": rec})
+        return runs
+
+    def _breakdown(self, runs: Path) -> dict:
+        return metrics.pipeline_breakdown(runs=runs, ledger=self.led)
+
+    def test_the_existing_figures_do_not_move(self):
+        bare = self._runs("bare", None, None)
+        low = self._runs("low", _usage(1000, 1200, 3000, 4000, None),
+                         _usage(1000, 34, 3000, 4000, 9.0))
+        b, w = self._breakdown(bare), self._breakdown(low)
+        self.assertEqual(w["stage_usage"].pop("timeout_lower_bound"),
+                         {"implement": {"n": 2, "output_tokens": 1234}})
+        drop = lambda d: {k: v for k, v in d.items() if k != "stage_bytes"}  # noqa: E731
+        self.assertEqual(drop(w), drop(b))
+        self.assertEqual((w["stage_usage"]["stages"]["implement"]["n"],
+                          w["stage_usage"]["stages"]["implement"]["unavailable"]), (1, 2))
+        self.assertEqual(metrics.report_stage_share(low), metrics.report_stage_share(bare))
+        self.assertEqual(metrics.verify_fail_retry_cost(low),
+                         metrics.verify_fail_retry_cost(bare))
+        name = "20261225T000001-cut1"
+        self.assertEqual(usage_value.run_usage(low / name), usage_value.run_usage(bare / name))
+        self.assertEqual(usage_value.run_usage(low / name), (6, 2, 1))
+
+    def test_one_line_apart_from_the_table_and_none_without_a_lower_bound(self):
+        order = list(stages.STAGES_AUTO)
+        bare = metrics._usage_lines(self._breakdown(self._runs("bare", None, None)), order)
+        low = metrics._usage_lines(self._breakdown(self._runs(
+            "low", _usage(1, 1200, 1, 1, None), _usage(1, 34, 1, 1, None))), order)
+        line = ("- 시간 초과로 끊긴 스테이지의 최소값(위 표의 합계·중앙값에 없음): "
+                "2건 · output 최소 1,234 (implement 2건 1,234)")
+        self.assertEqual(low, bare[:-1] + ["", line, ""])
+        self.assertNotIn("최소값", "\n".join(bare))
+
+    def test_only_a_whole_lower_bound_beside_a_timeout_counts(self):
+        runs = self._runs("odd", "not a dict", {"output_tokens": 7}, None)
+        _run_usage_fixture(runs, "20261225T000009-other", {"implement": {
+            "unavailable": "transcript not found",
+            stages.USAGE_LOWER_BOUND: _usage(1, 7, 1, 1, None)}})
+        self.assertNotIn("timeout_lower_bound", self._breakdown(runs)["stage_usage"])
 
 
 _FULL = list(stages.STAGES_AUTO)

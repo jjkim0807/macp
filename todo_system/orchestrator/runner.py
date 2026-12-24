@@ -1740,7 +1740,11 @@ class StagedExecutor(ClaudeCodeExecutor):
                         # resumes on origin/<branch> rather than restarting from scratch.
                         # argv is on the TimeoutExpired's .cmd (run_stage_subprocess set
                         # it); report_usage flows it to the same stages.record_stage_usage.
-                        backend.report_usage(stage, run_dir, e.cmd, timed_out=True)
+                        # The env names the account dir the transcript is in: what the
+                        # stage spent until the kill is kept as a lower bound.
+                        backend.report_usage(
+                            stage, run_dir, e.cmd, env=stage_env, timed_out=True,
+                            duration_ms=int((time.monotonic() - stage_started) * 1000))
                         partial = getattr(e, "stdout", None) or ""
                         if isinstance(partial, bytes):
                             partial = partial.decode("utf-8", "replace")

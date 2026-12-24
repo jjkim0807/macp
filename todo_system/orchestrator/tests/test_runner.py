@@ -2167,17 +2167,43 @@ class StageUsageLoopTest(unittest.TestCase):
         self.assertEqual(got["progress"]["completed"], ["implement"])
 
     def test_timeout_is_unavailable_and_the_timeout_path_is_unchanged(self):
+        """From the runner's TimeoutExpired arm to stages.json. The transcript sits
+        in the run's account dir (_account_env's CLAUDE_CONFIG_DIR) while the
+        runner process itself points at another one, so the lower bound is there
+        only if the arm hands the stage env on."""
         legs = _claude_fixture("success")["legs"]
         self._plant(legs["text_sid"])        # a transcript exists — still unavailable
+        whole = self._run(legs["text_sid"])["progress"]["usage"]["implement"]
+        elsewhere = mock.patch.dict(os.environ,
+                                    {"CLAUDE_CONFIG_DIR": str(self.tmp / "default-account")})
         for partial in ("", "partial stage output before the kill"):
-            got = self._run(legs["text_sid"], timeout_output=partial)
+            got = self._run(legs["text_sid"], timeout_output=partial, patches=(elsewhere,))
             ref = self._run(legs["text"], timeout_output=partial)
             self._assert_reads_unchanged(f"timeout {partial!r}", got, ref)
-            self.assertEqual(got["progress"]["usage"],
-                             {"implement": {"unavailable": "timeout"}})
+            rec = got["progress"]["usage"]["implement"]
+            self.assertEqual(list(got["progress"]["usage"]), ["implement"])
+            self.assertEqual(set(rec), {"unavailable", "lower_bound"})
+            self.assertEqual(rec["unavailable"], "timeout")
+            self.assertEqual(tuple(rec["lower_bound"]), stages.USAGE_KEYS)
+            self.assertIsInstance(rec["lower_bound"]["duration_ms"], int)
+            self.assertGreaterEqual(rec["lower_bound"]["duration_ms"], 0)
+            self.assertEqual({**rec["lower_bound"], "duration_ms": None},
+                             {**whole, "duration_ms": None})
             self.assertTrue(got["out"].payload.get("timed_out"))
             self.assertEqual(got["progress"]["timed_out_stage"], "implement")
             self.assertIn(f"(timeout after 7200s) ===\n{partial}\n", got["run_log"])
+
+    def test_timeout_without_a_readable_transcript_is_the_bare_record(self):
+        legs = _claude_fixture("success")["legs"]
+        ref = self._run(legs["text"], timeout_output="x")
+        got = self._run(legs["text_sid"], timeout_output="x")     # nothing planted
+        self._assert_reads_unchanged("no transcript", got, ref)
+        self.assertEqual(got["progress"]["usage"], {"implement": {"unavailable": "timeout"}})
+        self._plant(legs["text_sid"])
+        got = self._run(legs["text_sid"], timeout_output="x", patches=(
+            mock.patch.object(stages, "transcript_usage", side_effect=ValueError("bad")),))
+        self._assert_reads_unchanged("raising reader", got, ref)
+        self.assertEqual(got["progress"]["usage"], {"implement": {"unavailable": "timeout"}})
 
     def test_a_crashed_cli_leaves_unavailable(self):
         legs = _claude_fixture("cli_crash")["legs"]

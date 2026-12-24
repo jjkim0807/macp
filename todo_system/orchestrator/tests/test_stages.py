@@ -4724,10 +4724,51 @@ class RecordStageUsageTest(unittest.TestCase):
                          {"unavailable": "no usage in transcript (rc=1)"})
         self.assertEqual(stages.stage_usage(self.argv, env=self.env, returncode=0),
                          {"unavailable": "no usage in transcript"})
-        # a timeout is unavailable even when a (partial) transcript is there
+        # a timeout is unavailable even when a (partial) transcript is there: what
+        # the transcript holds goes under `lower_bound`, never to the top level
         self._plant(_asst("a", output_tokens=9))
-        self.assertEqual(stages.stage_usage(self.argv, env=self.env, timed_out=True),
-                         {"unavailable": "timeout"})
+        self.assertEqual(
+            stages.stage_usage(self.argv, env=self.env, duration_ms=77, timed_out=True),
+            {"unavailable": "timeout",
+             "lower_bound": {"input_tokens": 0, "output_tokens": 9,
+                             "cache_creation_input_tokens": 0,
+                             "cache_read_input_tokens": 0, "num_turns": 1,
+                             "duration_ms": 77, "model": "m-1",
+                             "session_id": self.sid, "total_cost_usd": None}})
+
+    def test_timeout_lower_bound_cost_comes_only_from_the_transcript(self):
+        self._plant(_asst("a", output_tokens=9))
+        rec = stages.stage_usage(self.argv, env=self.env, timed_out=True)
+        self.assertEqual(tuple(rec["lower_bound"]), stages.USAGE_KEYS)
+        self.assertIsNone(rec["lower_bound"]["total_cost_usd"])
+        self._plant(_asst("a", output_tokens=9), _cost(0.5))
+        rec = stages.stage_usage(self.argv, env=self.env, timed_out=True)
+        self.assertEqual(rec["lower_bound"]["total_cost_usd"], 0.5)
+
+    def test_timeout_without_a_whole_transcript_is_the_bare_record(self):
+        bare = {"unavailable": "timeout"}
+
+        def record():
+            return stages.record_stage_usage(self.run, "implement", self.argv, env=self.env,
+                                             duration_ms=1, timed_out=True)
+
+        self.assertEqual(record(), bare)                     # no transcript
+        self._plant()
+        self.assertEqual(record(), bare)                     # empty
+        self._plant(_asst("n", model="<synthetic>"))
+        self.assertEqual(record(), bare)                     # no API message
+        whole = _asst("a", output_tokens=9)
+        self._plant(whole, _asst("b", output_tokens=5)[:-20])
+        self.assertEqual(record(), bare)                     # last line cut short
+        # a line cut short elsewhere, or a last line without its newline, is not that
+        self._plant(whole[:-20], whole, "")
+        self.assertEqual(record()["lower_bound"]["output_tokens"], 9)
+        next(self.cfg.glob("projects/*/*.jsonl")).write_text(whole, encoding="utf-8")
+        self.assertEqual(record()["lower_bound"]["output_tokens"], 9)
+        for name in ("transcript_path", "transcript_usage"):
+            with mock.patch.object(stages, name, side_effect=PermissionError("no")):
+                self.assertEqual(record(), bare, name)
+        self.assertEqual(self._progress()["usage"], {"implement": bare})
 
     def test_no_session_id_records_nothing_even_if_the_reader_would_raise(self):
         with mock.patch.object(stages, "stage_usage", side_effect=RuntimeError("boom")) as su:
