@@ -87,6 +87,13 @@ class Profile:
     # silently ignored.
     # Appended last: the schema test pins existing field order.
     max_parallel_gradle_builds: int = 0
+    # Host checks before a heavy build STARTS (orchestrator/build_guard.py). Each is
+    # off until set: a floor on free memory, and files whose recent change means a
+    # person is using a service on this host. Appended last, written only when set.
+    build_min_free_memory_mb: int = 0
+    build_in_use_paths: list[str] = field(default_factory=list)
+    build_in_use_minutes: int = 10
+    build_in_use_max_wait_minutes: int = 120
 
 
 @dataclass
@@ -137,10 +144,18 @@ def load_profile(name: str) -> Profile | None:
                         key_file=a.get("key_file", ""),
                         models=dict(a.get("models", {})))
                 for a in d.get("account", [])]
+    in_use = d.get("build_in_use_paths", [])
+    if isinstance(in_use, str):            # one path written without the brackets
+        in_use = [in_use]
     return Profile(name=name, vault=d.get("vault", ""),
                    daily_run_budget=int(d.get("daily_run_budget", 40)),
                    max_parallel_per_repo=int(d.get("max_parallel_per_repo", 2)),
                    max_parallel_gradle_builds=int(d.get("max_parallel_gradle_builds", 0)),
+                   build_min_free_memory_mb=int(d.get("build_min_free_memory_mb", 0)),
+                   build_in_use_paths=[str(p) for p in in_use if str(p).strip()],
+                   build_in_use_minutes=int(d.get("build_in_use_minutes", 10)),
+                   build_in_use_max_wait_minutes=int(
+                       d.get("build_in_use_max_wait_minutes", 120)),
                    model=d.get("model", "auto"), accounts=accounts,
                    active_account=str(d.get("active_account", "") or ""))
 
@@ -263,6 +278,15 @@ def write_profile(prof: Profile) -> Path:
     if prof.max_parallel_gradle_builds:
         # Written only when set, so a profile that never used it is byte-identical.
         lines.append(f'max_parallel_gradle_builds = {prof.max_parallel_gradle_builds}')
+    if prof.build_min_free_memory_mb:
+        lines.append(f'build_min_free_memory_mb = {prof.build_min_free_memory_mb}')
+    if prof.build_in_use_paths:
+        lines.append(f'build_in_use_paths = {_arr(prof.build_in_use_paths)}')
+    if prof.build_in_use_minutes != 10:
+        lines.append(f'build_in_use_minutes = {prof.build_in_use_minutes}')
+    if prof.build_in_use_max_wait_minutes != 120:
+        lines.append('build_in_use_max_wait_minutes = '
+                     f'{prof.build_in_use_max_wait_minutes}')
     if prof.active_account:
         lines.append(f'active_account = "{prof.active_account}"')
     for a in prof.accounts:
