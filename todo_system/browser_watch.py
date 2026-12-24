@@ -28,17 +28,27 @@ Mac, log in by hand) so the page is actionable on its own. They carry nothing
 the probe printed and no credential of any kind.
 
 Self-restart (no_chrome only): before paging on ``no_chrome`` the watch runs
-``bash <browser_dir>/browser.sh up`` once and probes again; ``decide`` gets the
-second result. Restarted and logged in → no page, one log line
-(``browser-watch: chrome restarted, logged_in``). A failed restart (rc≠0,
-timeout, any exception, missing ``browser.sh``) or a bad re-probe pages exactly
-as before. Guards:
+``bash <browser_dir>/browser.sh up`` once and probes again. Restarted and logged
+in → no page, one log line (``browser-watch: chrome restarted, logged_in``).
+``logged_out`` pages at once: re-login is the human's job.
+
+Rechecks: when the attempt did not end in a login state (``up`` failed or timed
+out, or the probe right after says ``no_chrome``/``unknown``) the page is held
+and the next RECHECKS maintenance ticks (~5 min apart) probe again without
+waiting for the interval and without restarting; nothing sleeps inside a tick.
+``logged_in`` ends it (closing an alert that was already open), ``logged_out``
+pages at once, and a last recheck that is still bad pages once. On 2026-12-24
+Chrome came back by itself after an OOM kill, but the page had already gone out.
+``rechecks_left`` in the state file counts them down. If that file cannot be
+written the page is not held.
+
+Restart guards (a restart that is skipped pages at once, with no rechecks):
 
   * at most one attempt per 30 minutes, tracked by ``last_restart_at`` in the
     state file (stamped on every attempt, so a failing ``up`` cannot loop);
   * no attempt while the default browser lease (``<browser_dir>/lease.json``,
     read-only here) is live — a human may be working over VNC;
-  * ``logged_out`` and ``unknown`` never restart: re-login is the human's job.
+  * ``logged_out`` and ``unknown`` never restart.
 
 Background: the 2026-11-14 and 11-15 pages were the Remote Control restart
 killing Xvfb along with Chrome (fixed in macp-browser#22), and 11-12 was an OOM
@@ -65,6 +75,7 @@ UNKNOWN_ALERT_STREAK = 3
 RUN_TIMEOUT_S = 90  # the probe's own watchdog is 60s
 RESTART_TIMEOUT_S = 120  # `browser.sh up`; a timeout is a failed restart
 RESTART_BACKOFF_S = 1800.0  # one restart attempt per 30 minutes
+RECHECKS = 2  # ticks that probe again after a restart before paging
 INTERVAL_S = 3600.0  # seconds between probes
 DEFAULT_SSH_HINT = "<hq-instance> --zone <zone> --project <project>"
 
@@ -180,44 +191,54 @@ def lease_held(now: float) -> bool:
     return expires > now
 
 
-def restart_chrome(*, run: Callable) -> bool:
-    """Run ``browser.sh up`` once; True on rc 0. Output is never read."""
+def restart_chrome(*, run: Callable) -> str | None:
+    """Run ``browser.sh up`` once; None on rc 0, else what went wrong.
+
+    The reason is an exit code, the timeout or an exception type — never
+    anything the script printed.
+    """
     try:
         proc = run(["bash", str(browser_sh_path()), "up"], capture_output=True, text=True,
                    timeout=RESTART_TIMEOUT_S, check=False)
-    except Exception:  # noqa: BLE001 - a restart is best-effort; failure pages as before
-        return False
-    return getattr(proc, "returncode", 1) == 0
+    except subprocess.TimeoutExpired:
+        return f"timed out after {RESTART_TIMEOUT_S}s"
+    except Exception as exc:  # noqa: BLE001 - a restart is best-effort
+        return f"failed — {type(exc).__name__}"
+    rc = getattr(proc, "returncode", 1)
+    return None if rc == 0 else f"failed — rc {rc}"
 
 
 def _maybe_restart(script: Path, prev: dict, now: float, *,
-                   run: Callable, restart_run: Callable) -> tuple[str, float]:
-    """(state observed after the restart attempt, last_restart_at to persist)."""
+                   run: Callable, restart_run: Callable) -> tuple[str, bool]:
+    """(state observed afterwards, whether a restart was attempted)."""
     last = prev.get("last_restart_at", 0.0)
     if not browser_sh_path().is_file():
         print("browser-watch: chrome restart skipped — browser.sh missing")
-        return "no_chrome", last
+        return "no_chrome", False
     # A last restart in the future (clock stepped back) does not suppress.
     if 0 <= now - last < RESTART_BACKOFF_S:
         print("browser-watch: chrome restart skipped — backoff")
-        return "no_chrome", last
+        return "no_chrome", False
     if lease_held(now):
         print("browser-watch: chrome restart skipped — lease held")
-        return "no_chrome", last
-    stamp = now
+        return "no_chrome", False
+    problem = restart_chrome(run=restart_run)
+    if problem:
+        print(f"browser-watch: chrome restart {problem}")
+        return "no_chrome", True
     try:
-        if not restart_chrome(run=restart_run):
-            print("browser-watch: chrome restart failed")
-            return "no_chrome", stamp
         again = run_login_check(script, run=run)
-        if again is None:
-            return "no_chrome", stamp
-        if again == "logged_in":
-            print("browser-watch: chrome restarted, logged_in")
-        return again, stamp
-    except Exception as exc:  # noqa: BLE001 - fall back to today's page
-        print(f"browser-watch: restart error — {type(exc).__name__}")
-        return "no_chrome", stamp
+    except Exception as exc:  # noqa: BLE001 - counts as a failed check
+        print(f"browser-watch: chrome restarted, but the check failed — {type(exc).__name__}")
+        return "no_chrome", True
+    if again is None:
+        print("browser-watch: chrome restarted, but the check failed — node binary not found")
+        return "no_chrome", True
+    if again == "logged_in":
+        print("browser-watch: chrome restarted, logged_in")
+    else:
+        print(f"browser-watch: chrome restarted, but the check says {again}")
+    return again, True
 
 
 # -- state file --------------------------------------------------------------
@@ -226,7 +247,7 @@ def _default_state() -> dict:
     # No file yet: assume the last thing we told anyone was "logged in", so a
     # profile that is already broken at deploy time pages once.
     return {"last_checked_at": 0.0, "notified": "logged_in", "unknown_streak": 0,
-            "last_restart_at": 0.0}
+            "last_restart_at": 0.0, "rechecks_left": 0}
 
 
 def _read_state() -> dict:
@@ -250,10 +271,14 @@ def _read_state() -> dict:
     streak = data.get("unknown_streak")
     if isinstance(streak, int) and streak >= 0:
         state["unknown_streak"] = streak
+    left = data.get("rechecks_left")
+    if isinstance(left, int) and not isinstance(left, bool):
+        state["rechecks_left"] = max(0, min(left, RECHECKS))
     return state
 
 
-def _write_state(state: dict) -> None:
+def _write_state(state: dict) -> bool:
+    """Replace the state file; False (and a log line) when it cannot be written."""
     try:
         d = state_dir()
         d.mkdir(parents=True, exist_ok=True)
@@ -265,11 +290,14 @@ def _write_state(state: dict) -> None:
             json.dump({"last_checked_at": state["last_checked_at"],
                        "notified": state["notified"],
                        "unknown_streak": state["unknown_streak"],
-                       "last_restart_at": state.get("last_restart_at", 0.0)}, fh)
+                       "last_restart_at": state.get("last_restart_at", 0.0),
+                       "rechecks_left": state.get("rechecks_left", 0)}, fh)
         os.chmod(tmp, 0o600)
         os.replace(tmp, p)
     except OSError as exc:
         print(f"browser-watch: state write failed — {exc}")
+        return False
+    return True
 
 
 # -- transitions -------------------------------------------------------------
@@ -365,7 +393,9 @@ def check_login_watch(now: float | None = None, *,
     """Probe at most once per interval; return the message sent, if any.
 
     On ``no_chrome`` try one ``browser.sh up`` (``restart_run``, default
-    ``subprocess.run`` resolved at call time) and decide on the re-probe.
+    ``subprocess.run`` resolved at call time) and decide on the re-probe. If
+    that is still ``no_chrome``/``unknown``, the next RECHECKS calls probe again
+    regardless of the interval, and only the last of them pages.
 
     Never raises. The state is written BEFORE notifying, so a broken notifier
     cannot turn into one page per tick.
@@ -377,26 +407,47 @@ def check_login_watch(now: float | None = None, *,
         now = time.time() if now is None else now
         prev = _read_state()
         elapsed = now - prev["last_checked_at"]
+        # Rechecks left over from more than an interval ago (host was down) are
+        # stale: probe normally, restart included.
+        rechecking = prev["rechecks_left"] > 0 and elapsed < INTERVAL_S
         # A last check in the future (clock stepped back) does not suppress.
-        if 0 <= elapsed < INTERVAL_S:
+        if 0 <= elapsed < INTERVAL_S and not rechecking:
             return None
         observed = run_login_check(script, run=run)
         if observed is None:
             print(f"browser-watch: node binary not found ({node_bin()}) — skipped")
-            _write_state({**prev, "last_checked_at": now})
-            return None
+            if not rechecking:
+                _write_state({**prev, "last_checked_at": now, "rechecks_left": 0})
+                return None
+            observed = "no_chrome"  # a page is on hold; do not lose it
         last_restart_at = prev.get("last_restart_at", 0.0)
-        if observed == "no_chrome":
+        left = 0
+        if rechecking:
+            left = prev["rechecks_left"] - 1
+            print(f"browser-watch: {observed} on a recheck after the chrome restart")
+        elif observed == "no_chrome":
             try:
-                observed, last_restart_at = _maybe_restart(
+                observed, attempted = _maybe_restart(
                     script, prev, now, run=run,
                     restart_run=restart_run or subprocess.run)
+                if attempted:
+                    last_restart_at, left = now, RECHECKS
             except Exception as exc:  # noqa: BLE001 - fall back to today's page
                 print(f"browser-watch: restart error — {type(exc).__name__}")
                 observed = "no_chrome"
+        hold = left > 0 and observed in ("no_chrome", "unknown")
+        # A hold that cannot be recorded would never end, so then page now.
+        if hold and _write_state({**prev, "last_checked_at": now, "unknown_streak": 0,
+                                  "last_restart_at": last_restart_at,
+                                  "rechecks_left": left}):
+            return None
+        if hold or rechecking:
+            # The rechecks were the wait: `unknown` pages here without a streak.
+            prev = {**prev, "unknown_streak": UNKNOWN_ALERT_STREAK - 1}
         new, kind = decide(prev, observed)
         new["last_checked_at"] = now
         new["last_restart_at"] = last_restart_at
+        new["rechecks_left"] = 0
         _write_state(new)
         if kind is None:
             return None

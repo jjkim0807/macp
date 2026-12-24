@@ -23,6 +23,7 @@ from todo_system import worker
 
 T0 = 1_000_000.0
 HOUR = 3600.0
+TICK = 300.0  # the maintenance timer
 
 
 @pytest.fixture
@@ -443,41 +444,159 @@ def test_restart_then_logged_in_is_silent(browser_sh, tmp_path, monkeypatch, cap
     assert st["last_restart_at"] == T0
 
 
-@pytest.mark.parametrize("rc,exc", [
-    (1, None),
-    (0, subprocess.TimeoutExpired(["bash"], 120)),
-    (0, OSError("x")),
-    (0, RuntimeError("boom")),
+@pytest.mark.parametrize("rc,exc,logged", [
+    (1, None, "chrome restart failed — rc 1"),
+    (0, subprocess.TimeoutExpired(["bash"], 120), "chrome restart timed out after 120s"),
+    (0, OSError("secret"), "chrome restart failed — OSError"),
+    (0, RuntimeError("secret"), "chrome restart failed — RuntimeError"),
 ])
-def test_restart_failure_alerts_as_today(browser_sh, tmp_path, monkeypatch, rc, exc):
+def test_failed_restart_pages_after_two_rechecks(browser_sh, tmp_path, monkeypatch, capsys,
+                                                 rc, exc, logged):
     path = _ops_task(tmp_path, monkeypatch)
     pcalls, rcalls, sent = [], [], []
-    check_r(seq_run(["no_chrome", "logged_in"], pcalls),
-            restart_runner(rc, rcalls, exc=exc), T0, sent)
+    probe_run = seq_run(["no_chrome"], pcalls)
+    restart = restart_runner(rc, rcalls, exc=exc)
+    assert check_r(probe_run, restart, T0, sent) is None
+    assert len(pcalls) == 1
+    out = capsys.readouterr().out
+    assert f"browser-watch: {logged}" in out and "secret" not in out
+    check_r(probe_run, restart, T0 + TICK, sent)
+    assert sent == [] and not path.exists()
+    check_r(probe_run, restart, T0 + 2 * TICK, sent)
     assert len(sent) == 1 and "Chrome 미기동" in sent[0]
     assert _status(path) == "open"
     assert len(rcalls) == 1
-    assert len(pcalls) == 1
     assert _state()["last_restart_at"] == T0
 
 
-@pytest.mark.parametrize("again,needle", [("no_chrome", "Chrome 미기동"),
-                                          ("logged_out", "로그인 풀림")])
-def test_bad_reprobe_alerts_with_reprobed_state(browser_sh, tmp_path, monkeypatch,
-                                                again, needle):
+# -- rechecks after a restart: hold the page, look again on the next ticks -----
+
+@pytest.mark.parametrize("again", ["no_chrome", "unknown"])
+@pytest.mark.parametrize("bad_rechecks", [0, 1])
+def test_browser_that_comes_back_on_a_recheck_is_silent(browser_sh, tmp_path, monkeypatch,
+                                                        capsys, again, bad_rechecks):
     path = _ops_task(tmp_path, monkeypatch)
-    sent = []
-    check_r(seq_run(["no_chrome", again]), restart_runner(0), T0, sent)
+    pcalls, rcalls, sent = [], [], []
+    probe_run = seq_run(["no_chrome", again] + [again] * bad_rechecks + ["logged_in"], pcalls)
+    restart = restart_runner(0, rcalls)
+    assert check_r(probe_run, restart, T0, sent) is None
+    assert f"chrome restarted, but the check says {again}" in capsys.readouterr().out
+    for i in range(bad_rechecks):
+        assert check_r(probe_run, restart, T0 + (i + 1) * TICK, sent) is None
+    capsys.readouterr()
+    done = T0 + (bad_rechecks + 1) * TICK
+    assert check_r(probe_run, restart, done, sent) is None
+    assert capsys.readouterr().out.splitlines() == [
+        "browser-watch: logged_in on a recheck after the chrome restart"]
+    assert sent == [] and not path.exists()
+    assert len(rcalls) == 1
+    st = _state()
+    assert st["notified"] == "logged_in"
+    assert st["rechecks_left"] == 0 and st["unknown_streak"] == 0
+    # back to the hourly interval
+    n = len(pcalls)
+    check_r(probe_run, restart, done + TICK, sent)
+    assert len(pcalls) == n
+
+
+@pytest.mark.parametrize("states,needle", [
+    (["no_chrome", "no_chrome", "no_chrome", "no_chrome"], "Chrome 미기동"),
+    (["no_chrome", "unknown", "unknown", "unknown"], "판정 불가"),
+    (["no_chrome", "no_chrome", "no_chrome", "unknown"], "판정 불가"),
+    (["no_chrome", "unknown", "unknown", "no_chrome"], "Chrome 미기동"),
+])
+def test_still_bad_after_two_rechecks_pages_once(browser_sh, tmp_path, monkeypatch,
+                                                 states, needle):
+    path = _ops_task(tmp_path, monkeypatch)
+    pcalls, rcalls, sent = [], [], []
+    probe_run, restart = seq_run(states, pcalls), restart_runner(0, rcalls)
+    for i in range(2):
+        assert check_r(probe_run, restart, T0 + i * TICK, sent) is None
+        assert not path.exists()
+    assert check_r(probe_run, restart, T0 + 2 * TICK, sent)
     assert len(sent) == 1 and needle in sent[0]
     assert _status(path) == "open"
-    assert _state()["notified"] == again
+    # the rechecks are used up: quiet until the hour is over, no second restart
+    for i in range(3, 8):
+        check_r(probe_run, restart, T0 + i * TICK, sent)
+    assert len(pcalls) == 4 and len(rcalls) == 1 and len(sent) == 1
+
+
+def test_logged_out_right_after_the_restart_pages_at_once(browser_sh, tmp_path, monkeypatch):
+    path = _ops_task(tmp_path, monkeypatch)
+    sent = []
+    check_r(seq_run(["no_chrome", "logged_out"]), restart_runner(0), T0, sent)
+    assert len(sent) == 1 and "로그인 풀림" in sent[0]
+    assert _status(path) == "open"
+    st = _state()
+    assert st["notified"] == "logged_out" and st["rechecks_left"] == 0
+
+
+def test_logged_out_on_the_first_recheck_pages_at_once(browser_sh):
+    probe_run, sent = seq_run(["no_chrome", "unknown", "logged_out"]), []
+    check_r(probe_run, restart_runner(0), T0, sent)
+    assert sent == []
+    check_r(probe_run, restart_runner(0), T0 + TICK, sent)
+    assert len(sent) == 1 and "로그인 풀림" in sent[0]
+    assert _state()["rechecks_left"] == 0
+
+
+def test_open_alert_closes_on_a_good_recheck(browser_sh, tmp_path, monkeypatch):
+    path = _ops_task(tmp_path, monkeypatch)
+    probe_run, rcalls, sent = seq_run(["no_chrome"] * 6 + ["logged_in"]), [], []
+    restart = restart_runner(0, rcalls)
+    for i in range(3):
+        check_r(probe_run, restart, T0 + i * TICK, sent)
+    assert len(sent) == 1 and _status(path) == "open"
+    later = T0 + 2 * TICK + HOUR
+    check_r(probe_run, restart, later, sent)      # hourly probe: restart, still down
+    assert len(sent) == 1 and len(rcalls) == 2
+    assert check_r(probe_run, restart, later + TICK, sent)
+    assert "복구" in sent[-1] and len(sent) == 2
+    assert _status(path) == "done"
+    assert len(rcalls) == 2
+
+
+def test_node_missing_on_the_rechecks_still_pages(browser_sh):
+    sent = []
+    check_r(seq_run(["no_chrome"]), restart_runner(0), T0, sent)
+    gone = raising_run(FileNotFoundError("node"))
+    check_r(gone, restart_runner(0), T0 + TICK, sent)
+    assert sent == []
+    check_r(gone, restart_runner(0), T0 + 2 * TICK, sent)
+    assert len(sent) == 1 and "Chrome 미기동" in sent[0]
+
+
+def test_recheck_left_over_from_an_hour_ago_is_a_normal_probe(browser_sh):
+    rcalls, sent = [], []
+    check_r(seq_run(["no_chrome"]), restart_runner(1, rcalls), T0, sent)
+    check_r(seq_run(["no_chrome", "logged_in"]), restart_runner(0, rcalls),
+            T0 + 2 * HOUR, sent)
+    assert len(rcalls) == 2 and sent == []
+
+
+def test_page_is_not_held_when_the_state_cannot_be_written(browser_sh, tmp_path, monkeypatch):
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("")
+    monkeypatch.setenv("MACP_BROWSER_WATCH_DIR", str(blocker / "state"))
+    sent = []
+    check_r(seq_run(["no_chrome"]), restart_runner(0), T0, sent)
+    assert len(sent) == 1 and "Chrome 미기동" in sent[0]
+
+
+@pytest.mark.parametrize("raw,kept", [(2, 2), (99, 2), (-1, 0), (True, 0), ("2", 0), (None, 0)])
+def test_rechecks_left_is_read_within_bounds(probe, raw, kept):
+    bw.state_dir().mkdir(parents=True, exist_ok=True)
+    bw.state_path().write_text(json.dumps({"rechecks_left": raw}))
+    assert bw._read_state()["rechecks_left"] == kept
 
 
 def test_restart_backoff_thirty_minutes(browser_sh, monkeypatch):
     monkeypatch.setattr(bw, "INTERVAL_S", 60.0)
     rcalls, sent = [], []
     check_r(seq_run(["no_chrome"]), restart_runner(1, rcalls), T0, sent)
-    assert len(rcalls) == 1 and len(sent) == 1
+    assert len(rcalls) == 1 and sent == []
+    # a normal probe inside the backoff: no restart, so nothing to wait for
     check_r(seq_run(["no_chrome"]), restart_runner(1, rcalls), T0 + 61, sent)
     assert len(rcalls) == 1 and len(sent) == 1
     assert _state()["last_restart_at"] == T0
@@ -531,9 +650,10 @@ def test_missing_browser_sh_falls_back(probe):
 def test_later_successful_restart_recovers(browser_sh, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(bw, "INTERVAL_S", 60.0)
     path = _ops_task(tmp_path, monkeypatch)
-    probe_run = seq_run(["no_chrome", "no_chrome", "logged_in"])
+    probe_run = seq_run(["no_chrome", "no_chrome", "no_chrome", "no_chrome", "logged_in"])
     sent = []
-    check_r(probe_run, restart_runner(1), T0, sent)
+    for i in range(3):
+        check_r(probe_run, restart_runner(1), T0 + i * 10, sent)
     assert len(sent) == 1 and _status(path) == "open"
     capsys.readouterr()
     msg = check_r(probe_run, restart_runner(0), T0 + 1801, sent)
@@ -551,13 +671,17 @@ def test_default_restart_runner_is_bound_at_call_time(browser_sh, monkeypatch):
     assert sent == []
 
 
-def test_restart_output_never_leaks(browser_sh):
+@pytest.mark.parametrize("rc", [0, 1])
+def test_restart_output_never_leaks(browser_sh, capsys, rc):
     secret = "someone@example.com SID=abc123secret"
     sent = []
-    check_r(seq_run(["no_chrome"]), restart_runner(1, stdout=secret), T0, sent)
+    for i in range(3):
+        check_r(seq_run(["no_chrome"]), restart_runner(rc, stdout=secret), T0 + i * TICK, sent)
     assert len(sent) == 1
+    out = capsys.readouterr().out
     for leaked in ("someone@example.com", "SID=abc123secret"):
         assert leaked not in sent[0]
+        assert leaked not in out
         assert leaked not in bw.state_path().read_text()
 
 
