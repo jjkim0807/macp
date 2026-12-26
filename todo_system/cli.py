@@ -28,6 +28,7 @@ from . import session_end as _session_end
 from . import paths
 from . import i18n
 from .frontmatter_lists import parse_inline_list
+from .sqlite_ro import RO_TIMEOUT_S
 
 ROOT = paths.vault_root()
 TODO_DIR = ROOT / "Todo"
@@ -47,6 +48,9 @@ UNIFIED_PATH = TODO_DIR / "Unified.md"
 DASHBOARD_PATH = TODO_DIR / "Dashboard.md"
 DEFAULT_FOCUS_DAYS = 7
 DEFAULT_RECENT_DAYS = 14
+# Saves in a row the daemon may lose to another program's lock before it exits
+# with the error. Each one waits RO_TIMEOUT_S first, so this is about 5 minutes.
+DAEMON_LOCK_MAX_ATTEMPTS = 10
 
 CHECKBOX_RE = re.compile(r"^\s*-\s\[( |x|X)\]\s+(.*)$")
 LINK_RE = re.compile(r"\[\[Todo/items/([a-z0-9-]+)(?:\|[^\]]+)?\]\]")
@@ -113,7 +117,7 @@ LANE_DEFAULT_PRIORITY = {
 
 
 def db_connect(db_path: Path, *, require_schema: bool = False) -> sqlite3.Connection:
-    con = sqlite3.connect(str(db_path))
+    con = sqlite3.connect(str(db_path), timeout=RO_TIMEOUT_S)
     con.row_factory = sqlite3.Row
     if require_schema:
         row = con.execute(
@@ -166,6 +170,7 @@ def init_db(con: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_tasks_lane ON tasks(lane);
         CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
         CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(due);
+        CREATE INDEX IF NOT EXISTS idx_subtasks_task_id ON subtasks(task_id);
         """
     )
 
@@ -1289,34 +1294,58 @@ def upsert_task(con: sqlite3.Connection, task: ParsedTask, lane: str | None) -> 
     )
 
 
-def import_markdown_to_db(con: sqlite3.Connection) -> int:
-    lane_map = parse_lanes()
-    imported_slugs: set[str] = set()
-    count = 0
+def _read_task_files(
+    known: dict[Path, tuple[tuple[int, int, int], ParsedTask]], *, log_vanished: bool = False
+) -> dict[Path, tuple[tuple[int, int, int], ParsedTask]]:
+    """Parse every task file, reusing `known` entries whose file did not change."""
+    read: dict[Path, tuple[tuple[int, int, int], ParsedTask]] = {}
     for path in iter_task_files():
         try:
-            task = parse_task_file(path)
+            st = path.stat()
+            stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+            old = known.get(path)
+            read[path] = old if old and old[0] == stamp else (stamp, parse_task_file(path))
         except FileNotFoundError:
-            print(f"import-md: skipped vanished {path}")
-            continue
-        lane = lane_map.get(task.slug)
-        upsert_task(con, task, lane)
-        imported_slugs.add(task.slug)
-        count += 1
+            if log_vanished:
+                print(f"import-md: skipped vanished {path}")
+    return read
 
-    # Remove DB entries whose markdown files no longer exist
-    all_db_slugs = [
-        row[0] for row in con.execute("SELECT slug FROM tasks").fetchall()
-    ]
-    for slug in all_db_slugs:
-        if slug not in imported_slugs:
-            con.execute("DELETE FROM tasks WHERE slug = ?", (slug,))
+
+def import_markdown_to_db(con: sqlite3.Connection) -> int:
+    """Save every task md into the DB: all of it or, on any error, none of it.
+
+    The write lock covers only the row writes. Files are parsed before it and
+    the notes are rendered after the commit.
+    """
+    parsed = _read_task_files({})
+    try:
+        if not con.in_transaction:
+            con.execute("BEGIN IMMEDIATE")
+        # Waiting for the lock may have taken long, and whoever held it writes a
+        # task's md before its row. Pick up what changed, or the old parse would
+        # put back a closed task and delete the row of a new one.
+        parsed = _read_task_files(parsed, log_vanished=True)
+        lane_map = parse_lanes()
+        for _, task in parsed.values():
+            upsert_task(con, task, lane_map.get(task.slug))
+
+        # Remove DB entries whose markdown files no longer exist
+        imported_slugs = {task.slug for _, task in parsed.values()}
+        all_db_slugs = [
+            row[0] for row in con.execute("SELECT slug FROM tasks").fetchall()
+        ]
+        for slug in all_db_slugs:
+            if slug not in imported_slugs:
+                con.execute("DELETE FROM tasks WHERE slug = ?", (slug,))
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
 
     sync_now_note(con)
     sync_focus_note(con)
     sync_dashboard_note(con)
-    con.commit()
-    return count
+    return len(parsed)
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -1469,19 +1498,54 @@ def cmd_new(args: argparse.Namespace) -> int:
     return 0
 
 
+def _daemon_save(con: sqlite3.Connection, failed: int, *, create_schema: bool = False) -> int | None:
+    """One md -> DB save of the daemon. None = another program holds the DB.
+
+    Only that error is survivable: the caller tries again on its next pass. The
+    DAEMON_LOCK_MAX_ATTEMPTS-th in a row (`failed` = the ones before this) and
+    every other DB error are raised, so the service fails and its alert fires.
+    On success the heartbeat stays on for the rest of the caller's pass.
+    """
+    _worker.todo_sync_heartbeat_start()
+    try:
+        if create_schema:
+            init_db(con)
+        return import_markdown_to_db(con)
+    except sqlite3.OperationalError as exc:
+        # The low byte is the primary code; BUSY = locked by another connection.
+        if getattr(exc, "sqlite_errorcode", 0) & 0xFF != sqlite3.SQLITE_BUSY:
+            raise
+        _worker.todo_sync_heartbeat_clear()
+        if failed + 1 >= DAEMON_LOCK_MAX_ATTEMPTS:
+            raise
+        print(
+            f"[{dt.datetime.now().isoformat(timespec='seconds')}] {exc}: "
+            f"trying the save again next pass ({failed + 1}/{DAEMON_LOCK_MAX_ATTEMPTS})"
+        )
+        return None
+
+
 def cmd_daemon(args: argparse.Namespace) -> int:
     db_path = Path(args.db)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     con = db_connect(db_path)
-    init_db(con)
 
     # Heartbeat: marks this process's writes as in-flight so the restart gate
     # (worker._todo_sync_idle) can tell "mid-sync" from "sleeping between
     # ticks" — the process tree cannot (see that gate's docstring). Started
     # before the first write, cleared after the last; a crash in between
     # leaves a file the gate's stale cutoff disarms in 10 minutes.
-    _worker.todo_sync_heartbeat_start()
-    count = import_markdown_to_db(con)
+    lock_failures = 0
+    while True:
+        # Taken before the save, so an md edited during it counts as a change.
+        prev_snapshot = snapshot_mtime()
+        prev_date = dt.date.today()
+        count = _daemon_save(con, lock_failures, create_schema=True)
+        if count is not None:
+            break
+        lock_failures += 1
+        time.sleep(args.interval)
+    lock_failures = 0
     print(f"[{dt.datetime.now().isoformat(timespec='seconds')}] initial sync: {count} tasks")
     calendar_sync_enabled = bool(args.calendar_sync)
 
@@ -1507,8 +1571,6 @@ def cmd_daemon(args: argparse.Namespace) -> int:
                 )
                 calendar_sync_enabled = False
 
-    prev_snapshot = snapshot_mtime()
-    prev_date = dt.date.today()
     _worker.todo_sync_heartbeat_clear()
     print(
         f"[{dt.datetime.now().isoformat(timespec='seconds')}] watching files (interval={args.interval}s)"
@@ -1529,9 +1591,12 @@ def cmd_daemon(args: argparse.Namespace) -> int:
                     f"[{dt.datetime.now().isoformat(timespec='seconds')}] date rolled over {prev_date} -> {today}; forcing regen"
                 )
                 prev_date = today
-            if current != prev_snapshot or date_rolled:
-                _worker.todo_sync_heartbeat_start()
-                count = import_markdown_to_db(con)
+            if current != prev_snapshot or date_rolled or lock_failures:
+                count = _daemon_save(con, lock_failures)
+                if count is None:
+                    lock_failures += 1
+                    continue
+                lock_failures = 0
                 print(
                     f"[{dt.datetime.now().isoformat(timespec='seconds')}] change detected -> synced {count} tasks"
                 )
