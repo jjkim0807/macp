@@ -12,7 +12,7 @@ The three contracts pinned, in the order they matter:
 
 * **Fail-open** — a missing DB, a DB with no ``edges`` table, and a raising
   ``query_related`` each yield ``[]`` / no file / no section, never an exception.
-  The runner calls this *before* the research stage, so a raise here would kill
+  The runner calls this *before* the first stage, so a raise here would kill
   runs over a hint.
 * **R5 metadata only** — the rendered output carries slug / title / source /
   score / edge, and must NOT carry the task's ``outcome`` or ``next_action``
@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from contextlib import redirect_stderr, redirect_stdout
 
 from todo_system import graph_memory as gm
@@ -240,6 +241,31 @@ def test_related_md_carries_metadata_and_nothing_else(isolated_vault):
     assert TASK_OUTCOME not in text
     assert TASK_NEXT not in text
     assert DOC_BODY not in text
+
+
+def test_related_md_head_follows_the_ui_language_and_names_no_old_stage(isolated_vault, monkeypatch):
+    con = isolated_vault.connect()
+    _edge(con, "asking-task", "plain-note")
+    con.close()
+    task = {"slug": "asking-task"}
+
+    def render(lang: str) -> str:
+        monkeypatch.setenv("MACP_LANGUAGE", lang)
+        return rc.render_related_md(task, rc.related_items(task), root=isolated_vault.root)
+
+    en, ko = render("en"), render("ko")
+
+    assert "\n# Related past records — asking-task\n" in en
+    assert "`plain-note`" in en                                 # the list is there too
+    assert not re.search("[가-힣]", en)
+    assert "\n# 관련 과거 기록 — asking-task\n" in ko
+    for text in (en, ko):
+        assert "research" not in text and "Read Write" not in text
+        assert "`source`" in text and "`macp-recall`" in text
+    # What a program reads is the same in both.
+    keys = [[line.split(":")[0] for line in text.split("---")[1].split("\n")] for text in (en, ko)]
+    assert keys[0] == keys[1]
+    assert {"kind", "source", "mode", "count"} <= set(keys[0])
 
 
 def test_the_r5_assertions_are_not_vacuous(isolated_vault):

@@ -507,16 +507,19 @@ def _check_plain_summary(fm: dict, body: str) -> list[Issue]:
 
     The dashboard shows that section first; without it the reader gets the
     `outcome` line and has to work the rest out (2026-12-22: a card asking for a
-    report to be read could not be understood from its own screen)."""
+    report to be read could not be understood from its own screen). A section that
+    is there but empty — a fresh `cli new` scaffold — is named, not asked for again."""
     from .orchestrator.triage import md_decision
-    from .readable import has_summary
+    from .readable import has_summary, is_summary, split_sections
 
     if str(fm.get("status", "open")).strip().lower() != "open":
         return []
     mode = str(fm.get("worker_mode") or "").split("#")[0].strip().lower()
     if not (mode in HUMAN_OVERRIDE_WORKER_MODES or md_decision(fm)) or has_summary(body):
         return []
-    return [Issue(WARN, "body", _i18n.t("validate.plain_summary"))]
+    empty = next((title for title, _ in split_sections(body) if is_summary(title)), None)
+    return [Issue(WARN, "body", _i18n.t("validate.plain_summary") if empty is None
+                  else _i18n.t("validate.plain_summary_empty", heading=empty))]
 
 
 # Work an agent does, as task files word it: the session (or worker) as the one

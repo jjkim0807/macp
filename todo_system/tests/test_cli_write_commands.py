@@ -204,6 +204,9 @@ def test_new_scaffolds_from_template(vault, capsys: pytest.CaptureFixture[str]) 
     assert f"created {dest}" in out
     assert "Fill in outcome" in out
     assert os.listdir(vault.items) == ["write-cmd-alpha.md"]
+    # It describes the stages a run has now, not the ones it used to have.
+    assert "implement → verify → report" in content
+    assert not re.search(r"\bresearch\b|\bplan stage", content, re.I)
 
 
 def test_new_title_defaults_to_slug(vault, capsys: pytest.CaptureFixture[str]) -> None:
@@ -212,6 +215,23 @@ def test_new_title_defaults_to_slug(vault, capsys: pytest.CaptureFixture[str]) -
     assert rc == 0
     content = (vault.items / "write-cmd-beta.md").read_text(encoding="utf-8")
     assert "\n# write-cmd-beta\n" in content
+
+
+@pytest.mark.parametrize("template", ["work", "private"])
+def test_new_for_a_person_says_to_fill_in_the_summary_that_is_there(
+    vault, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, template: str
+) -> None:
+    monkeypatch.setenv("MACP_LANGUAGE", "en")
+
+    rc, out = _run(vault.db, capsys, "new", "write-cmd-gamma", "--template", template)
+
+    assert rc == 0
+    assert "\n## At a glance\n" in (vault.items / "write-cmd-gamma.md").read_text(encoding="utf-8")
+    assert "the `## At a glance` section is still empty; fill it in" in out
+    assert "start the body with" not in out
+    last = out.rstrip().splitlines()[-1]
+    assert last.startswith("Fill in `## At a glance` ")
+    assert last.endswith("outcome / next_action / if_then, then run: import-md")
 
 
 def test_new_unknown_template_returns_1(vault, capsys: pytest.CaptureFixture[str]) -> None:

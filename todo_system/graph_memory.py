@@ -2880,7 +2880,8 @@ def cmd_embed(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="second-brain graph memory indexer (M3-a)")
+    parser = argparse.ArgumentParser(
+        description="macp memory index — scan, search and embed the vault")
     sub = parser.add_subparsers(dest="command", required=True)
 
     # Shared by every subcommand. It hangs off the *subparsers* rather than the
