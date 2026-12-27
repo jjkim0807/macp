@@ -5,11 +5,17 @@ aggregates the ledger (routing + rework) and the Worker/runs sample (per-stage
 calls/bytes/verdicts, redispatch) correctly over a tmp fixture, and (2) render()
 still emits its original four sections verbatim and merely APPENDS the breakdown
 — the append must never rewrite or drop the sections the daemon regenerates.
+
+The Korean strings below are the ko page: the package conftest pins
+MACP_LANGUAGE=ko for every test, and PageLanguageTest sets the language itself.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -641,6 +647,117 @@ class VerifyFailRetryCostTest(unittest.TestCase):
         self.assertIsNone(s["pooled_ratio"])
         self.assertIsNone(s["spend_ratio"])
         self.assertEqual(s["tokens"]["io"]["pooled_ratio"], None)
+
+
+# What the page read before its text went through i18n.t(), line for line. Only the
+# single-call line differs: it said five stages, and a run has three.
+_KO_PAGE = """\
+# 📊 자율 시스템 메트릭
+
+> 이 시스템이 실제로 남는 장사인지 보는 지표. rework율이 핵심 품질 신호.
+
+## 처리량 (throughput)
+- todo done: **0** (auto/delegate: 0, cancelled: 0)
+- 렛저 done: 1 · 실패: 1 · 진행중: 1
+
+## 실행 신뢰성 (얼마나 매끄럽게 되나)
+- 재시도 필요(attempts>1): 1
+- 실패 후 재dispatch된 태스크: 1 (총 재dispatch 1회)
+- 실패율(failed/(done+failed)): **50%**
+
+## 비용 proxy
+- 스테이지 실행(≈ claude -p 콜): **2** (run_dir 2개, 태스크당 ~1.0 스테이지)
+  · 단발 실행이면 태스크당 1콜 → 3스테이지는 ~3배. right-sizing 여지.
+
+## rework proxy (품질 신호 — 낮을수록 좋음)
+- ci-fix 태스크(직전 작업이 CI 깬 흔적): 1
+- vault revert(되돌린 머지): 0
+- **rework율 ≈ 0%** ((ci-fix+revert)/done)
+  · 외부 repo의 rework(머지 후 수정)는 여기서 미측정 — 별도 추적 필요.
+
+## 해석
+- 실패율 50% · rework 0% · 태스크당 1.0스테이지.
+- 실패율↑이면 flake/모델품질, rework↑이면 검증부족(CI만으론 부족), 스테이지수↑이면 비용과잉.
+
+## 스테이지별 분해 (pipeline breakdown)
+> 라우팅·rework 는 렛저 전수(**3건**), 스테이지 콜/바이트/판정은 디스크 run_dir 표본(**2개**; \
+`Worker/runs/` 는 gitignored·휘발이라 전체 이력이 아니다).
+
+### 라우팅 분포 (worker_mode × 결과)
+- **auto**: 2 (done 1, failed 1)
+- **quick**: 1 (in_progress 1)
+
+### 스테이지별 콜 수 · 재입력량(아티팩트 바이트)
+- implement: 콜 2 · 3,000 bytes
+- verify: 콜 1 · 42 bytes
+- report: 콜 1 · 0 bytes
+
+### verify 판정 tally
+- PASS 2
+
+### 재디스패치 다중도 · rework
+- run_dir 2 / 고유 slug 1 / 2회 이상 실행 태스크 1
+- 렛저 rework: 재시도(attempts>1) 1 · refail>0 1 · 총 refail 1 · ci-fix 1
+
+### 스테이지별 토큰 usage (stages.json `usage`)
+> run_dir 2개 중 usage 보유 2개 — 계측 이전 run_dir 은 표본 제외. 쿼터 = input + cache_creation + \
+output (cache_read 제외). 비용은 CLI 가 API 정가로 환산한 추정치이지 청구액이 아니다.
+
+| stage | N | unavailable | 쿼터 Σ (중앙값) | input Σ (중앙값) | output Σ (중앙값) \
+| cache_creation Σ (중앙값) | cache_read Σ (중앙값) | 비용 추정 Σ |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| implement | 1 | 1 | 1,213 (1,213) | 10 (10) | 1,200 (1,200) | 3 (3) | 4 (4) | $0.50 |
+| verify | 1 | 0 | 1,213 (1,213) | 10 (10) | 1,200 (1,200) | 3 (3) | 4 (4) | $0.50 |
+| report | 1 | 0 | 1,213 (1,213) | 10 (10) | 1,200 (1,200) | 3 (3) | 4 (4) | $0.50 |
+
+- 시간 초과로 끊긴 스테이지의 최소값(위 표의 합계·중앙값에 없음): 1건 · output 최소 1,200 (implement 1건 1,200)
+"""
+
+
+class PageLanguageTest(unittest.TestCase):
+    """What `python -m todo_system.orchestrator.metrics` prints, in each UI language."""
+
+    def _print(self, lang: str, *, with_usage: bool) -> str:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        led, runs = root / "led", root / "runs"
+        led.mkdir()
+        runs.mkdir()
+        if with_usage:
+            _ledger(led, "a", "auto", "done")
+            _ledger(led, "ci-fix-b", "auto", "failed", attempts=2, refail=1)
+            _ledger(led, "c", "quick", "in_progress")
+            u = _usage(10, 1200, 3, 4, 0.5)
+            arts = {"run.log": "x" * 1500, "verify.md": "overall_status: pass\n"}
+            for name, usage in (
+                    ("20261220T000000-a", _full(u, u)),
+                    ("20261221T000000-a", {"implement": {
+                        "unavailable": "timeout", stages.USAGE_LOWER_BOUND: u}})):
+                _run(runs, name, arts={**arts, "stages.json": json.dumps(
+                    {"completed": list(usage), "usage": usage})})
+        out = io.StringIO()
+        with mock.patch.multiple(metrics, LEDGER=led, RUNS=runs, DB=root / "none.db", _ROOT=root), \
+                mock.patch.object(metrics.write, "__defaults__", (root / "Metrics.md",)), \
+                mock.patch.dict(os.environ, {"MACP_LANGUAGE": lang}), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(metrics.main([]), 0)
+        return out.getvalue()
+
+    def test_ko_page_is_what_it_was(self):
+        page = self._print("ko", with_usage=True)
+        self.assertEqual(page[page.index("# 📊"):].rstrip("\n"), _KO_PAGE.rstrip("\n"))
+
+    def test_en_page_has_no_korean_with_and_without_usage(self):
+        for with_usage in (True, False):
+            with self.subTest(with_usage=with_usage):
+                page = self._print("en", with_usage=with_usage)
+                self.assertNotRegex(page, "[가-힣]")
+                self.assertNotIn("metrics.", page)          # no key printed for want of a text
+                self.assertIn("# 📊 Autonomous system metrics", page)
+                self.assertIn("## Pipeline breakdown by stage", page)
+                self.assertEqual("| implement | 1 | 1 | 1,213 (1,213) |" in page, with_usage)
+                self.assertEqual("cut off at the time limit" in page, with_usage)
+                self.assertEqual("no run_dir has recorded usage yet" in page, not with_usage)
 
 
 class MetricsCliHelpTest(unittest.TestCase):

@@ -54,7 +54,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import paths
+from . import i18n, paths
 from .frontmatter_lists import parse_inline_list
 from .orchestrator import hq_host
 
@@ -623,10 +623,7 @@ def cmd_log(args: argparse.Namespace) -> int:
     checkpoint = _render_checkpoint(now, args.note, git)
     if not path.exists():
         title = f"# Manual session — {project} ({session})"
-        intro = (
-            "> 사람/외부 에이전트가 second-brain 워커 자동화 **밖에서** 수동 작업한 기록. "
-            "`todo_system.session_log`가 주기적으로 체크포인트를 append한다."
-        )
+        intro = i18n.t("session_log.intro")
         # One "\n" only: _serialize_frontmatter already ends with the newline
         # that closes the delimiter line, and this supplies the blank line
         # separating frontmatter from the title.

@@ -1494,7 +1494,10 @@ def cmd_new(args: argparse.Namespace) -> int:
     issues = _task_validate.validate_file(dest)
     for issue in issues:
         print(issue.format(args.slug))
-    print("\nFill in outcome / next_action / if_then, then run: import-md")
+    if _is_worker_owned(str(parse_frontmatter(content)[0].get("worker_mode") or "")):
+        print("\nFill in outcome / next_action / if_then, then run: import-md")
+    else:
+        print("\n" + i18n.t("new.next_person"))
     return 0
 
 

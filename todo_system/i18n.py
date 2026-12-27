@@ -700,6 +700,65 @@ MESSAGES: dict[str, dict[str, str]] = {
         "applog.hint.bad_payload": "잘못된 배치 — 앱 로그 업로더 버전·전송 형식 확인",
         "applog.hint.too_large": "배치 크기 초과 — 앱 로그 업로더 배치 크기 확인",
         "applog.hint.default": "수신 실패 — 대시보드 저널 확인",
+        # Todo/Metrics.md, the page orchestrator/metrics.py renders and prints
+        "metrics.title": "📊 자율 시스템 메트릭",
+        "metrics.lead": "이 시스템이 실제로 남는 장사인지 보는 지표. rework율이 핵심 품질 신호.",
+        "metrics.throughput": "처리량 (throughput)",
+        "metrics.ledger": "렛저 done: {done} · 실패: {failed} · 진행중: {active}",
+        "metrics.reliability": "실행 신뢰성 (얼마나 매끄럽게 되나)",
+        "metrics.retried": "재시도 필요(attempts>1): {n}",
+        "metrics.refailed": "실패 후 재dispatch된 태스크: {n} (총 재dispatch {total}회)",
+        "metrics.fail_ratio": "실패율(failed/(done+failed)): **{ratio}**",
+        "metrics.cost": "비용 proxy",
+        "metrics.stage_runs": (
+            "스테이지 실행(≈ claude -p 콜): **{n}** (run_dir {runs}개, 태스크당 ~{per_task} 스테이지)"),
+        "metrics.single_call": "단발 실행이면 태스크당 1콜 → {n}스테이지는 ~{n}배. right-sizing 여지.",
+        "metrics.rework": "rework proxy (품질 신호 — 낮을수록 좋음)",
+        "metrics.ci_fix": "ci-fix 태스크(직전 작업이 CI 깬 흔적): {n}",
+        "metrics.reverts": "vault revert(되돌린 머지): {n}",
+        "metrics.rework_ratio": "**rework율 ≈ {ratio}** ((ci-fix+revert)/done)",
+        "metrics.rework_external": "외부 repo의 rework(머지 후 수정)는 여기서 미측정 — 별도 추적 필요.",
+        "metrics.reading": "해석",
+        "metrics.reading_now": "실패율 {fail} · rework {rework} · 태스크당 {per_task}스테이지.",
+        "metrics.reading_hint": (
+            "실패율↑이면 flake/모델품질, rework↑이면 검증부족(CI만으론 부족), 스테이지수↑이면 비용과잉."),
+        "metrics.breakdown": "스테이지별 분해 (pipeline breakdown)",
+        "metrics.breakdown_note": (
+            "라우팅·rework 는 렛저 전수(**{ledger}건**), 스테이지 콜/바이트/판정은 "
+            "디스크 run_dir 표본(**{runs}개**; `Worker/runs/` 는 gitignored·휘발이라 "
+            "전체 이력이 아니다)."),
+        "metrics.routing": "라우팅 분포 (worker_mode × 결과)",
+        "metrics.stage_calls": "스테이지별 콜 수 · 재입력량(아티팩트 바이트)",
+        "metrics.stage_call_row": "{stage}: 콜 {calls} · {bytes} bytes",
+        "metrics.verdicts": "verify 판정 tally",
+        "metrics.none": "없음",
+        "metrics.redispatch": "재디스패치 다중도 · rework",
+        "metrics.redispatch_row": "run_dir {runs} / 고유 slug {slugs} / 2회 이상 실행 태스크 {again}",
+        "metrics.ledger_rework": (
+            "렛저 rework: 재시도(attempts>1) {retried} · refail>0 {refailed} · "
+            "총 refail {total} · ci-fix {ci_fix}"),
+        "metrics.usage": "스테이지별 토큰 usage (stages.json `usage`)",
+        "metrics.usage_none": (
+            "아직 usage 가 기록된 run_dir 이 없다 (표본 run_dir {runs}개 전부 계측 이전)"),
+        "metrics.usage_note": (
+            "run_dir {runs}개 중 usage 보유 {with_usage}개 "
+            "— 계측 이전 run_dir 은 표본 제외. 쿼터 = input + cache_creation + output "
+            "(cache_read 제외). 비용은 CLI 가 API 정가로 환산한 추정치이지 청구액이 아니다."),
+        "metrics.usage_head": (
+            "| stage | N | unavailable | 쿼터 Σ (중앙값) | input Σ (중앙값) | output Σ (중앙값) "
+            "| cache_creation Σ (중앙값) | cache_read Σ (중앙값) | 비용 추정 Σ |"),
+        "metrics.lower_bound": (
+            "시간 초과로 끊긴 스테이지의 최소값(위 표의 합계·중앙값에 없음): "
+            "{n}건 · output 최소 {tokens} ({by_stage})"),
+        "metrics.lower_bound_stage": "{stage} {n}건 {tokens}",
+        # last line of `cli new` for a task a person does (cli.cmd_new)
+        "new.next_person": (
+            "`## At a glance`(대시보드가 먼저 보여 주는 요약)와 outcome / next_action / if_then을 채운 뒤 "
+            "실행하세요: import-md"),
+        # head of a new manual-session journal (session_log.cmd_log)
+        "session_log.intro": (
+            "> 사람/외부 에이전트가 second-brain 워커 자동화 **밖에서** 수동 작업한 기록. "
+            "`todo_system.session_log`가 주기적으로 체크포인트를 append한다."),
         # past records handed to a run or a session (orchestrator/related_context.py, recall.py)
         "related.personal_mark": "개인 — 공개 리포·PR·외부로 옮기지 않는다",
         "related.title": "관련 과거 기록 — {slug}",
@@ -713,6 +772,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "validate.plain_summary": (
             "사람이 보는 태스크에 쉬운 요약이 없어요. 본문을 `## 한눈에`(무엇인지·왜·무엇을 하면 되는지 "
             "2~4줄)로 시작하세요 — 대시보드가 이것을 먼저 보여 줍니다"),
+        "validate.plain_summary_empty": (
+            "`## {heading}` 절이 아직 비어 있어요. 그 절을 채우세요(무엇인지·왜·무엇을 하면 되는지 "
+            "2~4줄) — 대시보드가 이것을 먼저 보여 줍니다"),
         "validate.agent_step": (
             "사람 태스크에 에이전트가 할 일이 섞여 있어요: 「{step}」. 별도 워커 태스크로 떼어 내세요 — "
             "준비라면 이 태스크가 `depends_on`으로 기다리고, 뒷일이라면 그 태스크가 이 태스크를 기다립니다"),
@@ -1457,6 +1519,67 @@ MESSAGES: dict[str, dict[str, str]] = {
         "applog.hint.bad_payload": "malformed batch — check the app log uploader's version and format",
         "applog.hint.too_large": "batch too large — check the app log uploader's batch size",
         "applog.hint.default": "upload failed — check the dashboard journal",
+        # Todo/Metrics.md, the page orchestrator/metrics.py renders and prints
+        "metrics.title": "📊 Autonomous system metrics",
+        "metrics.lead": "Does this system pay for itself? The rework rate is the main quality signal.",
+        "metrics.throughput": "Throughput",
+        "metrics.ledger": "ledger done: {done} · failed: {failed} · in progress: {active}",
+        "metrics.reliability": "Reliability (how smoothly runs go)",
+        "metrics.retried": "needed a retry (attempts>1): {n}",
+        "metrics.refailed": "tasks dispatched again after a failure: {n} ({total} re-dispatches in total)",
+        "metrics.fail_ratio": "failure rate (failed/(done+failed)): **{ratio}**",
+        "metrics.cost": "Cost proxy",
+        "metrics.stage_runs": (
+            "stage runs (≈ claude -p calls): **{n}** ({runs} run_dirs, ~{per_task} stages per task)"),
+        "metrics.single_call": (
+            "a single-shot run is one call per task → {n} stages cost ~{n}x. Room for right-sizing."),
+        "metrics.rework": "Rework proxy (quality signal — lower is better)",
+        "metrics.ci_fix": "ci-fix tasks (the work before them broke CI): {n}",
+        "metrics.reverts": "vault reverts (merges taken back): {n}",
+        "metrics.rework_ratio": "**rework rate ≈ {ratio}** ((ci-fix+revert)/done)",
+        "metrics.rework_external": (
+            "rework in other repositories (fixes after a merge) is not measured here — track it separately."),
+        "metrics.reading": "Reading the numbers",
+        "metrics.reading_now": "failure rate {fail} · rework {rework} · {per_task} stages per task.",
+        "metrics.reading_hint": (
+            "failure rate up: flaky tests or model quality; rework up: too little verification "
+            "(CI alone is not enough); stages per task up: overspending."),
+        "metrics.breakdown": "Pipeline breakdown by stage",
+        "metrics.breakdown_note": (
+            "Routing and rework cover the whole ledger (**{ledger} rows**); stage calls, bytes and "
+            "verdicts cover the run_dirs on this disk (**{runs}**; `Worker/runs/` is gitignored and "
+            "gets cleaned up, so this is not the full history)."),
+        "metrics.routing": "Routing (worker_mode × result)",
+        "metrics.stage_calls": "Calls and re-read input per stage (artifact bytes)",
+        "metrics.stage_call_row": "{stage}: {calls} calls · {bytes} bytes",
+        "metrics.verdicts": "Verify verdicts",
+        "metrics.none": "none",
+        "metrics.redispatch": "Repeat dispatches · rework",
+        "metrics.redispatch_row": "run_dirs {runs} / distinct slugs {slugs} / tasks run more than once {again}",
+        "metrics.ledger_rework": (
+            "ledger rework: retried (attempts>1) {retried} · refail>0 {refailed} · "
+            "refails in total {total} · ci-fix {ci_fix}"),
+        "metrics.usage": "Token usage per stage (stages.json `usage`)",
+        "metrics.usage_none": "no run_dir has recorded usage yet (run_dirs in the sample: {runs})",
+        "metrics.usage_note": (
+            "{with_usage} of {runs} run_dirs carry usage — the ones from before it was recorded are "
+            "left out. Quota = input + cache_creation + output (cache_read left out). Cost is the "
+            "CLI's estimate at API list prices, not a bill."),
+        "metrics.usage_head": (
+            "| stage | N | unavailable | quota Σ (median) | input Σ (median) | output Σ (median) "
+            "| cache_creation Σ (median) | cache_read Σ (median) | estimated cost Σ |"),
+        "metrics.lower_bound": (
+            "at least this much was spent by stages cut off at the time limit (not in the sums and "
+            "medians above): {n} stage run(s) · output at least {tokens} ({by_stage})"),
+        "metrics.lower_bound_stage": "{stage} ×{n} {tokens}",
+        # last line of `cli new` for a task a person does (cli.cmd_new)
+        "new.next_person": (
+            "Fill in `## At a glance` (the summary the dashboard shows first) and "
+            "outcome / next_action / if_then, then run: import-md"),
+        # head of a new manual-session journal (session_log.cmd_log)
+        "session_log.intro": (
+            "> Work a person or another agent did by hand, **outside** the macp worker automation. "
+            "`todo_system.session_log` appends a checkpoint each time it is called."),
         # past records handed to a run or a session (orchestrator/related_context.py, recall.py)
         "related.personal_mark": "personal — do not copy into a public repository, a PR or anywhere outside",
         "related.title": "Related past records — {slug}",
@@ -1469,6 +1592,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         # task frontmatter validation (task_validate.validate_frontmatter → cli validate / macp add)
         "validate.plain_summary": (
             "a task for a person has no plain summary; start the body with `## At a glance` "
+            "(2-4 bullets: what this is, why, what to do) — the dashboard shows it first"),
+        "validate.plain_summary_empty": (
+            "the `## {heading}` section is still empty; fill it in "
             "(2-4 bullets: what this is, why, what to do) — the dashboard shows it first"),
         "validate.agent_step": (
             "a person's task holds work an agent does: \"{step}\". Move it to a worker task of its "

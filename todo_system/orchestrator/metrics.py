@@ -19,6 +19,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from .. import paths
+from ..i18n import t
 from ..sqlite_ro import connect_ro
 from . import message as m
 from . import stages
@@ -473,10 +474,10 @@ def verify_fail_retry_cost(runs: str | Path | None = None) -> dict:
                           [p["retry_total_cost"] for p in pairs])
     tokens = {}
     for basis in ("io", "quota"):
-        t = _share_summary([p[f"rp_{basis}"] for p in pairs],
-                           [p[f"retry_{basis}"] for p in pairs])
-        tokens[basis] = {"rp_sum": t["report_sum"], "retry_sum": t["pipeline_sum"],
-                         "pooled_ratio": t["pooled_ratio"]}
+        share = _share_summary([p[f"rp_{basis}"] for p in pairs],
+                               [p[f"retry_{basis}"] for p in pairs])
+        tokens[basis] = {"rp_sum": share["report_sum"], "retry_sum": share["pipeline_sum"],
+                         "pooled_ratio": share["pooled_ratio"]}
     rp_sum = round(cost["report_sum"], 6)
     sample_spend = round(sample_spend, 6)
     return {
@@ -494,38 +495,36 @@ def verify_fail_retry_cost(runs: str | Path | None = None) -> dict:
 
 
 def _breakdown_lines(bd: dict) -> list[str]:
-    """Render pipeline_breakdown() as the appended '스테이지별 분해' (per-stage
-    breakdown) section.
+    """Render pipeline_breakdown() as the appended per-stage breakdown section.
 
     Purely additive to render(): the four sections above it (and write()/__main__)
     are unchanged and pinned by tests, because the todo-sync daemon regenerates
     Metrics.md and must never be broken by this block."""
     order = list(stages.STAGES_AUTO)
     lines = [
-        "## 스테이지별 분해 (pipeline breakdown)",
-        f"> 라우팅·rework 는 렛저 전수(**{bd['ledger_n']}건**), 스테이지 콜/바이트/판정은 "
-        f"디스크 run_dir 표본(**{bd['run_dirs_n']}개**; `Worker/runs/` 는 gitignored·휘발이라 "
-        "전체 이력이 아니다).",
+        f"## {t('metrics.breakdown')}",
+        f"> {t('metrics.breakdown_note', ledger=bd['ledger_n'], runs=bd['run_dirs_n'])}",
         "",
-        "### 라우팅 분포 (worker_mode × 결과)",
+        f"### {t('metrics.routing')}",
     ]
     for mo in sorted(bd["routing_totals"], key=lambda m: -bd["routing_totals"][m]):
         detail = ", ".join(f"{s} {n}" for s, n in sorted(bd["routing"][mo].items()))
         lines.append(f"- **{mo}**: {bd['routing_totals'][mo]} ({detail})")
-    lines += ["", "### 스테이지별 콜 수 · 재입력량(아티팩트 바이트)"]
+    lines += ["", f"### {t('metrics.stage_calls')}"]
     for st in order + sorted(set(bd["stage_calls"]) - set(order)):
-        lines.append(f"- {st}: 콜 {bd['stage_calls'].get(st, 0)} · "
-                     f"{bd['stage_bytes'].get(st, 0):,} bytes")
+        lines.append("- " + t("metrics.stage_call_row", stage=st,
+                              calls=bd["stage_calls"].get(st, 0),
+                              bytes=f"{bd['stage_bytes'].get(st, 0):,}"))
     verdicts = " · ".join(f"{k} {v}" for k, v in sorted(bd["verify_verdicts"].items()))
     rd = bd["redispatch"]
     rw = bd["rework"]
     lines += [
-        "", "### verify 판정 tally", f"- {verdicts or '없음'}",
-        "", "### 재디스패치 다중도 · rework",
-        f"- run_dir {rd['run_dirs']} / 고유 slug {rd['distinct_slugs']} / "
-        f"2회 이상 실행 태스크 {rd['redispatched_slugs']}",
-        f"- 렛저 rework: 재시도(attempts>1) {rw['retried']} · refail>0 {rw['refailed']} · "
-        f"총 refail {rw['refail_total']} · ci-fix {rw['ci_fix']}",
+        "", f"### {t('metrics.verdicts')}", f"- {verdicts or t('metrics.none')}",
+        "", f"### {t('metrics.redispatch')}",
+        "- " + t("metrics.redispatch_row", runs=rd["run_dirs"], slugs=rd["distinct_slugs"],
+                 again=rd["redispatched_slugs"]),
+        "- " + t("metrics.ledger_rework", retried=rw["retried"], refailed=rw["refailed"],
+                 total=rw["refail_total"], ci_fix=rw["ci_fix"]),
         "",
     ]
     lines += _usage_lines(bd, order)
@@ -541,23 +540,20 @@ def _usd(v: float) -> str:
 
 
 def _usage_lines(bd: dict, order: list[str]) -> list[str]:
-    """The '스테이지별 토큰 usage' (per-stage token usage) table. Tolerates a breakdown without
+    """The per-stage token usage table. Tolerates a breakdown without
     `stage_usage` (one that predates it) — a raise here would cost render() the
     whole breakdown section."""
     su = bd.get("stage_usage") or {}
     rows = su.get("stages") or {}
-    lines = ["### 스테이지별 토큰 usage (stages.json `usage`)"]
+    lines = [f"### {t('metrics.usage')}"]
     if not rows:
-        return lines + [f"- 아직 usage 가 기록된 run_dir 이 없다 "
-                        f"(표본 run_dir {bd.get('run_dirs_n', 0)}개 전부 계측 이전)", ""]
+        return lines + ["- " + t("metrics.usage_none", runs=bd.get("run_dirs_n", 0)), ""]
     keys = ("quota_tokens", *stages.USAGE_TOKEN_KEYS)
     lines += [
-        f"> run_dir {bd.get('run_dirs_n', 0)}개 중 usage 보유 {su.get('runs_with_usage', 0)}개 "
-        "— 계측 이전 run_dir 은 표본 제외. 쿼터 = input + cache_creation + output "
-        "(cache_read 제외). 비용은 CLI 가 API 정가로 환산한 추정치이지 청구액이 아니다.",
+        "> " + t("metrics.usage_note", runs=bd.get("run_dirs_n", 0),
+                 with_usage=su.get("runs_with_usage", 0)),
         "",
-        "| stage | N | unavailable | 쿼터 Σ (중앙값) | input Σ (중앙값) | output Σ (중앙값) "
-        "| cache_creation Σ (중앙값) | cache_read Σ (중앙값) | 비용 추정 Σ |",
+        t("metrics.usage_head"),
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for st in order + sorted(set(rows) - set(order)):
@@ -574,11 +570,12 @@ def _usage_lines(bd: dict, order: list[str]) -> list[str]:
         lines.append(f"| {st} | {r['n']} | {r['unavailable']} | {' | '.join(cells)} | {cost} |")
     low = su.get("timeout_lower_bound") or {}
     if low:
-        by_stage = ", ".join(f"{st} {low[st]['n']}건 {_num(low[st]['output_tokens'])}"
+        by_stage = ", ".join(t("metrics.lower_bound_stage", stage=st, n=low[st]["n"],
+                               tokens=_num(low[st]["output_tokens"]))
                              for st in order + sorted(set(low) - set(order)) if st in low)
-        lines += ["", f"- 시간 초과로 끊긴 스테이지의 최소값(위 표의 합계·중앙값에 없음): "
-                      f"{sum(v['n'] for v in low.values())}건 · output 최소 "
-                      f"{_num(sum(v['output_tokens'] for v in low.values()))} ({by_stage})"]
+        lines += ["", "- " + t("metrics.lower_bound", n=sum(v["n"] for v in low.values()),
+                               tokens=_num(sum(v["output_tokens"] for v in low.values())),
+                               by_stage=by_stage)]
     return lines + [""]
 
 
@@ -608,31 +605,33 @@ def render() -> str:
 
     out = [
         "---", "tags: [orchestrator, metrics]", f"updated: {m.now_iso()}", "---",
-        "", "# 📊 자율 시스템 메트릭", "",
-        "> 이 시스템이 실제로 남는 장사인지 보는 지표. rework율이 핵심 품질 신호.",
+        "", f"# {t('metrics.title')}", "",
+        f"> {t('metrics.lead')}",
         "",
-        "## 처리량 (throughput)",
+        f"## {t('metrics.throughput')}",
         f"- todo done: **{db['done']}** (auto/delegate: {db['auto_done']}, cancelled: {db['cancelled']})",
-        f"- 렛저 done: {len(done)} · 실패: {len(failed)} · 진행중: {len(active)}",
+        "- " + t("metrics.ledger", done=len(done), failed=len(failed), active=len(active)),
         "",
-        "## 실행 신뢰성 (얼마나 매끄럽게 되나)",
-        f"- 재시도 필요(attempts>1): {len(retried)}",
-        f"- 실패 후 재dispatch된 태스크: {len(refail)} (총 재dispatch {refail_total}회)",
-        f"- 실패율(failed/(done+failed)): **{fail_ratio:.0%}**",
+        f"## {t('metrics.reliability')}",
+        "- " + t("metrics.retried", n=len(retried)),
+        "- " + t("metrics.refailed", n=len(refail), total=refail_total),
+        "- " + t("metrics.fail_ratio", ratio=f"{fail_ratio:.0%}"),
         "",
-        "## 비용 proxy",
-        f"- 스테이지 실행(≈ claude -p 콜): **{stage_runs}** (run_dir {run_dirs}개, 태스크당 ~{stages_per_task:.1f} 스테이지)",
-        "  · 단발 실행이면 태스크당 1콜 → 5스테이지는 ~5배. right-sizing 여지.",
+        f"## {t('metrics.cost')}",
+        "- " + t("metrics.stage_runs", n=stage_runs, runs=run_dirs,
+                 per_task=f"{stages_per_task:.1f}"),
+        "  · " + t("metrics.single_call", n=len(stages.STAGES_AUTO)),
         "",
-        "## rework proxy (품질 신호 — 낮을수록 좋음)",
-        f"- ci-fix 태스크(직전 작업이 CI 깬 흔적): {ci_fix}",
-        f"- vault revert(되돌린 머지): {reverts}",
-        f"- **rework율 ≈ {rework_ratio:.0%}** ((ci-fix+revert)/done)",
-        "  · 외부 repo의 rework(머지 후 수정)는 여기서 미측정 — 별도 추적 필요.",
+        f"## {t('metrics.rework')}",
+        "- " + t("metrics.ci_fix", n=ci_fix),
+        "- " + t("metrics.reverts", n=reverts),
+        "- " + t("metrics.rework_ratio", ratio=f"{rework_ratio:.0%}"),
+        "  · " + t("metrics.rework_external"),
         "",
-        "## 해석",
-        f"- 실패율 {fail_ratio:.0%} · rework {rework_ratio:.0%} · 태스크당 {stages_per_task:.1f}스테이지.",
-        "- 실패율↑이면 flake/모델품질, rework↑이면 검증부족(CI만으론 부족), 스테이지수↑이면 비용과잉.",
+        f"## {t('metrics.reading')}",
+        "- " + t("metrics.reading_now", fail=f"{fail_ratio:.0%}", rework=f"{rework_ratio:.0%}",
+                 per_task=f"{stages_per_task:.1f}"),
+        "- " + t("metrics.reading_hint"),
         "",
     ]
     # Append the per-stage breakdown. Best-effort: this block must never be able

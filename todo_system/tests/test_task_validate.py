@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from todo_system import paths
 from todo_system import task_validate as tv
 from todo_system import worker as W
@@ -386,6 +388,46 @@ def test_valid_frontmatter_has_no_parse_error(tmp_path):
     path.write_text("---\nstatus: open\nrepo: \"https://h/x/y.git\"\n---\n# x\n",
                     encoding="utf-8")
     assert _levels(tv.validate_file(path), "frontmatter") == []
+
+
+# -- the plain summary a person's task opens with ---------------------------------
+
+NO_SUMMARY = {
+    "en": ("a task for a person has no plain summary; start the body with `## At a glance` "
+           "(2-4 bullets: what this is, why, what to do) — the dashboard shows it first"),
+    "ko": ("사람이 보는 태스크에 쉬운 요약이 없어요. 본문을 `## 한눈에`(무엇인지·왜·무엇을 하면 되는지 "
+           "2~4줄)로 시작하세요 — 대시보드가 이것을 먼저 보여 줍니다"),
+}
+
+
+def _summary_issues(tmp_path, body):
+    path = tmp_path / "mine.md"
+    path.write_text(f"---\nstatus: open\nworker_mode: manual\n---\n\n# T\n\n{body}\n", encoding="utf-8")
+    return [(i.level, i.message) for i in tv.validate_file(path) if i.field == "body"]
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_task_without_a_summary_heading_is_told_to_start_with_one(tmp_path, monkeypatch, lang):
+    monkeypatch.setenv("MACP_LANGUAGE", lang)
+    assert _summary_issues(tmp_path, "## Steps\n\n- [ ] x") == [(tv.WARN, NO_SUMMARY[lang])]
+
+
+@pytest.mark.parametrize("body", [
+    "## At a glance\n\n<!-- 2–4 plain bullets -->\n\n## Steps\n\n- [ ] x",
+    "## At a glance\n\n## Steps\n\n- [ ] x"])
+def test_an_empty_summary_section_is_told_to_be_filled_in(tmp_path, monkeypatch, body):
+    monkeypatch.setenv("MACP_LANGUAGE", "en")
+    ((level, message),) = _summary_issues(tmp_path, body)
+    assert level == tv.WARN
+    assert message.startswith("the `## At a glance` section is still empty; fill it in ")
+    assert "start the body" not in message
+    monkeypatch.setenv("MACP_LANGUAGE", "ko")
+    ((level, message),) = _summary_issues(tmp_path, body.replace("At a glance", "한눈에"))
+    assert level == tv.WARN and message.startswith("`## 한눈에` 절이 아직 비어 있어요. 그 절을 채우세요")
+
+
+def test_a_summary_with_words_in_it_passes(tmp_path):
+    assert _summary_issues(tmp_path, "## At a glance\n\n<!-- hint -->\n- a thing") == []
 
 
 def test_validate_dir_surfaces_broken_yaml_even_when_closed(tmp_path):

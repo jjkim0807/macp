@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import datetime as dt
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -336,6 +337,30 @@ def test_new_journal_gets_title_intro_and_canonical_frontmatter(isolated_vault):
     assert fm["checkpoints"] == "1"
     assert "# Manual session — demo (s1)" in body
     assert "## Checkpoints" in body
+
+
+INTROS = {
+    "ko": ("> 사람/외부 에이전트가 second-brain 워커 자동화 **밖에서** 수동 작업한 기록. "
+           "`todo_system.session_log`가 주기적으로 체크포인트를 append한다."),
+    "en": ("> Work a person or another agent did by hand, **outside** the macp worker automation. "
+           "`todo_system.session_log` appends a checkpoint each time it is called."),
+}
+
+
+@pytest.mark.parametrize("lang", ["ko", "en"])
+def test_the_head_of_a_new_journal_follows_the_ui_language(isolated_vault, monkeypatch, lang):
+    monkeypatch.setenv("MACP_LANGUAGE", lang)
+    session_log.main(["log", "--project", "demo", "--session", "s1", "--note", "x"])
+    first = (isolated_vault.sessions / _name()).read_text(encoding="utf-8")
+    assert f"\n# Manual session — demo (s1)\n\n{INTROS[lang]}\n\n## Checkpoints\n" in first
+    assert lang == "ko" or not re.search("[가-힣]", first)
+
+    # A journal that is already there keeps the head it was made with.
+    monkeypatch.setenv("MACP_LANGUAGE", "en" if lang == "ko" else "ko")
+    session_log.main(["log", "--project", "demo", "--session", "s1", "--note", "y"])
+    later = (isolated_vault.sessions / _name()).read_text(encoding="utf-8")
+    assert later.count("## Checkpoints") == 1
+    assert [text in later for text in INTROS.values()] == [lang == "ko", lang == "en"]
 
 
 def test_event_date_is_pinned_at_creation_and_recorded_date_tracks_now(isolated_vault):
