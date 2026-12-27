@@ -30,6 +30,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -402,8 +403,22 @@ def test_a_listed_memory_is_marked_for_the_person_and_hidden_from_a_repo_worker(
     assert DIARY not in "\n".join(lines) and MARK not in "\n".join(lines)
 
 
+def test_the_personal_mark_is_printed_in_the_ui_language(vault, ask, monkeypatch):
+    _write_memory(vault, DIARY)
+    _list_personal(vault, DIARY)
+    _embed(vault.root)
+
+    monkeypatch.setenv("MACP_LANGUAGE", "en")
+    lines = ask(None)
+    assert _block(DIARY, lines)[-1] == (
+        "   personal — do not copy into a public repository, a PR or anywhere outside")
+    assert not re.search("[가-힣]", "\n".join(lines))
+    monkeypatch.setenv("MACP_LANGUAGE", "ko")
+    assert _block(DIARY, ask(None))[-1] == f"   {MARK}"
+
+
 @pytest.mark.parametrize("front", [
-    "metadata:\n  node_type: memory\n  type: user\n", "metadata:\n  type: \"User\"\n",
+    "metadata:\n  node_type: memory\n  type: user\n","metadata:\n  type: \"User\"\n",
     "metadata: {node_type: memory, type: user}\n", "type: user\n"])
 def test_a_memory_that_says_it_is_about_the_person_needs_no_listing(vault, ask, front):
     _write_memory(vault)

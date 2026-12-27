@@ -514,7 +514,7 @@ python -m todo_system.graph_memory embed --rebuild   # dim 이 바뀌므로 --re
 | 플래너·브리핑의 emit-context | 나온다 | 안 나온다 |
 | 리포 플레이북 (`playbooks.memory_lessons`) | 나온다 | 안 나온다 |
 
-- 표시는 「개인 — 공개 리포·PR·외부로 옮기지 않는다」이고 `macp-recall`과 `related.md`에 똑같이 붙는다.
+- 표시는 「개인 — 공개 리포·PR·외부로 옮기지 않는다」이고(UI 언어가 en이면 영어 문구) `macp-recall`과 `related.md`에 똑같이 붙는다.
 - **거르는 자리**는 순위를 읽는 곳이다(`query_related(visible=…)`). 숨길 문서 수만큼 더 읽고 건너뛰므로 다음 결과가
   그 자리를 채우고, 같은 이름의 보통 문서를 가리지 않는다. `doc_card`와 `related_items`가 지금의 파일과 목록으로
   한 번 더 확인하므로 색인이 낡았어도 새지 않는다.

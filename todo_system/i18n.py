@@ -700,6 +700,15 @@ MESSAGES: dict[str, dict[str, str]] = {
         "applog.hint.bad_payload": "잘못된 배치 — 앱 로그 업로더 버전·전송 형식 확인",
         "applog.hint.too_large": "배치 크기 초과 — 앱 로그 업로더 배치 크기 확인",
         "applog.hint.default": "수신 실패 — 대시보드 저널 확인",
+        # past records handed to a run or a session (orchestrator/related_context.py, recall.py)
+        "related.personal_mark": "개인 — 공개 리포·PR·외부로 옮기지 않는다",
+        "related.title": "관련 과거 기록 — {slug}",
+        "related.no_slug": "(slug 없음)",
+        "related.intro": (
+            "이 런이 시작되기 **전에** 엔진이 뽑아 둔 목록이다. **메타데이터만** 적혀 있다 — 본문 발췌는 없다.\n"
+            "더 필요하면 아래 `source` 경로를 직접 읽어라. `macp-recall` 명령이 있는 스테이지는\n"
+            "`macp-recall \"<질문>\"`으로 더 찾을 수 있다. 이 파일이 아예 없으면 엔진이 만들지\n"
+            "못한 것이고 실패가 아니다 — 그냥 진행하면 된다."),
         # task frontmatter validation (task_validate.validate_frontmatter → cli validate / macp add)
         "validate.plain_summary": (
             "사람이 보는 태스크에 쉬운 요약이 없어요. 본문을 `## 한눈에`(무엇인지·왜·무엇을 하면 되는지 "
@@ -1448,6 +1457,15 @@ MESSAGES: dict[str, dict[str, str]] = {
         "applog.hint.bad_payload": "malformed batch — check the app log uploader's version and format",
         "applog.hint.too_large": "batch too large — check the app log uploader's batch size",
         "applog.hint.default": "upload failed — check the dashboard journal",
+        # past records handed to a run or a session (orchestrator/related_context.py, recall.py)
+        "related.personal_mark": "personal — do not copy into a public repository, a PR or anywhere outside",
+        "related.title": "Related past records — {slug}",
+        "related.no_slug": "(no slug)",
+        "related.intro": (
+            "The engine picked this list **before** the run started. It holds **metadata only** — no\n"
+            "excerpt of any document. If you need more, read the `source` path below; a stage that has\n"
+            "the `macp-recall` command can also search with `macp-recall \"<question>\"`. When this file\n"
+            "does not exist, the engine could not make it; that is not a failure, so carry on."),
         # task frontmatter validation (task_validate.validate_frontmatter → cli validate / macp add)
         "validate.plain_summary": (
             "a task for a person has no plain summary; start the body with `## At a glance` "

@@ -68,8 +68,9 @@ or unexplained abbreviations. The dashboard shows this first. -->
 
 ## About this file
 
-> A single task for the worker. The `## Spec` section below is the first input the
-> research and plan stages read.
+> A single task for the worker. It runs in three stages: implement → verify → report.
+> The implement stage reads this file, `## Spec` above all, and writes its own plan from it;
+> verify checks the result against `acceptance_criteria`.
 
 ## Spec
 
@@ -89,7 +90,7 @@ or unexplained abbreviations. The dashboard shows this first. -->
 - Example: `uv run pytest` passes.
 - Example: `uv run ruff check .` is clean.
 
-## Steps (optional — the plan stage writes its own)
+## Steps (optional — the implement stage writes its own plan)
 
 - [ ] Step 1
 - [ ] Step 2

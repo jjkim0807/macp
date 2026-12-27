@@ -73,7 +73,13 @@ def _related_md(tmp_path: Path, slug: str) -> str:
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
-def test_related_md_of_a_vault_task_marks_the_personal_memory(vault, tmp_path):
+MARKS = {"ko": "개인 — 공개 리포·PR·외부로 옮기지 않는다",
+         "en": "personal — do not copy into a public repository, a PR or anywhere outside"}
+
+
+@pytest.mark.parametrize("lang", ["ko", "en"])
+def test_related_md_of_a_vault_task_marks_the_personal_memory(vault, tmp_path, monkeypatch, lang):
+    monkeypatch.setenv("MACP_LANGUAGE", lang)
     vault.index()
 
     lines = _related_md(tmp_path, VAULT_TASK).splitlines()
@@ -81,8 +87,8 @@ def test_related_md_of_a_vault_task_marks_the_personal_memory(vault, tmp_path):
     (diary,) = [ln for ln in lines if ln.startswith(f"- `{DIARY}`")]
     (lesson,) = [ln for ln in lines if ln.startswith(f"- `{LESSON}`")]
     assert f"title of {DIARY}" in diary
-    assert diary.endswith("개인 — 공개 리포·PR·외부로 옮기지 않는다")
-    assert rc.PERSONAL_MARK not in lesson
+    assert diary.endswith(f" · {MARKS[lang]}")
+    assert rc.personal_mark() == MARKS[lang] and MARKS[lang] not in lesson
 
 
 def test_related_md_of_a_repo_task_does_not_name_it(vault, tmp_path):
@@ -91,7 +97,7 @@ def test_related_md_of_a_repo_task_does_not_name_it(vault, tmp_path):
     text = _related_md(tmp_path, REPO_TASK)
 
     assert LESSON in text                                                       # control
-    assert DIARY not in text and rc.PERSONAL_MARK not in text
+    assert DIARY not in text and rc.personal_mark() not in text
 
 
 def test_a_link_left_from_before_it_was_personal_does_not_name_it_either(vault, tmp_path):
@@ -151,7 +157,7 @@ def test_the_prompt_block_never_names_a_personal_memory(vault, capsys):
 
     out = capsys.readouterr().out
     assert f"### `{VAULT_TASK}`" in out and LESSON in out                       # control
-    assert DIARY not in out and rc.PERSONAL_MARK not in out
+    assert DIARY not in out and rc.personal_mark() not in out
 
 
 @pytest.mark.parametrize("front, access", [

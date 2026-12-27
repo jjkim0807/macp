@@ -204,6 +204,9 @@ def test_new_scaffolds_from_template(vault, capsys: pytest.CaptureFixture[str]) 
     assert f"created {dest}" in out
     assert "Fill in outcome" in out
     assert os.listdir(vault.items) == ["write-cmd-alpha.md"]
+    # It describes the stages a run has now, not the ones it used to have.
+    assert "implement → verify → report" in content
+    assert not re.search(r"\bresearch\b|\bplan stage", content, re.I)
 
 
 def test_new_title_defaults_to_slug(vault, capsys: pytest.CaptureFixture[str]) -> None:

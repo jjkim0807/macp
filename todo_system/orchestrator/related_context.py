@@ -1,20 +1,19 @@
 """Related past records, computed by the engine and handed over as data.
 
-Why this module exists: the three consumers that most need "which past records
-relate to this task" are the three that **cannot run a command to find out**.
+Why this module exists: "which past records relate to this task" should be
+answered before an agent starts, whether or not that agent could ask.
 
-* The research stage's whitelist is ``STAGE_TOOLS["research"] = "Read Write"``
-  (``orchestrator/stages.py``) — no Bash at all. ``TASK_TOOLS_STAGES`` names no
-  read-only stage, so a task's own ``allowed_tools`` cannot widen it either,
-  so "run this query yourself" is a dead instruction there however it is worded.
+* A worker run gets it as a file, once, before its first stage. The stages that
+  have the ``macp-recall`` rule (``stages.RECALL_TOOL_STAGES``) can search for
+  more; the others can only read what is here.
 * ``scripts/brief.sh`` passes ``Read Write Edit Bash(git log:*) Bash(git diff:*)
-  Bash(git status:*)`` — same conclusion.
+  Bash(git status:*)``, so the brief cannot run a query at all.
 * ``scripts/planner_tick.sh`` does pass a bare ``Bash``, so the planner *could*
   run a query. It is injected anyway: a tick-computed section is deterministic
   and its cost is bounded by the tick, not by what the agent decides to do.
 
 So the engine runs the query and hands over the answer: the runner writes
-``<run_dir>/related.md`` before the research stage starts
+``<run_dir>/related.md`` before the first stage starts
 (:func:`stages.record_related` → :func:`write_related`), and the two shell ticks
 append :func:`emit_context`'s block to their prompt. **No agent's tool
 permissions change** — that is a hard requirement, pinned by
@@ -89,6 +88,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 
 from .. import graph_memory as gm
+from .. import i18n
 
 MAX_ITEMS = 8          # AC#1: "최대 8개" per task, in related.md and per prompt row
 DEFAULT_TASKS = 5      # planner passes --limit 5; brief passes --limit 3
@@ -159,11 +159,15 @@ def open_index(root: Path | None = None) -> sqlite3.Connection | None:
 # what must not happen is one of them ending up in a public repository. So the
 # answer depends on who asks, and every reader takes it from here.
 
-ACCESS_ALL = "all"      # personal ones too, each carrying PERSONAL_MARK
+ACCESS_ALL = "all"      # personal ones too, each carrying personal_mark()
 ACCESS_WORK = "work"    # auto-memory about the work only
 ACCESS_NONE = "none"    # no auto-memory at all
 
-PERSONAL_MARK = "개인 — 공개 리포·PR·외부로 옮기지 않는다"
+
+def personal_mark() -> str:
+    """What marks a personal auto-memory wherever one is shown, in the UI language."""
+    return i18n.t("related.personal_mark")
+
 
 KIND_WORK = "work"
 KIND_PERSONAL = "personal"
@@ -328,7 +332,7 @@ class DocCard(NamedTuple):
     path: str    # vault-relative path of the document itself, "/"-separated
     title: str
     gist: str    # "" when the document declares nothing usable
-    personal: bool = False   # about the person: shown with PERSONAL_MARK
+    personal: bool = False   # about the person: shown with personal_mark()
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -493,7 +497,7 @@ def mode_of(items: Sequence) -> str:
 
 def item_line(item, title: str, *, personal: bool = False) -> str:
     """One rendered record: slug, title, source, split score, discovering edge, and
-    :data:`PERSONAL_MARK` when it is a ``personal`` auto-memory.
+    :func:`personal_mark` when it is a ``personal`` auto-memory.
 
     Deliberately NOT included: any body text, ``outcome`` or ``next_action``.
     Those are query *input* only (``graph_memory._task_query_text``); letting
@@ -514,7 +518,7 @@ def item_line(item, title: str, *, personal: bool = False) -> str:
     if item.run_id:
         bits.append(f"run: `{item.run_id}`")
     if personal:
-        bits.append(PERSONAL_MARK)
+        bits.append(personal_mark())
     return " · ".join(bits)
 
 
@@ -547,12 +551,9 @@ def render_related_md(task: Mapping[str, Any], items: Sequence, *,
         f"count: {len(items)}",
         "---",
         "",
-        f"# 관련 과거 기록 — {slug or '(slug 없음)'}",
+        f"# {i18n.t('related.title', slug=slug or i18n.t('related.no_slug'))}",
         "",
-        "엔진이 research 스테이지가 시작되기 **전에** 질의해 둔 목록이다 (이 스테이지의 도구는",
-        "`Read Write` 뿐이라 직접 질의할 수 없다). **메타데이터만** 적혀 있다 — 본문 발췌는 없다.",
-        "더 필요하면 아래 `source` 경로를 직접 Read 하라. 이 파일이 아예 없으면 엔진이 만들지",
-        "못한 것이고 실패가 아니다 — 그냥 진행하면 된다.",
+        i18n.t("related.intro"),
         "",
     ]
     lines += render_lines(items, root=root)

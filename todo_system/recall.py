@@ -209,7 +209,7 @@ def render(query: str, answer: Answer, *, root: Path,
     and the drop is said in one line. A last cut on a character boundary is
     kept behind that, for a limit too small to hold even the fixed lines.
     """
-    from .orchestrator.related_context import PERSONAL_MARK
+    from .orchestrator.related_context import personal_mark
 
     cards = list(answer.cards)
     echo = _clip(query, QUERY_ECHO_CHARS)
@@ -233,7 +233,7 @@ def render(query: str, answer: Answer, *, root: Path,
         block = (f"{number}. {_clip(card.title, TITLE_MAX_CHARS)}\n"
                  f"   path: {card.path}\n"
                  f"   gist: {card.gist or '-'}"
-                 + (f"\n   {PERSONAL_MARK}" if card.personal else ""))
+                 + (f"\n   {personal_mark()}" if card.personal else ""))
         cost = _size(block) + 1
         if cost > budget:
             break
