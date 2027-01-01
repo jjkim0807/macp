@@ -51,7 +51,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from todo_system import cli, paths, task_validate
+from todo_system import cli, task_validate
 from todo_system.orchestrator import repos
 from todo_system.orchestrator import tasks as orch_tasks
 
@@ -62,6 +62,10 @@ _REDIRECTED = ("ROOT", "TODO_DIR", "ITEMS_DIR", "NOW_PATH", "FOCUS_PATH", "DASHB
 # Captured at import, before any fixture can rebind them — the same reason
 # conftest captures _REAL_RUNTIME at import.
 _LIVE = {name: getattr(cli, name) for name in _REDIRECTED}
+
+# The templates shipped with the engine. Not ``paths.vault_root()``'s: a worker
+# stage points MACP_VAULT_ROOT at the real vault, whose owner edits those files.
+BUNDLED_TEMPLATES = Path(__file__).resolve().parents[2] / "vault-template" / "Todo" / "templates"
 
 # Every slug a test passes to ``new``; each one's real items path is guarded.
 NEW_SLUGS = ("write-cmd-alpha", "write-cmd-beta", "write-cmd-delta", "write-cmd-gamma")
@@ -80,12 +84,8 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime_tripwire):
     todo = root / "Todo"
     items = todo / "items"
     items.mkdir(parents=True)
-    # Source templates from the resolved vault root, not parents[2]/Todo: a split
-    # engine tree keeps templates under the vault (MACP_VAULT_ROOT → vault-template/
-    # Todo/templates), not beside the engine package (public-split-10 §11.7 ③).
-    templates = paths.vault_root() / "Todo" / "templates"
-    assert templates.is_dir(), templates
-    shutil.copytree(templates, todo / "templates")
+    assert BUNDLED_TEMPLATES.is_dir(), BUNDLED_TEMPLATES
+    shutil.copytree(BUNDLED_TEMPLATES, todo / "templates")
 
     # The conftest redirect sits underneath: the notes are off the live files
     # before this fixture rebinds them again.
@@ -232,6 +232,35 @@ def test_new_for_a_person_says_to_fill_in_the_summary_that_is_there(
     last = out.rstrip().splitlines()[-1]
     assert last.startswith("Fill in `## At a glance` ")
     assert last.endswith("outcome / next_action / if_then, then run: import-md")
+
+
+@pytest.fixture
+def customized_vault_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """``MACP_VAULT_ROOT`` at a vault whose owner rewrote every template, as in a
+    worker stage. Request it before ``vault``, which builds its tmp vault next."""
+    root = tmp_path / "customized-vault"
+    templates = root / "Todo" / "templates"
+    templates.mkdir(parents=True)
+    for src in BUNDLED_TEMPLATES.glob("*.md"):
+        (templates / src.name).write_text(
+            "---\nstatus: open\n---\n\n# 작업 제목\n\n## Rewritten by the owner\n", encoding="utf-8")
+    monkeypatch.setenv("MACP_VAULT_ROOT", str(root))
+    return root
+
+
+@pytest.mark.parametrize("template", ["auto-worker", "work", "private"])
+def test_new_uses_the_bundled_templates_whatever_vault_the_env_names(
+    customized_vault_env, vault, capsys: pytest.CaptureFixture[str], template: str
+) -> None:
+    rc, _ = _run(vault.db, capsys, "new", "write-cmd-beta", "--template", template)
+
+    assert rc == 0
+    content = (vault.items / "write-cmd-beta.md").read_text(encoding="utf-8")
+    assert "Rewritten by the owner" not in content
+    bundled = (BUNDLED_TEMPLATES / f"{template}-task-template.md").read_text(encoding="utf-8")
+    headings = re.findall(r"^## .+$", bundled, re.M)
+    assert headings
+    assert re.findall(r"^## .+$", content, re.M) == headings
 
 
 def test_new_unknown_template_returns_1(vault, capsys: pytest.CaptureFixture[str]) -> None:
