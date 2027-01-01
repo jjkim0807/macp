@@ -23,6 +23,8 @@ from unittest import mock
 from todo_system import i18n, sms
 
 VAULT = Path(__file__).resolve().parents[2]
+# str.splitlines() breaks on these, and json.dumps(ensure_ascii=False) writes them raw.
+ODD_BREAKS = ("\u2028", "\u2029", "\u0085")
 
 
 def _load_dashboard():
@@ -77,6 +79,30 @@ class StoreTests(_StoreCase):
         self.assertEqual([r["id"] for r in sms.query(sender="1012345678")], ["1"])
         self.assertEqual([r["id"] for r in sms.query(sender="snu")], ["2"])
         self.assertEqual([r["id"] for r in sms.query(pattern="인증")], ["2"])
+
+    def test_unicode_line_breaks_in_a_body_survive(self):
+        bodies = {f"m{i}": f"[안내]{ch}인증번호 771203" for i, ch in enumerate(ODD_BREAKS)}
+        msgs = [sms.normalize({"id": k, "from": "1588", "body": b}) for k, b in bodies.items()]
+        self.assertEqual(sms.append(msgs), len(msgs))
+        self.assertEqual({r["id"]: r["body"] for r in sms.query()}, bodies)
+        # the next append rewrites the file from what it read
+        self.assertEqual(sms.append([sms.normalize({"id": "next", "from": "1588", "body": "hi"})]), 1)
+        self.assertEqual({r["id"]: r["body"] for r in sms.query()}, {**bodies, "next": "hi"})
+        self.assertEqual(sms.append(msgs), 0)  # phone retry
+
+    def test_lone_surrogates_become_the_replacement_character(self):
+        m = sms.normalize({"id": "i\ud83d", "from": "s\ude00", "device": "d\ud83d", "body": "cut \ud83d 😀"})
+        self.assertEqual(sms.append([m]), 1)
+        r = sms.query()[0]
+        self.assertEqual((r["id"], r["from"], r["device"], r["body"]),
+                         ("i\ufffd", "s\ufffd", "d\ufffd", "cut \ufffd 😀"))
+        self.assertEqual(sms.append([m]), 0)
+
+    def test_lone_surrogate_without_an_id_is_stored_once(self):
+        raw = {"from": "1588", "body": "cut \ud83d", "sent_at": 1}
+        self.assertEqual(sms.append([sms.normalize(raw)]), 1)
+        self.assertEqual(sms.append([sms.normalize(raw)]), 0)
+        self.assertEqual(sms.query()[0]["body"], "cut \ufffd")
 
 
 class AlertThrottleTests(_StoreCase):
@@ -410,6 +436,20 @@ class IngestEndpointTests(_StoreCase):
     def test_single_object_body(self):
         st, _ = self._req("POST", "/api/sms", {"from": "1588", "body": "a"}, token=self.SMS)
         self.assertEqual(st, 200)
+
+    def test_odd_line_breaks_and_lone_surrogates_are_stored_and_read_back(self):
+        batch = {"messages": [
+            *({"id": f"b{i}", "from": "1588", "body": f"[안내]{ch}인증번호 771203"}
+              for i, ch in enumerate(ODD_BREAKS)),
+            {"id": "cut", "from": "1588", "body": "cut \ud83d"},
+            {"from": "1588", "body": "no id \ud83d 😀", "sent_at": 1}]}
+        st, data = self._req("POST", "/api/sms", batch, token=self.SMS)
+        self.assertEqual((st, json.loads(data)), (200, {"received": 5, "stored": 5}))
+        st, data = self._req("POST", "/api/sms", batch, token=self.SMS)
+        self.assertEqual((st, json.loads(data)), (200, {"received": 5, "stored": 0}))
+        self.assertEqual([r["body"] for r in sms.query()],
+                         [*(f"[안내]{ch}인증번호 771203" for ch in ODD_BREAKS),
+                          "cut \ufffd", "no id \ufffd 😀"])
 
     def test_dashboard_token_cannot_write_and_sms_token_cannot_read(self):
         st, _ = self._req("POST", "/api/sms", {"from": "1", "body": "a"}, token=self.DASH)
