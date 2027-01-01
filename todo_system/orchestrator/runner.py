@@ -260,9 +260,9 @@ class StagedExecutor(ClaudeCodeExecutor):
     pipeline = stages.STAGES_AUTO   # default; delegate tasks use STAGES_DELEGATE
     stage_timeout = 3600
     clone = True             # external-repo tasks are cloned under ~/Worker
-    auto_merge = True         # policy A: report merges the PR on CI green -> the
-                              # task's work lands in main and the orchestrator
-                              # closes the todo task (close-on-done)
+    auto_merge = True         # policy A: report merges the PR once local checks
+                              # pass -> the task's work lands in main and the
+                              # orchestrator closes the todo task (close-on-done)
 
     def _pipeline_for(self, payload: dict) -> tuple[str, ...]:
         """Right-size the pipeline to the task:

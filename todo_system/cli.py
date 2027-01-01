@@ -99,7 +99,7 @@ class ParsedTask:
     is_parent: int
     tags: list[str] = None  # from frontmatter tags field
     worker_mode: str | None = None  # auto | delegate | blocked | manual | None
-    auto_merge: int = 1  # 1=auto-merge PR on CI green (default); 0=open PR + park for human review (`auto_merge: false`)
+    auto_merge: int = 1  # 1=auto-merge PR once local checks pass (default); 0=open PR + park for human review (`auto_merge: false`)
 
 
 # Re-exported from .ownership so existing `cli.HUMAN_OVERRIDE_WORKER_MODES` /
