@@ -66,8 +66,9 @@ routed to you are parked in your inbox, not executed.
 3. The **runner** receives the `TASK_ASSIGN`, prepares a git worktree, and runs the
    pipeline. It starts what it is given: usage was judged when the task was assigned.
    Each stage writes its artifact into `Worker/runs/<run_id>/`.
-4. The **report** stage pushes the branch and opens a PR. With `auto_merge: true` it
-   also squash-merges the PR once verify has passed. A device check (the post-verify
+4. The **report** stage pushes the branch and opens a PR. Unless the task says
+   `auto_merge: false` (leaving the field out means `true`), it also squash-merges the
+   PR once verify has passed. A device check (the post-verify
    screen check, an emulator run) is never a merge condition: one that could not run
    is recorded in `verify.md` as unverified, and the change merges on its other checks.
 5. The next tick **collects** the result. On success the ledger goes to `done` and the
