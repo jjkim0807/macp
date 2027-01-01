@@ -13,8 +13,10 @@ Two things are pinned here:
    pacing, not by a routing failure — so the finding is demoted to `info` and
    annotated, but NOT dropped (dropping it would erase the signal).
 
-⚠ Never call `scan()` from a test. It writes the real `state.json` via
-`save_state()` and shells out to `gh issue list`. The checks are called directly.
+⚠ Never call `scan()` from a test outside `LandedBranchMemoryScanTest`, whose
+`setUp` repoints every path and stubs `gh`. Unpatched, it writes the real
+`state.json` via `save_state()` and shells out to `gh issue list`. Everything else
+calls the checks directly.
 
 scripts/ has no __init__.py, so the module is loaded by path via importlib (the
 module top level is stdlib imports + constants, so import is side-effect free).
@@ -429,7 +431,7 @@ class UnmergedDelegateBranchTest(unittest.TestCase):
     sensor stayed silent and a human found all three by hand.
 
     Real git and the network are kept out by patching the module's own seams:
-    `_now` (clock), `_branch_ref_exists` (git rev-parse) and `_landed_on_main`
+    `_now` (clock), `_branch_tips` (git for-each-ref) and `_landed_on_main`
     (git merge-base / log). The check is pure once those three are injected.
 
     The open-PR lookup is a fourth seam, but a *parameter* rather than a patch —
@@ -462,8 +464,9 @@ class UnmergedDelegateBranchTest(unittest.TestCase):
         from unittest import mock
         assigns = {a["task_id"]: a for a in assigns_list}
         findings: list = []
+        tips = {a["payload"].get("branch"): "sha" for a in assigns_list}
         with mock.patch.object(M, "_now", return_value=self.NOW), \
-             mock.patch.object(M, "_branch_ref_exists", side_effect=lambda b: b), \
+             mock.patch.object(M, "_branch_tips", return_value=tips), \
              mock.patch.object(M, "_landed_on_main", return_value=landed), \
              mock.patch.object(M, "settled_pr_for_branch", return_value=settled):
             M.check_unmerged_delegate_branch(
@@ -579,14 +582,14 @@ class UnmergedDelegateBranchTest(unittest.TestCase):
         self.assertEqual(self._check([branchless]), [])
 
     def test_a_vanished_ref_is_not_a_stranding(self):
-        # `_branch_ref_exists` returning None means the branch is gone (deleted
+        # A branch missing from `_branch_tips` is gone (deleted
         # after merge) or belongs to another repo — neither is vault stranding.
         from unittest import mock
         findings: list = []
         assigns = {a["task_id"]: a for a in
                    [self._assign("research-staff-cover-letter-draft")]}
         with mock.patch.object(M, "_now", return_value=self.NOW), \
-             mock.patch.object(M, "_branch_ref_exists", return_value=None), \
+             mock.patch.object(M, "_branch_tips", return_value={}), \
              mock.patch.object(M, "_landed_on_main", return_value=False):
             M.check_unmerged_delegate_branch(findings, assigns)
         self.assertEqual(findings, [])
@@ -837,7 +840,7 @@ class UnmergedDelegateBranchTest(unittest.TestCase):
         with mock.patch.object(M, "settled_pr_for_branch") as look:
             findings = []
             with mock.patch.object(M, "_now", return_value=self.NOW), \
-                 mock.patch.object(M, "_branch_ref_exists", side_effect=lambda b: b), \
+                 mock.patch.object(M, "_branch_tips", return_value={"worker/t": "sha"}), \
                  mock.patch.object(M, "_landed_on_main", return_value=False):
                 M.check_unmerged_delegate_branch(findings, {"t": self._assign("t")}, {"worker/t": pr})
             look.assert_not_called()
@@ -885,6 +888,220 @@ class LandedOnMainPatchEquivalenceTest(unittest.TestCase):
         d, g = self._repo()
         with mock.patch.object(M, "ROOT", d):
             self.assertFalse(M._landed_on_main("unrelated-slug", "worker/x"))
+
+
+class LandedBranchMemoryScanTest(unittest.TestCase):
+    """`scan()` end to end over a throwaway vault: real git, temp state, no `gh`.
+
+    The one place scan() may run — `setUp` repoints every path constant it
+    touches and stubs the three `gh` lookups. `_git` is wrapped, not replaced, so
+    the tests see which git commands each scan really ran.
+
+    Fixture tasks, all `done` two hours ago on `worker/<task_id>`:
+    `landed-task` (squash-merged: main only mentions the slug), `stranded-task`
+    (never landed).
+    """
+
+    JUDGING = {"merge-base", "log", "cherry"}
+
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.state_file = self.root / "Worker/_state/macp_monitor/state.json"
+        (self.root / "Worker/assignments").mkdir(parents=True)
+        self.g("init", "-q", "-b", "main")
+        self.g("config", "user.email", "t@t")
+        self.g("config", "user.name", "t")
+        self.commit("base")
+        for task_id in ("landed-task", "stranded-task"):
+            self.add_task(task_id)
+        self.commit("chore(worker): landed-task (#1)")
+
+        self.calls: list[tuple[str, ...]] = []
+        self.broken: set[str] = set()       # git subcommands that fail this scan
+        real_git = M._git
+
+        def spy(*args):
+            self.calls.append(args)
+            return (1, "") if args[0] in self.broken else real_git(*args)
+
+        self.settled = mock.Mock(return_value=None)
+        for name, value in {
+            "ROOT": self.root,
+            "STATE_DIR": self.state_file.parent,
+            "STATE_FILE": self.state_file,
+            "LATEST_FILE": self.state_file.parent / "latest.json",
+            "QUEUE": self.root / "Worker/queue.json",
+            "ASSIGN_DIR": self.root / "Worker/assignments",
+            "LOG_DIR": self.root / "logs",
+            "SNAPSHOT": self.root / "Todo/Snapshots/latest.json",
+            "RELEASE_CHANNELS": self.root / "Worker/release_channels.json",
+            "_git": spy,
+            "open_issue_titles": lambda: set(),
+            "open_prs_by_branch": lambda: {},
+            "settled_pr_for_branch": self.settled,
+        }.items():
+            p = mock.patch.object(M, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def g(self, *args):
+        import subprocess
+        return subprocess.run(["git", *args], cwd=self.root, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def commit(self, msg):
+        """One commit on the current branch touching a file of its own."""
+        name = f"f{len(list(self.root.glob('f*')))}-{abs(hash(msg))}"
+        (self.root / name).write_text(msg)
+        self.g("add", name)
+        self.g("commit", "-qm", msg)
+
+    def add_task(self, task_id, branch=None):
+        import json
+        branch = branch or f"worker/{task_id}"
+        if not self.g("branch", "--list", branch):
+            self.g("checkout", "-qb", branch)
+            self.commit(f"work on {branch}")
+            self.g("checkout", "-q", "main")
+        updated = (dt.datetime.now() - dt.timedelta(hours=2)).isoformat(timespec="seconds")
+        (self.root / f"Worker/assignments/{task_id}.json").write_text(json.dumps({
+            "task_id": task_id, "state": "done", "updated_ts": updated,
+            "payload": {"branch": branch, "worker_mode": "delegate", "auto_merge": True}}))
+
+    def scan(self):
+        """Run one scan; return `{task_id: severity}` of the branch findings."""
+        import contextlib
+        import io
+        import json
+        self.calls.clear()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            M.scan()
+        return {f["evidence"]["task_id"]: f["severity"]
+                for f in json.loads(out.getvalue())["new_candidates"]
+                if f["fingerprint"].startswith("unmerged-delegate-branch:")}
+
+    def judged(self, task_id, tip=None):
+        """Judging git commands of the last scan that were about `task_id`."""
+        about = {task_id, f"worker/{task_id}", tip or self.g("rev-parse", f"worker/{task_id}")}
+        return [c for c in self.calls if c[0] in self.JUDGING and about & set(c)]
+
+    def state(self):
+        import json
+        return json.loads(self.state_file.read_text())
+
+    def remembered(self):
+        return set(self.state()["landed_branches"])
+
+    # -- the wiring ----------------------------------------------------------
+    def test_second_scan_does_not_judge_a_landed_branch_again(self):
+        self.assertEqual(self.scan(), {"stranded-task": "bug"})
+        self.assertTrue(self.judged("landed-task"), "the first scan must look")
+        self.assertEqual(self.scan(), {"stranded-task": "bug"},
+                         "the stranded branch must be reported every time")
+        self.assertEqual(self.judged("landed-task"), [])
+        self.assertEqual({c[0] for c in self.judged("stranded-task")}, self.JUDGING)
+
+    def test_branches_are_listed_with_one_git_command_per_scan(self):
+        self.scan()
+        listing = [c for c in self.calls if c[0] not in self.JUDGING]
+        self.assertEqual(len(listing), 1, listing)
+
+    def test_the_record_carries_the_tip(self):
+        self.scan()
+        self.assertEqual(self.state()["landed_branches"], {
+            "landed-task": {"branch": "worker/landed-task",
+                            "tip": self.g("rev-parse", "worker/landed-task")}})
+
+    # -- what is judged again ------------------------------------------------
+    def test_a_moved_tip_is_judged_again(self):
+        self.scan()
+        self.g("checkout", "-q", "worker/landed-task")
+        self.commit("more work")
+        self.g("checkout", "-q", "main")
+        self.scan()
+        self.assertTrue(self.judged("landed-task"))
+        self.assertEqual(self.state()["landed_branches"]["landed-task"]["tip"],
+                         self.g("rev-parse", "worker/landed-task"))
+
+    def test_git_failure_while_judging_is_not_remembered(self):
+        self.broken = set(self.JUDGING)
+        self.assertEqual(self.scan(), {"landed-task": "bug", "stranded-task": "bug"})
+        self.assertEqual(self.remembered(), set())
+        self.broken = set()
+        self.assertEqual(self.scan(), {"stranded-task": "bug"})
+        self.assertEqual(self.remembered(), {"landed-task"})
+
+    def test_a_failed_listing_keeps_the_records(self):
+        self.scan()
+        self.broken = {"for-each-ref"}
+        self.assertEqual(self.scan(), {})
+        self.assertEqual(self.remembered(), {"landed-task"})
+
+    def test_another_task_on_the_same_branch_is_still_judged(self):
+        # The squash evidence is per task: main mentions `landed-task`, not this.
+        self.add_task("other-task", branch="worker/landed-task")
+        for _ in range(2):
+            self.assertEqual(self.scan(), {"other-task": "bug", "stranded-task": "bug"})
+
+    # -- PR outcomes ---------------------------------------------------------
+    def test_only_a_merged_pr_is_remembered(self):
+        pr = {"number": 7, "url": "u", "repo": "o/r"}
+        for settled, severity in ((M.PR_LOOKUP_FAILED, "bug"),
+                                  ({**pr, "state": "CLOSED"}, "info")):
+            self.settled.return_value = settled
+            self.assertEqual(self.scan(), {"stranded-task": severity})
+            self.assertEqual(self.remembered(), {"landed-task"})
+        self.settled.return_value = {**pr, "state": "MERGED"}
+        self.assertEqual(self.scan(), {})
+        self.assertEqual(self.remembered(), {"landed-task", "stranded-task"})
+        self.settled.reset_mock()
+        self.assertEqual(self.scan(), {})
+        self.assertEqual(self.judged("stranded-task"), [])
+        self.settled.assert_not_called()
+
+    def test_an_open_pr_is_not_remembered(self):
+        from unittest import mock
+        prs = {"worker/stranded-task": {"number": 1, "url": "u", "createdAt": None}}
+        with mock.patch.object(M, "open_prs_by_branch", lambda: prs):
+            self.assertEqual(self.scan(), {"stranded-task": "info"})
+        self.assertEqual(self.remembered(), {"landed-task"})
+
+    # -- the state file ------------------------------------------------------
+    def test_a_vanished_branch_is_forgotten(self):
+        self.scan()
+        self.g("branch", "-D", "worker/landed-task")
+        self.scan()
+        self.assertEqual(self.remembered(), set())
+
+    def test_old_and_malformed_state_files_are_survived(self):
+        import json
+        self.state_file.parent.mkdir(parents=True)
+        old = {"filed": {}, "log_cursors": {}, "version": 1}
+        tip = self.g("rev-parse", "worker/stranded-task")
+        for extra in ({}, {"landed_branches": None}, {"landed_branches": ["x"]},
+                      {"landed_branches": {"landed-task": "x", "stranded-task": tip}},
+                      {"landed_branches": {"stranded-task": {"tip": tip}, "gone": 3}}):
+            self.state_file.write_text(json.dumps({**old, **extra}))
+            self.assertEqual(self.scan(), {"stranded-task": "bug"}, extra)
+            self.assertEqual(self.remembered(), {"landed-task"}, extra)
+
+    # -- ref resolution ------------------------------------------------------
+    def test_local_branch_wins_over_origin_and_origin_is_the_fallback(self):
+        stranded = self.g("rev-parse", "worker/stranded-task")
+        # Local: unlanded. Origin: same name, already on main -> local must win.
+        self.g("update-ref", "refs/remotes/origin/worker/stranded-task", "main")
+        self.assertEqual(self.scan(), {"stranded-task": "bug"})
+        # Only origin left, pointing at the unlanded commit -> still reported.
+        self.g("update-ref", "refs/remotes/origin/worker/stranded-task", stranded)
+        self.g("branch", "-D", "worker/stranded-task")
+        self.assertEqual(self.scan(), {"stranded-task": "bug"})
+        self.assertTrue(self.judged("stranded-task", tip=stranded))
+
 
 if __name__ == "__main__":
     unittest.main()
