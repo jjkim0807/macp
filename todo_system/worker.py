@@ -206,14 +206,6 @@ FORBIDDEN_TOOL_SUBSTRINGS = (
     "Bash(* --no-verify",
 )
 
-# auto_merge defaults to TRUE (opt out per task with `auto_merge: false`).
-# When true, the Report stage merges (`gh pr merge --squash --delete-branch`)
-# once verify.md says `overall_status: pass` — Verify ran the project's own
-# checks locally. GitHub Actions is not used (2026-09-16, every project), so
-# there are no PR checks to wait for unless the task opts in with `ci: actions`.
-# When false, Report leaves a ready PR open for human review.
-AUTO_MERGE_TRUTHY = ("true", "1", "yes", "on")
-
 # Heuristic dispatcher: keywords that indicate human-only steps (skip task).
 # Korean-first since the vault is primarily Korean.
 HUMAN_INTERVENTION_KEYWORDS = (
@@ -482,25 +474,6 @@ class WorkerTask:
         if isinstance(raw, str) and raw.strip() and raw.strip() != "-":
             return raw.strip()
         return None
-
-    @property
-    def is_external_repo(self) -> bool:
-        return self.repo is not None
-
-    @property
-    def auto_merge(self) -> bool:
-        """When True, Report stage waits for CI green then `gh pr merge`.
-
-        Default is TRUE and should stay that way for nearly every task: the worker
-        auto-merges PRs once required CI checks pass. A per-task frontmatter
-        `auto_merge: false` is DEPRECATED (the orchestrator's injected value is
-        authoritative and defaults true). To genuinely require human review before
-        merge — reserve this for the rare, unavoidable case (irreversible / prod)
-        — set `worker_mode: review`, which the orchestrator honors and surfaces
-        the ready PR for approval.
-        """
-        raw = str(self.frontmatter.get("auto_merge", "true")).strip().lower()
-        return raw in AUTO_MERGE_TRUTHY
 
     @property
     def title(self) -> str:

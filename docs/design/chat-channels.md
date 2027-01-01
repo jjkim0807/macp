@@ -542,7 +542,7 @@ GET /api/channels → 200 {"channels": [ {"id": "...", "title": "...", "can_post
 |---|---|---|
 | `allowed_tools`·`auto_merge`·`bypass_guard`·`agent`·`model_tier`·`repo`·`long_job` | 정하지 못한다. 본문에 그런 요청이 있으면 무시하고 `note`("권한·실행 필드는 채널에서 정할 수 없다 — md 를 직접 고친다")를 남긴다 | 고정 템플릿 + 선언 |
 | `worker_mode` | frontmatter 값으로는 정하지 못한다. 라우터가 R0~R6 로만 정하고, R0 접두도 선언과 R2 바닥 안에서만 듣는다(§3.2) | 라우터 |
-| `auto_merge` 기본값 | 선언 frontmatter `auto_merge:` 를 라우터가 복사한다. 없으면 `false`(`tasks.md:116`). quick 도 이 값을 따른다(`worker-quick.md:32-34,42`) | 선언 |
+| `auto_merge` 기본값 | 선언 frontmatter `auto_merge:` 를 라우터가 복사한다. 없으면 `false`. 엔진의 기본값은 `true`(`tasks.md:125`)이므로, 그러려면 라우터가 태스크에 `auto_merge: false` 를 직접 써야 한다. quick 도 이 값을 따른다(`worker-quick.md:32-34,42`) | 선언 |
 | `allowed_tools` 기본값 | 선언 `allowed_tools:` 가 있으면 복사한다 — 태스크 목록은 implement 에만 쓰인다(`TASK_TOOLS_STAGES` `stages.py:446`). 없으면 스테이지 기본(`STAGE_TOOLS` `:375-403`)이다. `FORBIDDEN_TOOL_SUBSTRINGS`(`:419-426`)는 어느 쪽이든 그대로다 | 선언 |
 | 권한·실행 필드가 바뀜 — 선언 또는 채널 출처 태스크 md | 드레인(선언)과 디스패치 때의 오케스트레이터(태스크)가 첫 행의 필드와 `worker_mode`(선언은 `allow_quick` 도)를 마지막 확인값(git 밖 `MACP_CHANNEL_DIR` 에 기록)과 비교한다. 다르면 그 채널은 새 태스크를 `review` 로만 만들고, 그 태스크는 디스패치하지 않으며, `note` 와 메신저 즉시 알림(4.5)을 낸다. 사람이 채널에서 `/policy-ok <channel-id\|slug>` 를 보내면 새 값을 확인값으로 적고 풀린다. 대시보드가 만든 기본값 선언(§6 C3)과 라우터가 만든 태스크는 확인된 값으로 시작하고, `/reroute` 는 md 와 확인값을 함께 고친다. 확인값이 아직 없는 손 선언도 첫 `/policy-ok` 까지 `review` 만 만든다 | 선언과 태스크 md 는 볼트 파일이라 볼트를 cwd 로 도는 delegate 런도 고칠 수 있다(`concepts.md:110-111`). 자기 md 의 `worker_mode` 를 `auto` 로 바꾸는 승격도 이것이 막는다. `/policy-ok` 는 토큰이 있어야 보낸다(5.3) |
 | 실계좌·결제·사용자 명의 제출 | R2 → `manual`(§3.2). 바닥이라 모델·`/reroute`·`/resume` 도 넘지 못한다. quick 금지(`worker-quick.md:55-61`), 알림 등급 하향 금지(`NOTIFY_ALERTS.md:82`). 사람이 채널 밖에서 md 를 고쳐 런에 맡기면, 자매 ① 이 생긴 뒤에는 태스크 본문이 허용해도 카드를 거친다(그 태스크 AC) | R2 · (볼트) CLAUDE.md §12 |
@@ -767,7 +767,8 @@ S1·S3 뒤다.
 12. **입력 인증**(§5.1): 대시보드 토큰 층이고, 토큰 미설정이면 503 이다. JSON 전용이고 400·401/429·404·413·415 로 거절한다.
     거절은 저장 0줄이고, 핸들러는 저장만 하며, 라우트는 따로 둔다.
 13. **권한 비확대**(§5.2): 메시지는 권한·실행 필드를 정하지 못한다. 태스크는 고정 템플릿 + 선언 기본값(`auto_merge` 가
-    없으면 false)으로 만든다. 권한·실행 필드가 바뀌면 `/policy-ok` 전까지 디스패치하지 않는다. 실계좌·결제·명의 제출은
+    없으면 false — 엔진의 기본값은 `true` 라서 라우터가 태스크에 `auto_merge: false` 를 직접 써야 한다)으로 만든다.
+    권한·실행 필드가 바뀌면 `/policy-ok` 전까지 디스패치하지 않는다. 실계좌·결제·명의 제출은
     `manual`(+ 자매 ① 카드)이다. 채널 출처 태스크에는 sms·mail·browser 래퍼가 없다.
 14. **자기 승인 불가**(§5.3): 근거는 네트워크 도구의 부재가 아니라 토큰 미보유이고, 양성 대조군 테스트로 요구한다. 명령은
     `src: human` 줄에서만 읽는다. 같은 OS 사용자라는 남는 위험은 OS 경계로만 닫히며 사람 게이트다.
