@@ -5076,6 +5076,102 @@ class WorktreeBranchPrepIsolationTest(unittest.TestCase):
         self.assertTrue((again / ".git").exists())
 
 
+class BranchPrepConfigLockTest(unittest.TestCase):
+    """Branch prep succeeds while another git holds the clone's `.git/config.lock`.
+
+    Linked worktrees share ONE config file, so two runs of one repo starting
+    together collide there: `checkout -B <branch> origin/<x>` writes upstream
+    tracking, and a held lock made it exit 1 with HEAD unmoved (22 failed runs in
+    the HQ runner log by 2026-12-27). Real git throughout."""
+
+    BRANCH = "worker/t"
+
+    def _git(self, repo, *args, check=True):
+        return subprocess.run(["git", "-C", str(repo), *args], check=check,
+                              capture_output=True, text=True)
+
+    def _commit(self, repo, name):
+        (repo / name).write_text(name, encoding="utf-8")
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-m", name)
+        return self._git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        origin = self.tmp / "origin.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)],
+                       check=True, capture_output=True)
+        self.seed, self.clone = self.tmp / "seed", self.tmp / "clone"
+        for dest in (self.seed, self.clone):
+            subprocess.run(["git", "clone", str(origin), str(dest)],
+                           check=True, capture_output=True)
+            for k, v in (("user.email", "t@t"), ("user.name", "t")):
+                self._git(dest, "config", k, v)
+            if dest is self.seed:
+                self._commit(self.seed, "first.txt")
+                self._git(self.seed, "push", "origin", "main")
+        self.wt = self.tmp / "wt"
+        self._git(self.clone, "worktree", "add", "--detach", str(self.wt))
+        # origin/main moves on after the clone, so "at origin's tip" is a real claim
+        self.main_tip = self._commit(self.seed, "second.txt")
+        self._git(self.seed, "push", "origin", "main")
+        self.lock = self.clone / ".git" / "config.lock"
+
+    def _push_prior_attempt(self):
+        self._git(self.seed, "checkout", "-b", self.BRANCH)
+        tip = self._commit(self.seed, "prior.txt")
+        self._git(self.seed, "push", "origin", self.BRANCH)
+        return tip
+
+    def _hold_lock(self):
+        self.lock.write_text("held by another git", encoding="utf-8")
+        # control: the lock really blocks config writes made from the worktree
+        self.assertNotEqual(
+            self._git(self.wt, "config", "x.y", "z", check=False).returncode, 0)
+
+    def _assert_on_branch_at(self, tip):
+        self.assertEqual(self._git(self.wt, "symbolic-ref", "HEAD").stdout.strip(),
+                         f"refs/heads/{self.BRANCH}")
+        self.assertEqual(self._git(self.wt, "rev-parse", "HEAD").stdout.strip(), tip)
+        self.assertEqual(self.lock.read_text(encoding="utf-8"), "held by another git",
+                         "branch prep touched a lock it does not own")
+
+    def _assert_push_u_works(self):
+        self.lock.unlink()                       # the other git finished
+        tip = self._commit(self.wt, "work.txt")
+        self._git(self.wt, "push", "-u", "origin", self.BRANCH)
+        remote = self._git(self.wt, "ls-remote", "origin", f"refs/heads/{self.BRANCH}")
+        self.assertEqual(remote.stdout.split()[0], tip)
+        self.assertEqual(
+            self._git(self.wt, "rev-parse", "--abbrev-ref", "@{u}").stdout.strip(),
+            f"origin/{self.BRANCH}")
+
+    def test_external_new_branch(self):
+        self._hold_lock()
+        r = stages.prepare_external_branch(self.wt, self.BRANCH)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self._assert_on_branch_at(self.main_tip)
+        self._assert_push_u_works()
+
+    def test_external_continues_a_pushed_branch(self):
+        prior = self._push_prior_attempt()
+        self._hold_lock()
+        r = stages.prepare_external_branch(self.wt, self.BRANCH)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self._assert_on_branch_at(prior)
+        self._assert_push_u_works()
+
+    def test_vault_continues_a_pushed_branch(self):
+        prior = self._push_prior_attempt()
+        self._hold_lock()
+        r = stages.prepare_vault_branch(self.wt, self.BRANCH)
+        self.assertIsNone(r.problem)
+        self.assertEqual(r.base, f"origin/{self.BRANCH}")
+        self._assert_on_branch_at(prior)
+        self._assert_push_u_works()
+
+
 class PushGuardEmptyHooksPathTest(unittest.TestCase):
     """install_push_guard never writes `pre-push` at the repo root when
     `git rev-parse --git-path hooks` fails or prints nothing (2026-10-16)."""

@@ -1527,17 +1527,23 @@ def _run_git(args: list[str], timeout: float) -> subprocess.CompletedProcess:
 def git_checkout(repo_dir: Path, branch: str, create: bool = False,
                  base: str | None = None,
                  timeout: float | None = None) -> subprocess.CompletedProcess:
-    """`git checkout [-B] <branch> [<base>]`.
+    """`git checkout [--no-track -B] <branch> [<base>]`.
 
     `base` is only meaningful with `create`, where it is the commit the branch ref
     is (re)pointed at — the one way to inherit a starting point without a
     `reset --hard`, which is why `prepare_vault_branch` needs it. Ignored without
     `create`, since `checkout <branch> <path>` would mean something else entirely.
 
+    `--no-track`: cutting from `origin/<x>` would otherwise write upstream tracking
+    to `.git/config`, which every linked worktree of the clone shares — while
+    another git holds `config.lock`, the checkout fails and HEAD does not move.
+    Nothing needs that upstream; `git push -u origin <branch>` sets it later.
+
     `checkout` never touches a remote, so it takes the local ceiling directly
     rather than going through `_default_git_timeout`.
     """
-    args = (["git", "-C", str(repo_dir), "checkout"] + (["-B"] if create else [])
+    args = (["git", "-C", str(repo_dir), "checkout"]
+            + (["--no-track", "-B"] if create else [])
             + [branch] + ([base] if create and base else []))
     return _run_git(args, GIT_TIMEOUT_LOCAL_S if timeout is None else timeout)
 
@@ -2025,8 +2031,10 @@ def prepare_external_branch(repo_dir: Path, branch: str,
     # ("'<default>' is already used by worktree at …" — the shared clone holds
     # <default>). Going straight to <branch> never names <default>, so it is
     # worktree-safe; on a normal clone the end state (HEAD on <branch>, tree at
-    # <base>, untracked cleaned) is identical.
-    cp = _git(repo_dir, "checkout", "-f", "-B", branch, base)
+    # <base>, untracked cleaned) is identical. `--no-track` keeps it from writing
+    # the shared `.git/config`, which a sibling run may hold locked — see
+    # `git_checkout`.
+    cp = _git(repo_dir, "checkout", "-f", "--no-track", "-B", branch, base)
     # Sample the doomed set HERE — after the checkout, before the clean. The tree
     # is already at <base>, so `git clean -fd` on the next line deletes exactly
     # this set (`checkout` leaves untracked files in place; `-f` only overwrites
