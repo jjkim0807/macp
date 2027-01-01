@@ -30,6 +30,9 @@ tailnet); the token gate is the safety net for any other exposure path. Auth
 failures are rate-limited per client (behind a loopback proxy: the rightmost
 `X-Forwarded-For` hop, else `Tailscale-User-Login`, else the peer IP); while a
 client is throttled even a correct token gets 429 until the window passes.
+The one GET that needs no token is exactly `/healthz`: a fixed `ok` for liveness
+probes (`scripts/devtunnel_watchdog.py`). It reads no state and is neither counted
+as an auth failure nor throttled.
 """
 from __future__ import annotations
 
@@ -3402,6 +3405,7 @@ def render_graph_html(lang: str) -> str:
 
 
 COOKIE = "macp_dash"
+HEALTHZ_PATH = "/healthz"      # tokenless liveness; devtunnel_watchdog.py probes it
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
@@ -3809,7 +3813,24 @@ class Handler(BaseHTTPRequestHandler):
             extra["Set-Cookie"] = f"{COOKIE}={self.token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict"
         return extra
 
+    def _reply_healthz(self):
+        """The tokenless liveness answer: a fixed body, no state read, no cookie.
+        Not `_reply`: send_response() adds a Server header naming the Python version."""
+        body = b"ok\n"
+        self.send_response_only(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
+        # The one GET outside the gate, so a liveness probe is not an auth failure.
+        # The raw target is compared, not a parsed path: `/healthz/`, `/healthz?x`
+        # and `/healthz/../api/status` all still need the token.
+        if self.path == HEALTHZ_PATH:
+            self._reply_healthz()
+            return
         extra = self._dashboard_gate()
         if extra is None:
             return

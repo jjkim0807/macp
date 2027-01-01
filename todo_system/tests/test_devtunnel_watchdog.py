@@ -16,6 +16,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import devtunnel_watchdog as W  # noqa: E402
+import macp_dashboard as D  # noqa: E402
 
 # Shape of real `devtunnel show macp-dash` output (2026-09-25, values changed).
 SHOW = """Tunnel ID             : demo-tunnel.use
@@ -237,7 +238,7 @@ class Probe(unittest.TestCase):
         self.assertEqual(label, "401")
         self.assertTrue(W.probe_healthy(label))
         path, headers = srv.requests[0]
-        self.assertEqual(path, "/api/status")
+        self.assertEqual(path, "/healthz")
         self.assertNotIn("authorization", {k.lower() for k in headers})
 
     def test_200_is_healthy(self):
@@ -273,6 +274,23 @@ class Probe(unittest.TestCase):
 
     def test_default_cap_is_ten_seconds(self):
         self.assertEqual(W.PROBE_TIMEOUT_S, 10)
+
+
+class ProbeRealDashboard(unittest.TestCase):
+    """The probe against the dashboard's own server, not a fake one."""
+
+    def test_probe_is_healthy_and_leaves_no_auth_failure(self):
+        srv = D.serve("127.0.0.1", 0, "s3cret-token", public_exposure=True)
+        self.addCleanup(srv.server_close)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        url = f"http://127.0.0.1:{srv.server_address[1]}/"
+        with self.assertNoLogs("macp.dashboard", "WARNING"):
+            # More ticks than the limiter allows failures.
+            labels = [W.probe_public(url, 5) for _ in range(D.Handler.RL_MAX_FAILS + 1)]
+        self.assertEqual(set(labels), {"200"})
+        self.assertTrue(W.probe_healthy(labels[0]))
+        self.assertEqual(srv.RequestHandlerClass._auth_failures, {})
 
 
 class ProbeVerdict(unittest.TestCase):

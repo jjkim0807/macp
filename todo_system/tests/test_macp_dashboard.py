@@ -908,6 +908,76 @@ class RemoteAccessGateTests(unittest.TestCase):
         self.assertNotIn(self.TOKEN, joined)
 
 
+class HealthzTests(unittest.TestCase):
+    """`GET /healthz`: a tokenless liveness answer that is outside the auth gate and
+    its failure counter, and opens nothing else."""
+
+    TOKEN = "s3cret-token"
+
+    def setUp(self):
+        p = mock.patch.object(M, "collect_status", return_value={"ok": True})
+        self.collect = p.start()
+        self.addCleanup(p.stop)
+
+    def _fails(self, s):
+        return list(s.srv.RequestHandlerClass._auth_failures.get("127.0.0.1", ()))
+
+    def test_tokenless_200_with_a_fixed_body_and_nothing_else(self):
+        with _LiveServer(self.TOKEN) as s, \
+                self.assertNoLogs("macp.dashboard", "WARNING"):
+            replies = [s.get("/healthz"),
+                       s.get("/healthz", {"Cookie": f"{M.COOKIE}=nope"}),
+                       s.get("/healthz", {"Authorization": "Bearer nope"}),
+                       s.get("/healthz", {"Authorization": f"Bearer {self.TOKEN}"})]
+            self.assertEqual(self._fails(s), [])
+        for status, hdrs, body in replies:
+            self.assertEqual((status, body), (200, b"ok\n"))
+            # No Server (it names the Python version), no Set-Cookie.
+            self.assertEqual({k.lower() for k in hdrs},
+                             {"content-type", "content-length", "cache-control"})
+        self.collect.assert_not_called()
+
+    def test_many_calls_never_throttle_the_client(self):
+        with _LiveServer(self.TOKEN) as s:
+            for _ in range(M.Handler.RL_MAX_FAILS + 2):
+                self.assertEqual(s.get("/healthz")[0], 200)
+            self.assertEqual(s.get(f"/?token={self.TOKEN}")[0], 200)
+
+    def test_throttled_client_gets_200_and_stays_throttled(self):
+        with _LiveServer(self.TOKEN) as s:
+            for _ in range(M.Handler.RL_MAX_FAILS):
+                s.get("/?token=nope")
+            before = self._fails(s)
+            self.assertEqual(len(before), M.Handler.RL_MAX_FAILS)
+            with self.assertNoLogs("macp.dashboard", "WARNING"):
+                self.assertEqual(s.get("/healthz")[0], 200)
+            self.assertEqual(self._fails(s), before)
+            self.assertEqual(s.get(f"/?token={self.TOKEN}")[0], 429)
+
+    def test_call_between_failures_does_not_reset_the_count(self):
+        with _LiveServer(self.TOKEN) as s:
+            codes = []
+            for _ in range(M.Handler.RL_MAX_FAILS):
+                codes.append(s.get("/api/status")[0])
+                self.assertEqual(s.get("/healthz")[0], 200)
+        self.assertEqual(codes, [401] * (M.Handler.RL_MAX_FAILS - 1) + [429])
+
+    def test_variants_still_need_the_token(self):
+        for path in ("/", "/api/status", "/healthz/", "/healthz/../api/status",
+                     "/healthz/..", "/healthz?x=1", "/healthz?token=nope", "/healthz;x",
+                     "/healthz%2f..%2fapi%2fstatus", "/%68ealthz", "/HEALTHZ",
+                     "/healthzz", "/api/healthz", "/api/status?/healthz",
+                     "/api/status#/healthz"):
+            with self.subTest(path=path), _LiveServer(self.TOKEN) as s, \
+                    self.assertLogs("macp.dashboard", "WARNING") as cm:
+                status, _, body = s.get(path)
+                self.assertEqual(status, 401)
+                self.assertNotIn(b'"ok"', body)
+                self.assertEqual(len(self._fails(s)), 1)
+                self.assertIn("auth failure", cm.output[0])
+        self.collect.assert_not_called()
+
+
 class UnknownApiRoutingTests(unittest.TestCase):
     """Unknown /api/* paths must 404 as JSON, not fall through to the HTML page
     (macp-dashboard-unknown-api-404-json); /api/status must match exactly."""
