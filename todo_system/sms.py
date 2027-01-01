@@ -289,21 +289,29 @@ def query(since: dt.datetime | None = None, sender: str | None = None,
 _VERIFY_HINT = re.compile(
     r"인증|승인\s*번호|확인\s*코드|보안\s*코드|코드|code|OTP|verif|passcode|sign[\s-]?in|log[\s-]?in",
     re.I)
-# A run of 4-8 digits; prefer one right after a code keyword.
-_KEYWORD_CODE = re.compile(r"(?:인증\s*번호|인증\s*코드|승인\s*번호|확인\s*코드|코드|code|OTP)\D{0,12}?(\d{4,8})(?!\d)", re.I)
+# A run of 4-8 digits; prefer one right after a code keyword, unless it starts a
+# hyphenated number (인증번호 문의 1588-1234).
+_KEYWORD_CODE = re.compile(r"(?:인증\s*번호|인증\s*코드|승인\s*번호|확인\s*코드|코드|code|OTP)\D{0,12}?(\d{4,8})(?!-?\d)", re.I)
 # Fallback: a standalone run, not part of a hyphenated number (1588-1234, 운송장 6543-2109-8765).
 _ANY_CODE = re.compile(r"(?<![\d-])(\d{4,8})(?![\d-])")
+# Google's `G-834201`, which the hyphen rule above skips.
+_G_CODE = re.compile(r"(?<![A-Za-z\d-])G-(\d{6})(?![\d-])")
+# `834-201` / `834 201`: exactly two groups of three, not a slice of a longer
+# number (031-123-4567, 123 456 789).
+_GROUPED_CODE = re.compile(r"(?<![A-Za-z\d-])(?<!\d )(\d{3})[- ](\d{3})(?![\d-]| \d{3})")
 
 
 def extract_code(body: str) -> str | None:
+    """The code in a verification SMS, digits only. A contiguous run wins over
+    the `G-` and split shapes, which are tried only when there is none."""
     body = body or ""
     if not _VERIFY_HINT.search(body):
         return None
-    m = _KEYWORD_CODE.search(body)
-    if m:
-        return m.group(1)
-    m = _ANY_CODE.search(body)
-    return m.group(1) if m else None
+    for rx in (_KEYWORD_CODE, _ANY_CODE, _G_CODE, _GROUPED_CODE):
+        m = rx.search(body)
+        if m:
+            return "".join(m.groups())
+    return None
 
 
 def _fmt(r: dict) -> str:
