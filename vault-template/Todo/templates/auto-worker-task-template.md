@@ -27,6 +27,7 @@ worker_mode: blocked
 # repo: git URL of the project this task changes. Omit for work on the vault itself.
 # repo: "https://github.com/you/project.git"
 # auto_merge: true lets the report stage squash-merge its PR once verify passed.
+# Leaving the field out also means true. Keep false to review and merge the PR yourself.
 auto_merge: false
 max_turns: 80
 # max_budget_usd is informational; nothing enforces it.

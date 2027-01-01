@@ -54,6 +54,7 @@ import yaml
 from todo_system import cli, task_validate
 from todo_system.orchestrator import repos
 from todo_system.orchestrator import tasks as orch_tasks
+from todo_system.orchestrator.runner import StagedExecutor
 
 PAST = "2000-01-01"
 FUTURE = "2999-12-31"
@@ -572,6 +573,15 @@ def test_set_status_choices_cover_documented_values() -> None:
     for status in documented:  # argparse exits (SystemExit) on an unknown choice
         args = cli.build_parser().parse_args(["set", "some-slug", "--status", status])
         assert args.status == status
+
+
+def test_documented_auto_merge_default_matches_runner() -> None:
+    doc = (Path(cli.__file__).resolve().parents[1] / "docs" / "tasks.md").read_text(encoding="utf-8")
+    row = re.search(r"^\| `auto_merge` \| (.+) \|$", doc, re.M)
+    assert row, "docs/tasks.md auto_merge row moved"
+    documented = re.search(r"Default `(true|false)`", row.group(1))
+    assert documented, "docs/tasks.md auto_merge row no longer states its default"
+    assert (documented.group(1) == "true") is StagedExecutor._payload_auto_merge({})
 
 
 # ---------------------------------------------------------------- focus

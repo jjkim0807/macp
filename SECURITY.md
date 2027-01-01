@@ -13,8 +13,9 @@ a tool allowlist (`todo_system/orchestrator/stages.py`, `STAGE_TOOLS`; a task's
   script or a git hook all run whatever the repository says.
 - `Bash(gh:*)` (verify, report and quick stages) is the full GitHub CLI: anything your
   `gh` token can do, including `gh api` writes.
-- With `auto_merge: true` the report stage squash-merges its own PR once local checks
-  pass. There is no human review unless you leave `auto_merge` false.
+- Auto-merge is on by default: unless a task says otherwise, the worker squash-merges
+  its own PR once local checks pass, with no human review. Leaving `auto_merge` out of a
+  task does not prevent this; to review the PR yourself, write `auto_merge: false`.
 - Workers read the repositories they clone. Text in a cloned repository (README, issues,
   test fixtures) can try to steer the agent — prompt injection. Only point tasks at
   repositories you trust.
