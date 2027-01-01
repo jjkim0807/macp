@@ -148,6 +148,41 @@ class ExtractCodeTests(unittest.TestCase):
         self.assertEqual(sms.extract_code("[Web발신] 고객센터 1588-1234 · 본인 인증: 902211"), "902211")
         self.assertIsNone(sms.extract_code("[Web발신] 인증이 완료되었습니다. 문의 1588-1234"))
 
+    def test_g_prefixed_code(self):
+        for body in ("G-834201 is your Google verification code.",
+                     "G-834201은(는) Google 인증 코드입니다."):
+            with self.subTest(body=body):
+                self.assertEqual(sms.extract_code(body), "834201")
+
+    def test_grouped_code_is_joined(self):
+        for body in ("Your code: 834-201",
+                     "834 201 is your Instagram code",
+                     "인증번호 834-201 3분 이내에 입력해주세요",
+                     "인증번호 834 201 3분 이내에 입력해주세요",
+                     "인증번호 834 201 (문의 1588-1234)"):
+            with self.subTest(body=body):
+                self.assertEqual(sms.extract_code(body), "834201")
+
+    def test_new_shapes_still_need_a_verification_word(self):
+        for body in ("G-834201 상품이 입고되었습니다", "834-201 배송 완료", "좌석 834 201 안내"):
+            with self.subTest(body=body):
+                self.assertIsNone(sms.extract_code(body))
+
+    def test_phone_and_parcel_numbers_are_never_a_code(self):
+        # Right after the keyword and away from it: the two go through different patterns.
+        for number in ("1588-1234", "010-1234-5678", "02-123-4567", "031-123-4567",
+                       "123 456 789", "6543-2109-8765"):
+            for body in (f"인증번호 문의 {number}", f"인증이 완료되었습니다. 문의 {number}",
+                         f"{number} 로 인증 요청이 접수되었습니다"):
+                with self.subTest(body=body):
+                    self.assertIsNone(sms.extract_code(body))
+
+    def test_contiguous_code_wins_over_grouped(self):
+        for body in ("인증 834-201 안내, 번호는 482913", "Your code: 482913 (ref 834-201)",
+                     "834 201 고객님, 인증번호는 482913 입니다"):
+            with self.subTest(body=body):
+                self.assertEqual(sms.extract_code(body), "482913")
+
 
 class CliTests(_StoreCase):
     def _run(self, *argv):
@@ -178,6 +213,14 @@ class CliTests(_StoreCase):
         self.addCleanup(t.cancel)
         rc, out = self._run("wait-code", "--from", "snu", "--timeout", "5", "--interval", "0.05")
         self.assertEqual((rc, out.strip()), (0, "246810"))
+
+    def test_wait_code_prints_g_prefixed_and_grouped_codes(self):
+        for sender, body in (("google", "G-834201 is your Google verification code."),
+                             ("insta", "834 201 is your Instagram code")):
+            with self.subTest(body=body):
+                sms.append([sms.normalize({"id": sender, "from": sender, "body": body})])
+                rc, out = self._run("wait-code", "--from", sender, "--timeout", "0", "--since", "1m")
+                self.assertEqual((rc, out.strip()), (0, "834201"))
 
     @staticmethod
     def _ms(t: dt.datetime) -> int:
