@@ -232,17 +232,23 @@ def _git(*args: str) -> tuple[int, str]:
         return 1, ""
 
 
-def _branch_ref_exists(branch: str) -> str | None:
-    """Resolve a worker branch to a usable ref (local, else origin/<branch>).
-    Only ever resolves for branches that live in THIS repo (the vault itself);
-    branches belonging to other repos (e.g. a delegated task's target repo)
-    simply won't exist as a ref here, which is what excludes them below —
-    this check is scoped to the vault's own worker branches by construction."""
-    if _git("rev-parse", "--verify", "--quiet", branch)[0] == 0:
-        return branch
-    if _git("rev-parse", "--verify", "--quiet", f"origin/{branch}")[0] == 0:
-        return f"origin/{branch}"
-    return None
+def _branch_tips() -> dict[str, str] | None:
+    """`{branch: tip sha}` for every branch here, from one git command; a local
+    branch wins over origin's of the same name. None when git failed, which is
+    not the same as `{}` = "no branches".
+
+    Only branches that live in THIS repo (the vault itself) are listed; branches
+    belonging to other repos (e.g. a delegated task's target repo) simply won't
+    be here, which is what excludes them below — this check is scoped to the
+    vault's own worker branches by construction."""
+    local, origin = "refs/heads/", "refs/remotes/origin/"
+    rc, out = _git("for-each-ref", "--format=%(objectname) %(refname)", local, origin)
+    if rc != 0:
+        return None
+    refs = [line.split(" ", 1) for line in out.splitlines()]
+    tips = {ref[len(origin):]: sha for sha, ref in refs if ref.startswith(origin)}
+    tips.update({ref[len(local):]: sha for sha, ref in refs if ref.startswith(local)})
+    return tips
 
 
 def _landed_on_main(task_id: str, ref: str) -> bool:
@@ -313,7 +319,8 @@ def settled_pr_for_branch(branch: str, repo_url: str | None = None) -> dict | No
 
 
 def check_unmerged_delegate_branch(findings: list, assigns: dict,
-                                   open_prs: dict | object | None = None) -> None:
+                                   open_prs: dict | object | None = None,
+                                   state: dict | None = None) -> None:
     """A `delegate`/`auto` task finished (assignment state=done) and left a
     worker branch behind, but that branch was never merged into main — the
     real output (e.g. a proposal doc) never lands where the user can see it,
@@ -370,7 +377,22 @@ def check_unmerged_delegate_branch(findings: list, assigns: dict,
     `gh`. Left as None it is fetched lazily — at most once per scan, and only
     after the first candidate clears the landed gate, so a scan with nothing
     stranded (the overwhelmingly common case) shells out zero times.
+
+    `state["landed_branches"]` remembers what an earlier scan proved landed, as
+    `{task_id: {"branch", "tip"}}`. Judging one branch walks the vault's whole
+    main, and re-judging every surviving branch each scan had grown to minutes
+    of CPU (2027-01-01). Landing is permanent for a given tip, so the same tip
+    is not judged again. Only that answer is kept: "not landed" can change, and
+    a git failure reads as "not landed". Keyed by task, not branch, because the
+    `--grep` evidence belongs to the task. The map is rebuilt on every scan, so
+    a vanished branch, a moved tip or a malformed record drops out by itself.
     """
+    state = {} if state is None else state
+    known = state.get("landed_branches")
+    if not isinstance(known, dict):
+        known = {}
+    landed: dict[str, dict] = {}
+    tips = None
     prs = open_prs
     for task_id, a in sorted(assigns.items()):
         if a.get("state") != "done":
@@ -384,10 +406,20 @@ def check_unmerged_delegate_branch(findings: list, assigns: dict,
         updated = _parse_ts(a.get("updated_ts"))
         if not updated or (_now() - updated).total_seconds() / 3600 < threshold:
             continue
-        ref = _branch_ref_exists(branch)
-        if ref is None:
+        if tips is None:                    # lazy, like `prs` below
+            tips = _branch_tips()
+            if tips is None:
+                print("macp_monitor: cannot list branches, stranded-branch check "
+                      "skipped this scan", file=sys.stderr)
+                return                      # `state` untouched: the records stay
+        tip = tips.get(branch)
+        if tip is None:
             continue                                    # not this repo's branch, or already gone
-        if _landed_on_main(task_id, ref):
+        record = {"branch": branch, "tip": tip}
+        # Judge the listed commit, not the name: the branch may move meanwhile,
+        # and the record must be about the commit that was looked at.
+        if known.get(task_id) == record or _landed_on_main(task_id, tip):
+            landed[task_id] = record
             continue
         if prs is None:                     # lazy: a candidate exists, now it pays
             prs = open_prs_by_branch()
@@ -405,6 +437,7 @@ def check_unmerged_delegate_branch(findings: list, assigns: dict,
             settled = settled_pr_for_branch(branch, payload.get("repo"))
             if settled is not PR_LOOKUP_FAILED and settled:
                 if settled["state"] == "MERGED":
+                    landed[task_id] = record
                     continue                            # landed through its PR
                 findings.append({
                     "fingerprint": f"unmerged-delegate-branch:{task_id}",
@@ -498,6 +531,7 @@ def check_unmerged_delegate_branch(findings: list, assigns: dict,
                        "**비어 있는지 확인**(실행 중 워커의 체크아웃을 건드리면 레이스) "
                        "② `git -C " + str(ROOT) + " merge --no-ff " + branch + "`"),
         })
+    state["landed_branches"] = landed
 
 
 TICK_RE = re.compile(r"candidates=\d+ dispatched=\d+")
@@ -1014,7 +1048,7 @@ def scan(show_all: bool = False, baseline: bool = False, daemon: bool = False) -
 
     findings: list[dict] = []
     check_queue_ledger_desync(findings, q_runs, assigns)
-    check_unmerged_delegate_branch(findings, assigns)
+    check_unmerged_delegate_branch(findings, assigns, state=state)
     check_stale_pending(findings, q_runs, assigns, usage_hold_reason())
     check_poison(findings, assigns)
     check_pre_poison(findings, assigns)
@@ -1025,7 +1059,7 @@ def scan(show_all: bool = False, baseline: bool = False, daemon: bool = False) -
     check_log_deltas(findings, state, baseline)
     check_log_growth(findings)
 
-    save_state(state)                       # persist advanced log cursors
+    save_state(state)                       # persist log cursors + landed branches
 
     if baseline:
         print(json.dumps({"baseline": True, "cursors_set": len(state["log_cursors"])},
