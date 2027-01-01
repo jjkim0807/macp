@@ -40,7 +40,8 @@ stall and post days of texts at once (2026-12-08), and one of those must not
 pass for the code. Messages without `sent_at` keep the received_at rule.
 And it only takes a code from a text that looks like a verification SMS
 (인증/승인번호/코드/code/OTP/verification/sign in …) — never from a parcel or
-order text; `[Web발신]` alone does not count.
+order text; `[Web발신]` alone does not count. In such a text, a labelled number
+(주문번호 …), a phone number, a date or an amount is skipped.
 """
 from __future__ import annotations
 
@@ -300,13 +301,34 @@ _G_CODE = re.compile(r"(?<![A-Za-z\d-])G-(\d{6})(?![\d-])")
 # number (031-123-4567, 123 456 789).
 _GROUPED_CODE = re.compile(r"(?<![A-Za-z\d-])(?<!\d )(\d{3})[- ](\d{3})(?![\d-]| \d{3})")
 
+# Numbers that say what they are, blanked out before the patterns above run.
+# The labels are listed one by one so 인증번호·승인번호·확인번호 stay readable.
+_NOT_A_CODE = (
+    # 주문번호 739104, 예약 번호는 [739104], 회원번호 1234 5678
+    re.compile(r"(?:주문|접수|예약|예매|운송장|송장|배송|우편|전화|휴대폰|연락처|고객|회원|계좌|카드|계약|증권"
+               r"|신청|등록|관리|거래|결제|청구|영수증|문의|참조|조회|일련|상품|티켓|좌석|대기|수험|차량)\s*번호"
+               r"(?:은|는|이|가)?[^\w]{0,4}"
+               r"(?:\d{2,4}(?: \d{2,4}(?![\d-]))+|[A-Za-z]{0,4}-?\d[\dA-Za-z-]*)"),
+    # 2027.01.02, 2027/1/2, 2027년 1월 2일
+    re.compile(r"(?<![\d-])(?:19|20)\d{2}(?:\s*년|\s*([./-])\s*\d{1,2}\s*\1\s*\d{1,2}(?![\d-]))"),
+    # 12000원, 12,000원 결제, 5000만원; not `834201 원티드`
+    re.compile(r"(?<![\d-])\d[\d,]*\s*[천만억]?\s*원"
+               r"(?:(?:을|이|은|의|에|도|만|씩|으로|입니다)?(?![가-힣])|(?=결제|승인|입금|출금|이체|충전|사용|취소|환불|청구|할인))"),
+    # 010 123 4567, 02 1234 5678, +82 10 1234 5678, 1588 1234
+    re.compile(r"(?<![\d-])(?:(?:\+82[ .-]?0?|0)(?:2|50\d|[13-8]\d)[ .)-]{1,2}\d{3,4}[ .-]\d{4}"
+               r"|1[568]\d{2}[ .]\d{4})(?![\d-])"),
+)
+
 
 def extract_code(body: str) -> str | None:
     """The code in a verification SMS, digits only. A contiguous run wins over
-    the `G-` and split shapes, which are tried only when there is none."""
+    the `G-` and split shapes, which are tried only when there is none. Order
+    and phone numbers, dates and amounts are never a code (`_NOT_A_CODE`)."""
     body = body or ""
     if not _VERIFY_HINT.search(body):
         return None
+    for rx in _NOT_A_CODE:
+        body = rx.sub("#", body)
     for rx in (_KEYWORD_CODE, _ANY_CODE, _G_CODE, _GROUPED_CODE):
         m = rx.search(body)
         if m:

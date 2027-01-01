@@ -183,6 +183,63 @@ class ExtractCodeTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(sms.extract_code(body), "482913")
 
+    # 2027-01-02: numbers that say what they are (order, phone, date, amount)
+    # were taken as the code. All bodies here are made up.
+    def test_code_wins_over_a_labelled_number(self):
+        for body in ("[인증번호] 주문번호 739104 확인코드 834201",
+                     "인증번호 안내 주문번호: 739104 / 834201",
+                     "인증번호 안내 1588 1234 / 834201",
+                     "인증번호 834201 (접수번호 739104)",
+                     "인증번호 834 201 문의 1588 1234"):
+            with self.subTest(body=body):
+                self.assertEqual(sms.extract_code(body), "834201")
+
+    def test_labelled_number_is_not_a_code(self):
+        for body in ("인증번호를 입력하세요. 주문번호 739104",
+                     "인증번호 확인 후 입력하세요. 접수번호 739104",
+                     "본인인증 완료. 예약번호 739104",
+                     "본인인증 완료. 예약 번호는 [739104]",
+                     "본인인증 완료. 주문번호 AB739104",
+                     "본인인증 완료. 회원번호 1234 5678"):
+            with self.subTest(body=body):
+                self.assertIsNone(sms.extract_code(body))
+
+    def test_spaced_phone_number_is_not_a_code(self):
+        for number in ("010 123 4567", "010 1234 5678", "02 1234 5678", "031 123 4567",
+                       "0507 1234 5678", "1588 1234", "010-1234 5678", "+82 10 1234 5678"):
+            for body in (f"인증번호 안내 {number}", f"인증이 완료되었습니다. 문의 {number}"):
+                with self.subTest(body=body):
+                    self.assertIsNone(sms.extract_code(body))
+
+    def test_date_and_amount_are_not_a_code(self):
+        for body in ("본인인증이 완료되었습니다. 2027.01.02",
+                     "본인인증이 완료되었습니다. 2027. 1. 2.",
+                     "본인인증이 완료되었습니다. 2027/01/02",
+                     "인증번호 발송 2027년 1월 2일",
+                     "카드 인증 완료 12000원 결제",
+                     "카드 인증 완료 12000원이 결제되었습니다",
+                     "카드 인증 완료 5000만원 한도"):
+            with self.subTest(body=body):
+                self.assertIsNone(sms.extract_code(body))
+
+    def test_code_next_to_such_numbers_is_still_read(self):
+        for body in ("승인번호 834201",
+                     "카드 승인번호 834201",
+                     "확인번호 834201 인증해 주세요",
+                     "주문번호 인증번호 834201",
+                     "우편번호 06236 인증번호 834201",
+                     "결제 12,000원 인증번호 834201",
+                     "결제 12000원 인증번호 834201",
+                     "2027년 1월 2일 인증번호 834201",
+                     "인증번호 834201 원티드",
+                     "인증번호 834201 2027.01.02",
+                     "인증번호 834201 02 1234 5678"):
+            with self.subTest(body=body):
+                self.assertEqual(sms.extract_code(body), "834201")
+        # A code may look like a year or a 1588 number; only the full shape is skipped.
+        self.assertEqual(sms.extract_code("인증번호 2027 입니다"), "2027")
+        self.assertEqual(sms.extract_code("인증번호 1588 을 입력하세요"), "1588")
+
 
 class CliTests(_StoreCase):
     def _run(self, *argv):
@@ -221,6 +278,26 @@ class CliTests(_StoreCase):
                 sms.append([sms.normalize({"id": sender, "from": sender, "body": body})])
                 rc, out = self._run("wait-code", "--from", sender, "--timeout", "0", "--since", "1m")
                 self.assertEqual((rc, out.strip()), (0, "834201"))
+
+    def test_wait_code_reads_the_code_not_the_order_number(self):
+        sms.append([sms.normalize({"id": "o", "from": "shop",
+                                   "body": "[인증번호] 주문번호 739104 확인코드 834201"})])
+        rc, out = self._run("wait-code", "--timeout", "0", "--since", "1m")
+        self.assertEqual((rc, out.strip()), (0, "834201"))
+
+    def test_wait_code_skips_labelled_number_and_waits_for_the_code(self):
+        sms.append([sms.normalize({"id": "o", "from": "shop",
+                                   "body": "인증번호를 입력하세요. 주문번호 739104"})])
+        rc, out = self._run("wait-code", "--timeout", "0", "--since", "1m")
+        self.assertEqual((rc, out), (1, ""))
+
+        def later():
+            sms.append([sms.normalize({"id": "c", "from": "shop", "body": "인증번호 834201"})])
+        t = threading.Timer(0.1, later)
+        t.start()
+        self.addCleanup(t.cancel)
+        rc, out = self._run("wait-code", "--timeout", "5", "--interval", "0.05", "--since", "1m")
+        self.assertEqual((rc, out.strip()), (0, "834201"))
 
     @staticmethod
     def _ms(t: dt.datetime) -> int:
