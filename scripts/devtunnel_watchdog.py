@@ -18,14 +18,15 @@ fixed it at once. So the public URL is probed too.
 Signals:
   1. `devtunnel show <tunnel>` → `Host connections : N`, the relay service's own
      count of hosts attached to the tunnel. It is state, not a log grep.
-  2. Public-URL probe, only when the unit is active and N ≥ 1: `GET <public>/api/status`
+  2. Public-URL probe, only when the unit is active and N ≥ 1: `GET <public>/healthz`
      with NO token (no Authorization header; no token is read, logged or stored),
-     10 s cap (PROBE_TIMEOUT_S). 401 (the dashboard's no-token answer) or 200 =
-     healthy; a timeout, connection error, 5xx, redirect or any other code =
+     10 s cap (PROBE_TIMEOUT_S). 200 (the dashboard's tokenless liveness answer,
+     which it does not log as an auth failure) or 401 (a dashboard that predates
+     `/healthz`) = healthy; a timeout, connection error, 5xx, redirect or any other code =
      unhealthy. The public URL comes from env `MACP_DEVTUNNEL_PUBLIC_URL`, else from
      the port line of `devtunnel show` (`https://….devtunnels.ms/`). If neither
      yields a URL the probe is skipped and only N is judged. The log carries only
-     the probe's label (`probe=401`, `probe=timeout`, …), never the URL or a token.
+     the probe's label (`probe=200`, `probe=timeout`, …), never the URL or a token.
 
   - N ≥ 1 and probe healthy (or skipped) → healthy (clears any pending verdict).
   - N ≥ 1 and probe unhealthy on two consecutive ticks → restart the unit (one
@@ -71,7 +72,8 @@ MIN_UPTIME_S = 120      # a freshly started host is still connecting to the rela
 GRACE_S = 15 * 60       # still dead this soon after our restart = restarting doesn't help
 
 PROBE_TIMEOUT_S = 10    # public-URL probe cap
-PROBE_HEALTHY = frozenset({"200", "401"})   # 401 = the dashboard's no-token answer
+PROBE_PATH = "/healthz"  # the dashboard's tokenless liveness path (HEALTHZ_PATH there)
+PROBE_HEALTHY = frozenset({"200", "401"})   # 401 = a dashboard without PROBE_PATH
 PUBLIC_URL_ENV = "MACP_DEVTUNNEL_PUBLIC_URL"
 
 HOST_RE = re.compile(r"^Host connections\s*:\s*(\d+)\s*$", re.M)
@@ -98,11 +100,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def probe_public(url: str, timeout: float = PROBE_TIMEOUT_S) -> str:
-    """GET `<url>/api/status` without any token; return a short label, never raise.
+    """GET `<url>/healthz` without any token; return a short label, never raise.
 
     Labels: "200" · "401" · "http_<code>" · "timeout" · "conn_error" · "error"."""
     req = urllib.request.Request(
-        url.rstrip("/") + "/api/status",
+        url.rstrip("/") + PROBE_PATH,
         headers={"Accept": "application/json",
                  "X-Tunnel-Skip-AntiPhishing-Page": "true"},
         method="GET")
