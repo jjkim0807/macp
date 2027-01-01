@@ -107,7 +107,9 @@ def _read_all() -> list[dict]:
     if not p.exists():
         return []
     out = []
-    for line in p.read_text(encoding="utf-8").splitlines():
+    # Not splitlines(): it also breaks on U+2028/U+2029/U+0085, which json.dumps
+    # leaves raw inside a string, so the record would be cut in two and lost.
+    for line in p.read_text(encoding="utf-8").split("\n"):
         line = line.strip()
         if not line:
             continue
@@ -211,15 +213,24 @@ def compose_ingest_alert(kind: str, code: int) -> str:
     return msg[:ALERT_MAX_CHARS]
 
 
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
+
+
+def replace_surrogates(s: str) -> str:
+    """Half an emoji (a text cut mid-pair) cannot be written as UTF-8, so each lone
+    surrogate becomes U+FFFD. json.loads has already joined the real pairs."""
+    return _SURROGATE.sub("\ufffd", s)
+
+
 def normalize(raw: dict) -> dict:
     """Validate one message from the phone. Raises ValueError on bad input."""
     if not isinstance(raw, dict):
         raise ValueError("message must be an object")
-    sender = str(raw.get("from") or "").strip()
+    sender = replace_surrogates(str(raw.get("from") or "")).strip()
     body = raw.get("body")
     if not sender or not isinstance(body, str):
         raise ValueError("message needs 'from' and 'body'")
-    body = body[:MAX_BODY]
+    body = replace_surrogates(body[:MAX_BODY])
     sent_at = raw.get("sent_at")
     sent_iso = None
     if isinstance(sent_at, (int, float)) and sent_at > 0:
@@ -227,11 +238,11 @@ def normalize(raw: dict) -> dict:
         sent_iso = dt.datetime.fromtimestamp(sent_at / 1000, dt.timezone.utc).isoformat(timespec="seconds")
     elif isinstance(sent_at, str) and _parse_ts(sent_at):
         sent_iso = _parse_ts(sent_at).isoformat(timespec="seconds")
-    mid = str(raw.get("id") or "").strip()[:128]
+    mid = replace_surrogates(str(raw.get("id") or "")).strip()[:128]
     if not mid:
         mid = hashlib.sha256(f"{sender}\0{sent_iso}\0{body}".encode()).hexdigest()[:24]
     return {"id": mid, "from": sender[:64], "body": body, "sent_at": sent_iso,
-            "device": str(raw.get("device") or "")[:64] or None}
+            "device": replace_surrogates(str(raw.get("device") or ""))[:64] or None}
 
 
 def append(messages: list[dict], now: dt.datetime | None = None) -> int:

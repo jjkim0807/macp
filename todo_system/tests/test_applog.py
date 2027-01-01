@@ -26,6 +26,8 @@ from todo_system import applog, sms
 
 VAULT = Path(__file__).resolve().parents[2]
 UTC = dt.timezone.utc
+# str.splitlines() breaks on these, and json.dumps(ensure_ascii=False) writes them raw.
+ODD_BREAKS = ("\u2028", "\u2029", "\u0085")
 
 
 def _load_dashboard():
@@ -177,6 +179,42 @@ class StoreTests(_StoreCase):
         self.assertEqual(self._store(b, now=now), 1)
         self.assertEqual([p.name for p in (applog.store_dir() / "dancemirror").iterdir()],
                          ["2026-12-20.jsonl"])
+
+    def test_unicode_line_breaks_survive_and_a_retry_adds_no_line(self):
+        now = dt.datetime(2026, 12, 20, tzinfo=UTC)
+        b = _batch(*(_entry(f"e{i}", f"one{ch}two", ts=now, attrs={"k": f"a{ch}b"})
+                     for i, ch in enumerate(ODD_BREAKS)))
+        f = applog.store_dir() / "dancemirror" / "2026-12-20.jsonl"
+        self.assertEqual(self._store(b, now=now), 3)
+        self.assertEqual(f.read_bytes().count(b"\n"), 3)
+        self.assertEqual(self._store(b, now=now), 0)
+        self.assertEqual(f.read_bytes().count(b"\n"), 3)
+        self.assertEqual([(r["msg"], r["attrs"]["k"]) for r in applog.query("dancemirror")],
+                         [(f"one{ch}two", f"a{ch}b") for ch in ODD_BREAKS])
+
+    def test_lone_surrogates_become_the_replacement_character(self):
+        b = _batch(_entry("i\ud83d", "cut \ud83d 😀", tag="t\ude00",
+                          attrs={"k\ud83d": "v\ud83d", "nested": {"a": ["x\ud83d", "😀"]}, "n": 3}),
+                   session="s\ud83d", version="v\ud83d", build="b\ud83d",
+                   device={"model": "m\ud83d", "sdk": "k\ud83d"})
+        self.assertEqual(self._store(b), 1)
+        self.assertEqual(self._store(b), 0)
+        r = applog.query("dancemirror")[0]
+        self.assertEqual({k: r[k] for k in ("id", "msg", "tag", "attrs", "session_id", "version",
+                                            "build", "device")},
+                         {"id": "i\ufffd", "msg": "cut \ufffd 😀", "tag": "t\ufffd",
+                          "attrs": {"k\ufffd": "v\ufffd", "nested": '{"a": ["x\ufffd", "😀"]}', "n": 3},
+                          "session_id": "s\ufffd", "version": "v\ufffd", "build": "b\ufffd",
+                          "device": {"model": "m\ufffd", "sdk": "k\ufffd"}})
+
+    def test_lone_surrogate_without_an_id_is_stored_once(self):
+        # the derived id hashes the raw ts too, so a broken ts must not fail it
+        for ts in (_ms(dt.datetime.now(UTC)), "bad \ud83d"):
+            with self.subTest(ts=ts):
+                e = {"ts": ts, "msg": "cut \ud83d"}
+                self.assertEqual(self._store(_batch(e)), 1)
+                self.assertEqual(self._store(_batch(e)), 0)
+        self.assertEqual([r["msg"] for r in applog.query("dancemirror")], ["cut \ufffd"] * 2)
 
 
 class QueryTests(_StoreCase):
@@ -351,6 +389,19 @@ class IngestEndpointTests(_StoreCase):
         self.assertEqual(self._ids(), ["a", "b"])
         rec = applog.query("dancemirror", level="error")[0]
         self.assertEqual((rec["session_id"], rec["device"]["model"]), ("s-1", "Pixel 8"))
+
+    def test_odd_line_breaks_and_lone_surrogates_are_stored_and_read_back(self):
+        now = dt.datetime.now(UTC)
+        b = _batch(*(_entry(f"b{i}", f"one{ch}two", ts=now) for i, ch in enumerate(ODD_BREAKS)),
+                   _entry("cut", "cut \ud83d 😀", ts=now, attrs={"k\ud83d": "v\ud83d"}))
+        st, data = self._req("POST", "/api/applog", b, token=self.APPLOG)
+        self.assertEqual((st, json.loads(data)), (200, {"received": 4, "stored": 4}))
+        st, data = self._req("POST", "/api/applog", b, token=self.APPLOG)
+        self.assertEqual((st, json.loads(data)), (200, {"received": 4, "stored": 0}))
+        rows = applog.query("dancemirror")
+        self.assertEqual([r["msg"] for r in rows],
+                         [*(f"one{ch}two" for ch in ODD_BREAKS), "cut \ufffd 😀"])
+        self.assertEqual(rows[-1]["attrs"], {"k\ufffd": "v\ufffd"})
 
     def test_only_the_applog_token_writes_and_it_cannot_read(self):
         # one forwarded client per probe, so the per-client failure throttle

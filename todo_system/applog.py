@@ -59,7 +59,7 @@ import threading
 from pathlib import Path
 
 from todo_system import i18n
-from todo_system.sms import parse_duration
+from todo_system.sms import parse_duration, replace_surrogates
 
 RETENTION_DAYS = 14
 MAX_ENTRIES = 2000
@@ -139,7 +139,7 @@ def _locked():
 def _short(v, n: int) -> str | None:
     if v is None:
         return None
-    s = str(v).strip()[:n]
+    s = replace_surrogates(str(v)).strip()[:n]
     return s or None
 
 
@@ -171,8 +171,10 @@ def _attrs(raw) -> dict | None:
         return None
     if not isinstance(raw, dict):
         raise ValueError("entry 'attrs' must be an object")
-    out = {str(k)[:64]: v if isinstance(v, (str, int, float, bool)) or v is None else
-           json.dumps(v, ensure_ascii=False)[:500]
+    out = {replace_surrogates(str(k))[:64]:
+           replace_surrogates(v) if isinstance(v, str) else
+           v if isinstance(v, (int, float, bool)) or v is None else
+           replace_surrogates(json.dumps(v, ensure_ascii=False))[:500]
            for k, v in list(raw.items())[:32]}
     if len(json.dumps(out, ensure_ascii=False)) > MAX_ATTRS_CHARS:
         out = {"_truncated": json.dumps(out, ensure_ascii=False)[:MAX_ATTRS_CHARS]}
@@ -210,12 +212,13 @@ def normalize_batch(raw, now: dt.datetime | None = None) -> tuple[str, list[dict
         msg = e.get("msg")
         if not isinstance(msg, str):
             raise ValueError("each entry needs a string 'msg'")
+        msg = replace_surrogates(msg)
         ts = _entry_ts(e.get("ts"), now)
         tag = _short(e.get("tag"), MAX_TAG)
         eid = _short(e.get("id"), 128)
         if not eid:
             seed = f"{common['session_id']}\0{e.get('ts')}\0{tag}\0{msg}"
-            eid = hashlib.sha256(seed.encode()).hexdigest()[:24]
+            eid = hashlib.sha256(replace_surrogates(seed).encode()).hexdigest()[:24]
         rec = {"id": eid, "ts": _iso(ts), "level": normalize_level(e.get("level")),
                "tag": tag, "msg": msg[:MAX_MSG]}
         attrs = _attrs(e.get("attrs"))
@@ -265,7 +268,8 @@ def _read_file(p: Path) -> list[dict]:
     if not p.exists():
         return []
     out = []
-    for line in p.read_text(encoding="utf-8").splitlines():
+    # "\n" only, not splitlines() — see todo_system.sms._read_all.
+    for line in p.read_text(encoding="utf-8").split("\n"):
         line = line.strip()
         if not line:
             continue
