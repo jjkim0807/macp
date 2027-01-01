@@ -182,6 +182,17 @@ directory adds no git call to a run. This works only
 because production reaches all three through the module attribute
 (``repos.x(...)``, ``stages.x(...)``).
 
+Reloaded modules — a test that calls ``importlib.reload`` to see another import-time
+root gets new function and class objects in the same module, and a second reload
+restores the constants but not the objects. Everything captured before (the ``_REAL_*``
+seams below, a ``from x import y`` in another module) then stops matching for the rest
+of the session: after ``test_paths.py`` the worktree guard took the real
+``stages.prepare_vault_branch`` for a test's fake. ``_reloaded_modules_restored`` puts
+the original namespace back after any test that reloaded a ``todo_system`` module, so
+a reloading test needs nothing of its own. Limits: a module first imported by the
+test that reloads it has no earlier state to go back to, and a reload in a class- or
+module-scoped fixture happens outside the per-test window.
+
 Two shared, non-autouse fixtures live here too, so both suites see one copy:
 ``combined_layout`` (a throwaway engine checkout that is also the vault) and
 ``install_engine_at`` (points ``paths.__file__`` into such a tree).
@@ -476,6 +487,32 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "real_vault_git: lift the conftest no-op on orchestrator._pull_main/"
                    "_check_divergence called without _run")
+
+
+@pytest.fixture(autouse=True)
+def _reloaded_modules_restored():
+    # See the module docstring. reload() gives the module a new __spec__, which is
+    # how one is recognised; a module nobody reloaded is left alone. The namespace
+    # dict is restored in place because the original functions' globals are that dict.
+    before = {module: dict(vars(module)) for name, module in list(sys.modules.items())
+              if name.startswith("todo_system.") and ".tests." not in name
+              and isinstance(module, types.ModuleType)}
+    yield
+    for module, original in before.items():
+        namespace = vars(module)
+        if namespace.get("__spec__") is original.get("__spec__"):
+            continue
+        for name in namespace.keys() - original.keys():
+            del namespace[name]
+        namespace.update(original)
+
+
+@pytest.fixture
+def monkeypatch(_reloaded_modules_restored, monkeypatch):
+    # pytest's own fixture, made to depend on the restore. So the namespaces are
+    # copied before any patch and put back after every undo: an undo that ran last
+    # would write a reloaded object, or a patched one, back into the module.
+    return monkeypatch
 
 
 @pytest.fixture(autouse=True)
@@ -792,6 +829,7 @@ def real_vault_worktree():
         "vault_worktree_path": _REAL_VAULT_WORKTREE_PATH,
         "ensure_vault_worktree": _REAL_ENSURE_VAULT_WORKTREE,
         "remove_worktree": _REAL_REMOVE_WORKTREE,
+        "prepare_vault_branch": _REAL_PREPARE_VAULT_BRANCH,
         "roots": _REAL_ROOTS,
     })
 
