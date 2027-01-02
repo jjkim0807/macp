@@ -12,7 +12,7 @@ walkforward re-measure).
 
 This module closes that path by making the follow-ups DURABLE. The runner appends
 them to `Worker/_state/followups.jsonl` the instant the report is read
-(append_followups), the planner tick injects the still-open ones into every
+(append_followups; a delegate run's delegate.md counts as its report), the planner tick injects the still-open ones into every
 planner invocation (render_context / `emit-context`), and whatever the planner
 DID with one — created a task stamped `from_followup: <id>`, or recorded a reason
 in `followups_rejected.jsonl` — is reconciled back so it stops re-appearing
@@ -71,13 +71,15 @@ REJECTIONS_PATH = _ROOT / "Worker" / "_state" / "followups_rejected.jsonl"
 ITEMS_DIR = _ROOT / "Todo" / "items"
 CLI = "python -m todo_system.orchestrator.followups"
 
-# The report.md sections whose bullets are follow-ups. Both are captured on
+# The report.md / delegate.md sections whose bullets are follow-ups. Both are captured on
 # purpose (Research Open-Q): "다음 단계" is the obvious one, but a
 # "사람이 검토해야 할 부분" note is exactly the kind of thing that goes unowned.
 # Each tuple is one section's accepted headings: [0] is the canonical (Korean)
-# name and is what gets recorded; the rest are English aliases, matched
+# name and is what gets recorded; the rest are aliases, matched
 # case-insensitively, so an English report yields the same records and ids.
-NEXT_STEPS_HEADINGS = ("다음 단계", "Next steps")
+# "다음 단계 (있다면)" is worker-delegate.md's heading, spelled out in full: any
+# other parenthesis is a different section.
+NEXT_STEPS_HEADINGS = ("다음 단계", "다음 단계 (있다면)", "Next steps")
 HUMAN_REVIEW_HEADINGS = ("사람이 검토해야 할 부분", "Needs human review")
 FOLLOWUP_SECTIONS = (NEXT_STEPS_HEADINGS[0], HUMAN_REVIEW_HEADINGS[0])
 

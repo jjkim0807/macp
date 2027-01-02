@@ -2205,15 +2205,21 @@ class StagedExecutor(ClaudeCodeExecutor):
             # ## 사람이 검토해야 할 부분) so the planner can pick them up on a LATER
             # tick even when it misses the run-completed scan window — the exact
             # path that silently dropped 3 follow-ups in the week to 2026-08-26.
-            # Guarded on non-empty report_txt so quick/delegate (no report.md)
-            # naturally no-op; best-effort so a logging hiccup never fails a
-            # pipeline that otherwise completed.
-            if report_txt:
-                try:
+            # A delegate run has no report.md: its delegate.md carries the same two
+            # sections and is read instead (only a passing run gets here). quick.md
+            # and discover.md have neither, so those runs record nothing.
+            # Best-effort so a logging hiccup never fails a pipeline that
+            # otherwise completed.
+            try:
+                followup_txt = report_txt
+                if not followup_txt and "delegate" in completed:
+                    followup_txt = (run_dir / stages.STAGE_ARTIFACT["delegate"]).read_text(
+                        encoding="utf-8", errors="replace")
+                if followup_txt:
                     followups.append_followups(
-                        report_txt, source_task=msg.task_id, source_run=run_id)
-                except Exception:
-                    pass
+                        followup_txt, source_task=msg.task_id, source_run=run_id)
+            except Exception:
+                pass
             pr_url = stages.parse_report_pr_url(report_txt)
             extra = {"branch": branch, "run_dir": str(run_dir), "stages": completed,
                      "review_required": review, "repo": repo_url}

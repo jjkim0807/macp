@@ -169,6 +169,21 @@ class FollowupsTest(unittest.TestCase):
             followups.parse_report_followups("## needs Human Review\n\n- 검토 E\n"),
             [{"section": "사람이 검토해야 할 부분", "text": "검토 E"}])
 
+    def test_parse_reads_the_delegate_template_heading(self):
+        # worker-delegate.md's heading carries "(있다면)"; same section name, same id
+        self.assertEqual(
+            followups.parse_report_followups(
+                REPORT_BOTH.replace("## 다음 단계", "## 다음 단계 (있다면)")),
+            followups.parse_report_followups(REPORT_BOTH))
+        self.assertEqual(
+            followups.parse_report_followups("## 다음 단계 (있다면)\n\n- 없음\n"), [])
+
+    def test_parse_rejects_any_other_heading_suffix(self):
+        for heading in ("다음 단계 (완료)", "다음 단계 (있다면) 메모", "다음 단계 있다면",
+                        "다음 단계 (있다면 좋을 것)", "사람이 검토해야 할 부분 (있다면)"):
+            self.assertEqual(
+                followups.parse_report_followups(f"## {heading}\n\n- 후속\n"), [], heading)
+
     def test_parse_korean_heading_wins_when_both_present(self):
         text = "## Next steps\n\n- 후속 E\n\n## 다음 단계\n\n- 후속 K\n"
         self.assertEqual(followups.parse_report_followups(text),

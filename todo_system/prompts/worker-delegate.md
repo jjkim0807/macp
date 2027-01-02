@@ -115,8 +115,10 @@ blocked_on: "<what has to happen first>"   # only with `status: fail`, when a pe
 ```
 
 > The `##` headings in the template above and the "없음" (none) sentinel are a wire format: the engine
-> parses `사람이 검토해야 할 부분` (needs human review) and `다음 단계` (next steps) to route
-> alerts and carry follow-ups. Copy the headings exactly; write the prose under them in
+> parses `사람이 검토해야 할 부분` (needs human review) and `다음 단계 (있다면)` (next steps). When
+> the run ends with `status: pass`, each top-level bullet of the two sections is recorded as a
+> follow-up that the planner turns into a task or rejects, so write one self-contained item per
+> bullet; a failed run records none. Copy the headings exactly; write the prose under them in
 > the vault's language.
 
 ## The plain summary (`## 한눈에`)
