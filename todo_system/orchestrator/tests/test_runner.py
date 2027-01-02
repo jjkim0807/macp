@@ -33,6 +33,7 @@ from todo_system.orchestrator.runner import (
     make_executor,
     resolve_agent,
 )
+from todo_system.orchestrator.tests import test_runner_delegate_verdict as delegate_lane
 
 
 def _agent(**kw) -> Agent:
@@ -1115,6 +1116,67 @@ class NoOpCloseRunnerTest(unittest.TestCase):
         self.assertTrue(out.payload.get("review_required"))   # 0-commit floor not met → park
         self.assertIsNone(out.payload.get("no_op"))
         self.assertIn("did NOT land", out.summary)
+
+
+class DelegateFollowupsTest(delegate_lane._Lane):
+    """A passing delegate run's delegate.md feeds followups.jsonl like report.md
+    does — driven from the dispatch through the real Runner and StagedExecutor."""
+
+    BODY = ("## 사람이 검토해야 할 부분\n\n- 외부 제출 전 확인\n\n"
+            "## 다음 단계 (있다면)\n\n- 후속 A: 다시 재기\n  - 덧붙임\n- 후속 B\n")
+    EMPTY = "## 사람이 검토해야 할 부분\n\n- 없음\n\n## 다음 단계 (있다면)\n\n- 없음\n"
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.tmp / "Worker" / "_state" / "followups.jsonl"
+
+    def _finish(self, text: str, path: Path, repo: str | None = None):
+        """One fresh dispatch of task `t` whose agent writes `text`."""
+        self.setUp()
+        self._start(repo=repo)
+        with mock.patch.object(runner_mod.followups, "FOLLOWUPS_PATH", path):
+            return self._run(text)
+
+    def test_a_pass_records_both_sections(self):
+        for repo in (None, delegate_lane.REPO_URL):
+            with self.subTest(repo=repo):
+                path = self.tmp / f"{'ext' if repo else 'vault'}.jsonl"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                end = self._finish(delegate_lane.delegate_md("pass", body=self.BODY), path, repo)
+                self.assertEqual(end.type, "RESULT", end.payload)
+                rows = runner_mod.followups.load_followups(path)
+                self.assertEqual([(r["section"], r["text"]) for r in rows], [
+                    ("다음 단계", "후속 A: 다시 재기"),
+                    ("다음 단계", "후속 B"),
+                    ("사람이 검토해야 할 부분", "외부 제출 전 확인"),
+                ])
+                self.assertEqual({(r["source_task"], r["status"]) for r in rows}, {("t", "open")})
+                self.assertEqual({r["source_run"] for r in rows},
+                                 {d.name for d in self.runs.iterdir()})
+
+    def test_the_same_report_again_adds_nothing(self):
+        path = self.path
+        text = delegate_lane.delegate_md("pass", body=self.BODY)
+        self._finish(text, path)
+        before = path.read_bytes()
+        self._finish(text, path)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_empty_sections_and_a_failed_run_record_nothing(self):
+        for status, body in (("pass", self.EMPTY), ("fail", self.BODY)):
+            with self.subTest(status=status):
+                path = self.path
+                self._finish(delegate_lane.delegate_md(status, body=body), path)
+                self.assertFalse(path.exists())
+
+    def test_a_record_that_fails_does_not_change_the_result(self):
+        text = delegate_lane.delegate_md("pass", body=self.BODY)
+        with mock.patch.object(runner_mod.followups, "append_followups",
+                               side_effect=RuntimeError("disk")) as append:
+            end = self._finish(text, self.path)
+        append.assert_called_once()
+        self.assertEqual(end.type, "RESULT", end.payload)
+        self.assertIn("staged pipeline complete (1 stages)", end.payload["summary"])
 
 
 class CapacityCheckpointTest(unittest.TestCase):
